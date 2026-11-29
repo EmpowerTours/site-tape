@@ -17,6 +17,25 @@ struct Pin: Identifiable, Codable, Equatable {
     var position: SIMD3<Float> { SIMD3(x, y, z) }
 }
 
+/// A finished area measurement. Its size depends only on its own corners, so
+/// areas from different AR sessions can be listed and added up together.
+struct MeasuredArea: Identifiable, Codable, Equatable {
+    var id = UUID()
+    var name: String
+    /// Corners in the order they were walked, in metres.
+    var corners: [SIMD3<Float>]
+    var createdAt = Date()
+
+    /// m² along the slope: the surface that was actually poured.
+    var squareMetres: Float { surfaceArea(corners) }
+}
+
+enum MeasureMode: String, CaseIterable, Identifiable {
+    case tape = "Tape"
+    case area = "Area"
+    var id: String { rawValue }
+}
+
 /// Distance across the ground, ignoring height.
 func horizontalDistance(_ a: SIMD3<Float>, _ b: SIMD3<Float>) -> Float {
     let dx = a.x - b.x
@@ -28,6 +47,12 @@ func horizontalDistance(_ a: SIMD3<Float>, _ b: SIMD3<Float>) -> Float {
 /// default delegate queue), so it carries no actor annotation.
 final class SurveyStore: ObservableObject {
     @Published var pins: [Pin] = [] { didSet { save() } }
+    @Published var mode: MeasureMode = .tape
+    /// Corners of the area being measured right now. Not saved: they only
+    /// mean something inside this launch's AR session.
+    @Published var draftCorners: [SIMD3<Float>] = []
+    /// Finished areas, oldest first.
+    @Published var areas: [MeasuredArea] = [] { didSet { saveAreas() } }
     /// The pin the live tape measures from. Falls back to the last pin.
     @Published var originID: UUID?
     /// Where the centre crosshair hits the ground right now.
@@ -49,7 +74,11 @@ final class SurveyStore: ObservableObject {
         .urls(for: .documentDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("survey.json")
 
-    init() { load() }
+    private let areasURL: URL = FileManager.default
+        .urls(for: .documentDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("areas.json")
+
+    init() { load(); loadAreas() }
 
     var currentPins: [Pin] { pins.filter { $0.frameID == frameID } }
 
@@ -97,6 +126,39 @@ final class SurveyStore: ObservableObject {
         originID = nil
     }
 
+    // MARK: areas
+
+    var totalSquareMetres: Float { areas.reduce(Float(0)) { $0 + $1.squareMetres } }
+
+    @discardableResult
+    func addCorner() -> Bool {
+        guard let c = crosshair else { return false }
+        // A second tap on the same spot would add a zero-length side.
+        if let last = draftCorners.last, simd_distance(last, c) < 0.05 { return false }
+        draftCorners.append(c)
+        return true
+    }
+
+    func undoCorner() {
+        if !draftCorners.isEmpty { draftCorners.removeLast() }
+    }
+
+    /// Saves the corners dropped so far as a finished area and clears them.
+    @discardableResult
+    func finishArea() -> Bool {
+        guard draftCorners.count >= 3 else { return false }
+        let taken = Set(areas.map(\.name))
+        var n = areas.count + 1
+        while taken.contains("Area \(n)") { n += 1 }
+        areas.append(MeasuredArea(name: "Area \(n)", corners: draftCorners))
+        draftCorners = []
+        return true
+    }
+
+    func deleteArea(_ id: UUID) {
+        areas.removeAll { $0.id == id }
+    }
+
     // MARK: light
 
     func setTorch(_ on: Bool, byUser: Bool) {
@@ -134,5 +196,20 @@ final class SurveyStore: ObservableObject {
         guard let data = try? Data(contentsOf: fileURL),
               let saved = try? JSONDecoder().decode([Pin].self, from: data) else { return }
         pins = saved
+    }
+
+    private func saveAreas() {
+        do {
+            let data = try JSONEncoder().encode(areas)
+            try data.write(to: areasURL, options: .atomic)
+        } catch {
+            print("Site Tape: could not save areas: \(error)")
+        }
+    }
+
+    private func loadAreas() {
+        guard let data = try? Data(contentsOf: areasURL),
+              let saved = try? JSONDecoder().decode([MeasuredArea].self, from: data) else { return }
+        areas = saved
     }
 }

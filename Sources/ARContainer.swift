@@ -46,6 +46,8 @@ struct ARContainer: UIViewRepresentable {
 
     func updateUIView(_ uiView: ARView, context: Context) {
         context.coordinator.syncMarkers(with: store.currentPins)
+        context.coordinator.syncArea(corners: store.mode == .area ? store.draftCorners : [],
+                                     crosshair: store.mode == .area ? store.crosshair : nil)
     }
 
     static func dismantleUIView(_ uiView: ARView, coordinator: Coordinator) {
@@ -59,6 +61,10 @@ struct ARContainer: UIViewRepresentable {
         weak var arView: ARView?
         var updateSubscription: Cancellable?
         private var markers: [UUID: AnchorEntity] = [:]
+        private var areaRoot: AnchorEntity?
+        private var areaFixed: Entity?
+        private var areaDrawn: [SIMD3<Float>] = []
+        private var rubberBand: ModelEntity?
         private var lastRaycast: CFTimeInterval = 0
         private var lastDiag: CFTimeInterval = 0
         private var hits = 0, tries = 0
@@ -126,6 +132,91 @@ struct ARContainer: UIViewRepresentable {
                 arView.scene.addAnchor(anchor)
                 markers[pin.id] = anchor
             }
+        }
+
+        // MARK: area outline
+
+        /// Draws the outline of the area being measured: a post at each corner,
+        /// a yellow line along each side, a fainter line closing the shape, and
+        /// a line from the last corner to the crosshair.
+        func syncArea(corners: [SIMD3<Float>], crosshair: SIMD3<Float>?) {
+            guard let arView else { return }
+            if areaRoot == nil {
+                if corners.isEmpty { return }
+                let root = AnchorEntity(world: SIMD3<Float>(0, 0, 0))
+                let fixed = Entity()
+                root.addChild(fixed)
+                areaFixed = fixed
+                let band = Self.makeLine(color: UIColor.white.withAlphaComponent(0.85))
+                band.isEnabled = false
+                root.addChild(band)
+                arView.scene.addAnchor(root)
+                areaRoot = root
+                rubberBand = band
+            }
+
+            if corners != areaDrawn, let areaFixed {
+                areaDrawn = corners
+                for child in Array(areaFixed.children) { child.removeFromParent() }
+                for c in corners {
+                    let post = Self.makeCornerPost()
+                    post.position = c
+                    areaFixed.addChild(post)
+                }
+                if corners.count >= 2 {
+                    for i in 0..<(corners.count - 1) {
+                        let line = Self.makeLine(color: .systemYellow)
+                        Self.stretch(line, from: corners[i], to: corners[i + 1])
+                        areaFixed.addChild(line)
+                    }
+                }
+                if corners.count >= 3 {
+                    let closing = Self.makeLine(color: UIColor.systemYellow.withAlphaComponent(0.45))
+                    Self.stretch(closing, from: corners[corners.count - 1], to: corners[0])
+                    areaFixed.addChild(closing)
+                }
+            }
+
+            if let band = rubberBand {
+                if let last = corners.last, let crosshair, simd_distance(last, crosshair) > 0.02 {
+                    Self.stretch(band, from: last, to: crosshair)
+                    band.isEnabled = true
+                } else {
+                    band.isEnabled = false
+                }
+            }
+        }
+
+        /// A 1 m long strip lying along +z; `stretch` scales and turns it.
+        static func makeLine(color: UIColor) -> ModelEntity {
+            ModelEntity(mesh: .generateBox(size: SIMD3<Float>(0.03, 0.006, 1)),
+                        materials: [UnlitMaterial(color: color)])
+        }
+
+        static func stretch(_ line: Entity, from a: SIMD3<Float>, to b: SIMD3<Float>) {
+            let delta = b - a
+            let length = simd_length(delta)
+            guard length > 0.0001 else { return }
+            let d = delta / length
+            let yaw = atan2(d.x, d.z)
+            let pitch = -asin(max(-1, min(1, d.y)))
+            line.orientation = simd_quatf(angle: yaw, axis: SIMD3<Float>(0, 1, 0))
+                * simd_quatf(angle: pitch, axis: SIMD3<Float>(1, 0, 0))
+            line.scale = SIMD3<Float>(1, 1, length)
+            // Lifted 2 cm so it does not flicker against the ground.
+            line.position = (a + b) / 2 + SIMD3<Float>(0, 0.02, 0)
+        }
+
+        static func makeCornerPost() -> Entity {
+            let yellow = UnlitMaterial(color: .systemYellow)
+            let root = Entity()
+            let pole = ModelEntity(mesh: .generateBox(size: SIMD3<Float>(0.012, 0.3, 0.012)), materials: [yellow])
+            pole.position.y = 0.15
+            root.addChild(pole)
+            let ball = ModelEntity(mesh: .generateSphere(radius: 0.035), materials: [yellow])
+            ball.position.y = 0.3
+            root.addChild(ball)
+            return root
         }
 
         static func makeMarker(name: String) -> Entity {

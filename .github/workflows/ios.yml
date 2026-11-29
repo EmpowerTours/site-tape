@@ -36,6 +36,12 @@ jobs:
             exit 1
           fi
 
+      # The m2 maths decides what gets paid, so it is checked with known shapes.
+      - name: Geometry check
+        run: |
+          swiftc Sources/Geometry.swift Tests/main.swift -o "$RUNNER_TEMP/geocheck"
+          "$RUNNER_TEMP/geocheck"
+
       - name: Generate the Xcode project
         run: |
           brew install xcodegen

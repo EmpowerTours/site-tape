@@ -1,4 +1,5 @@
 import SwiftUI
+import simd
 
 let presetNames = ["Pila", "Truck", "Canopy edge", "Power pole", "Road entry", "Back gap", "Corner"]
 
@@ -9,6 +10,7 @@ struct ContentView: View {
     @State private var customName = ""
     @State private var showPlan = false
     @State private var showTips = false
+    @State private var showAreas = false
 
     var body: some View {
         ZStack {
@@ -19,7 +21,15 @@ struct ContentView: View {
                 .allowsHitTesting(false)
 
             VStack(spacing: 10) {
-                readout
+                Picker("Mode", selection: $store.mode) {
+                    ForEach(MeasureMode.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 220)
+                .padding(4)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+
+                if store.mode == .area { areaReadout } else { readout }
                 if !store.diagnostics.isEmpty {
                     Text(store.diagnostics)
                         .font(.caption2.monospaced())
@@ -35,7 +45,7 @@ struct ContentView: View {
                         .foregroundStyle(.black)
                 }
                 Spacer()
-                controls
+                if store.mode == .area { areaControls } else { controls }
             }
             .padding()
         }
@@ -53,6 +63,7 @@ struct ContentView: View {
         }
         .sheet(isPresented: $showPlan) { PlanView(store: store) }
         .sheet(isPresented: $showTips) { TipsView() }
+        .sheet(isPresented: $showAreas) { AreasView(store: store) }
     }
 
     private func drop(_ name: String) {
@@ -84,6 +95,109 @@ struct ContentView: View {
         }
         .padding(.horizontal, 18).padding(.vertical, 10)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    // MARK: area mode
+
+    private var areaReadout: some View {
+        let corners = store.draftCorners
+        let nextSide: Float? = {
+            guard let c = store.crosshair, let last = corners.last else { return nil }
+            return simd_distance(last, c)
+        }()
+        return VStack(spacing: 4) {
+            if corners.count >= 3 {
+                Text(String(format: "%.2f m²", surfaceArea(corners)))
+                    .font(.system(size: 44, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                Text("\(corners.count) corners · \(String(format: "%.2f", perimeter(corners))) m around")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                if outlineCrossesItself(corners) {
+                    Text("Lines cross. Undo and add the corners in order around the edge.")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.red)
+                        .multilineTextAlignment(.center)
+                } else if let nextSide {
+                    Text(String(format: "next side %.2f m · tap Save when done", nextSide))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            } else if corners.isEmpty {
+                Text(store.crosshair == nil ? "Point at the ground" : "Aim at the first corner")
+                    .font(.title3.weight(.semibold))
+                Text("Walk around the edge and add each corner in order")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            } else {
+                if let nextSide {
+                    Text(String(format: "%.2f m", nextSide))
+                        .font(.system(size: 44, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                }
+                Text("\(corners.count) of at least 3 corners")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, 18).padding(.vertical, 10)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private var areaControls: some View {
+        HStack(spacing: 12) {
+            Button { store.undoCorner() } label: {
+                Label("Undo", systemImage: "arrow.uturn.backward")
+            }
+            .disabled(store.draftCorners.isEmpty)
+
+            Button {
+                if store.addCorner() {
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                }
+            } label: {
+                Label("Add corner", systemImage: "plus.viewfinder")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.yellow)
+            .foregroundStyle(.black)
+            .disabled(store.crosshair == nil)
+
+            Button {
+                if store.finishArea() {
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    showAreas = true
+                }
+            } label: {
+                Label("Save", systemImage: "checkmark.circle.fill")
+            }
+            .tint(.green)
+            .disabled(store.draftCorners.count < 3)
+
+            if Torch.available {
+                Button { store.setTorch(!store.torchOn, byUser: true) } label: {
+                    Label("Light", systemImage: store.torchOn ? "flashlight.on.fill" : "flashlight.off.fill")
+                }
+                .tint(store.torchOn ? Color.yellow : nil)
+            }
+
+            Button { showAreas = true } label: {
+                Label("Areas", systemImage: "list.bullet.rectangle")
+            }
+
+            Button { showTips = true } label: {
+                Image(systemName: "questionmark.circle")
+            }
+            .accessibilityLabel("Tips")
+        }
+        .labelStyle(AdaptiveLabelStyle())
+        .buttonStyle(.bordered)
+        .controlSize(.large)
+        .padding(10)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18))
     }
 
     private var controls: some View {
@@ -159,6 +273,14 @@ struct TipsView: View {
                     Text("Move the phone slowly until the crosshair turns orange.")
                     Text("Aim at the ground at the base of each thing (the foot of the pila, under the truck's bumper, the ground below the canopy edge) and tap Drop pin.")
                     Text("The big number is the distance across the ground from the last pin, or from any pin you choose on the Plan screen.")
+                }
+                Section("Measure an area (m²)") {
+                    Text("Switch to Area at the top. Walk around the edge of the finished work and tap Add corner at each corner, in order, without skipping across.")
+                    Text("The yellow lines show the outline. After three corners the big number is the area in square metres.")
+                    Text("Tap Save to keep it. The Areas screen lists every saved area with its date, adds them up, and multiplies by your price per m².")
+                    Text("A curved edge needs more corners: add one every few steps along the curve.")
+                    Text("For a long street, measure it in pieces of about 20 m and save each one. Short pieces drift less, and the app adds them up.")
+                    Text("The area follows the slope of the ground, so a street going uphill measures as the surface that was really poured.")
                 }
                 Section("Getting good numbers") {
                     Text("Walk slowly and keep the camera on the ground as you go. Fast turns make the measurements drift.")
