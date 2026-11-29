@@ -148,6 +148,10 @@ struct AreaCard: View {
                 Text(String(format: "On a flat map this is %.2f m²; the bigger number follows the slope.", flat))
                     .font(.caption).foregroundStyle(.secondary)
             }
+            if slopeChangesInside(area.corners) {
+                Text("The slope changes inside this outline, so this number reads low. Measure each stretch as its own area.")
+                    .font(.caption.weight(.semibold)).foregroundStyle(.orange)
+            }
             if outlineCrossesItself(area.corners) {
                 Text("The outline crosses itself, so this number is wrong. Delete it and measure again in order.")
                     .font(.caption.weight(.semibold)).foregroundStyle(.red)

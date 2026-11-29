@@ -8,7 +8,7 @@ import simd
 var failures = 0
 
 func expect(_ label: String, _ got: Float, _ want: Float, tolerance: Float = 0.0005) {
-    if abs(got - want) > tolerance {
+    if !got.isFinite || abs(got - want) > tolerance {
         failures += 1
         print("FAIL \(label): got \(got), want \(want)")
     } else {
@@ -58,6 +58,16 @@ expect("triangle", surfaceArea([p(0, 0, 0), p(4, 0, 0), p(0, 0, 3)]), 6)
 // Corners tapped out of order make a bow tie.
 let bowTie = [p(0, 0, 0), p(1, 0, 0), p(0, 0, 1), p(1, 0, 1)]
 expect("bow tie crosses", outlineCrossesItself(bowTie), true)
+
+// One even slope is fine; a ridge inside the outline is flagged.
+expect("square one plane", slopeChangesInside(square), false)
+expect("slope one plane", slopeChangesInside(slope), false)
+expect("L one plane", slopeChangesInside(ell), false)
+let ridge = [p(0, 0, 0), p(2, 0, 0), p(2, 1, 1), p(2, 0, 2), p(0, 0, 2), p(0, 1, 1)]
+expect("ridge flagged", slopeChangesInside(ridge), true)
+// 20 m of street, 6 m wide, with a 12 cm sag in the middle: not worth a warning.
+let sag = [p(0, 0, 0), p(6, 0, 0), p(6, -0.12, 10), p(6, 0, 20), p(0, 0, 20), p(0, -0.12, 10)]
+expect("gentle sag not flagged", slopeChangesInside(sag), false)
 
 // Too few corners.
 expect("two points", surfaceArea([p(0, 0, 0), p(1, 0, 0)]), 0)

@@ -133,8 +133,9 @@ final class SurveyStore: ObservableObject {
     @discardableResult
     func addCorner() -> Bool {
         guard let c = crosshair else { return false }
-        // A second tap on the same spot would add a zero-length side.
-        if let last = draftCorners.last, simd_distance(last, c) < 0.05 { return false }
+        // A second tap on a corner that is already there (such as going back
+        // to the first one to close the shape) would add a zero-length side.
+        if draftCorners.contains(where: { simd_distance($0, c) < 0.05 }) { return false }
         draftCorners.append(c)
         return true
     }
@@ -144,13 +145,19 @@ final class SurveyStore: ObservableObject {
     }
 
     /// Saves the corners dropped so far as a finished area and clears them.
+    /// Returns false, keeping the corners, if the file could not be written.
     @discardableResult
     func finishArea() -> Bool {
         guard draftCorners.count >= 3 else { return false }
         let taken = Set(areas.map(\.name))
         var n = areas.count + 1
         while taken.contains("Area \(n)") { n += 1 }
-        areas.append(MeasuredArea(name: "Area \(n)", corners: draftCorners))
+        let area = MeasuredArea(name: "Area \(n)", corners: draftCorners)
+        areas.append(area)
+        guard areasSaved else {
+            areas.removeAll { $0.id == area.id }
+            return false
+        }
         draftCorners = []
         return true
     }
@@ -198,11 +205,16 @@ final class SurveyStore: ObservableObject {
         pins = saved
     }
 
+    /// Whether the last write of areas.json worked.
+    private var areasSaved = true
+
     private func saveAreas() {
         do {
             let data = try JSONEncoder().encode(areas)
             try data.write(to: areasURL, options: .atomic)
+            areasSaved = true
         } catch {
+            areasSaved = false
             print("Site Tape: could not save areas: \(error)")
         }
     }

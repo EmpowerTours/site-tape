@@ -21,6 +21,30 @@ func surfaceArea(_ pts: [SIMD3<Float>]) -> Float {
     return Float(simd_length(n) / 2)
 }
 
+/// True when the corners do not lie near one flat (possibly tilted) plane,
+/// for example a street that climbs and then levels off inside one outline.
+/// `surfaceArea` then reads low, and each stretch should be saved on its own.
+/// Trips when a corner sits further from the average plane than 5% of the
+/// outline's size, which is roughly where the shortfall passes 1%.
+func slopeChangesInside(_ pts: [SIMD3<Float>]) -> Bool {
+    guard pts.count >= 4 else { return false }
+    let o = dbl(pts[0])
+    var n = SIMD3<Double>(0, 0, 0)
+    var centre = SIMD3<Double>(0, 0, 0)
+    for i in 0..<pts.count {
+        centre += dbl(pts[i])
+        if i >= 1 && i < pts.count - 1 {
+            n += simd_cross(dbl(pts[i]) - o, dbl(pts[i + 1]) - o)
+        }
+    }
+    let doubleArea = simd_length(n)
+    guard doubleArea > 1e-9 else { return false }
+    centre /= Double(pts.count)
+    let unit = n / doubleArea
+    let worst = pts.map { abs(simd_dot(dbl($0) - centre, unit)) }.max() ?? 0
+    return worst > 0.05 * (doubleArea / 2).squareRoot()
+}
+
 /// Area in m² of the outline seen from straight above (height ignored).
 func flatArea(_ pts: [SIMD3<Float>]) -> Float {
     guard pts.count >= 3 else { return 0 }

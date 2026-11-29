@@ -11,6 +11,7 @@ struct ContentView: View {
     @State private var showPlan = false
     @State private var showTips = false
     @State private var showAreas = false
+    @State private var saveFailed = false
 
     var body: some View {
         ZStack {
@@ -64,6 +65,11 @@ struct ContentView: View {
         .sheet(isPresented: $showPlan) { PlanView(store: store) }
         .sheet(isPresented: $showTips) { TipsView() }
         .sheet(isPresented: $showAreas) { AreasView(store: store) }
+        .alert("Could not save the area", isPresented: $saveFailed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Your corners are still here. Free some storage on the phone and tap Save again.")
+        }
     }
 
     private func drop(_ name: String) {
@@ -118,6 +124,11 @@ struct ContentView: View {
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(.red)
                         .multilineTextAlignment(.center)
+                } else if slopeChangesInside(corners) {
+                    Text("The slope changes inside this outline, so it reads low. Save each stretch as its own area.")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.orange)
+                        .multilineTextAlignment(.center)
                 } else if let nextSide {
                     Text(String(format: "next side %.2f m · tap Save when done", nextSide))
                         .font(.footnote)
@@ -170,6 +181,8 @@ struct ContentView: View {
                 if store.finishArea() {
                     UINotificationFeedbackGenerator().notificationOccurred(.success)
                     showAreas = true
+                } else {
+                    saveFailed = true
                 }
             } label: {
                 Label("Save", systemImage: "checkmark.circle.fill")
@@ -280,6 +293,7 @@ struct TipsView: View {
                     Text("Tap Save to keep it. The Areas screen lists every saved area with its date, adds them up, and multiplies by your price per m².")
                     Text("A curved edge needs more corners: add one every few steps along the curve.")
                     Text("For a long street, measure it in pieces of about 20 m and save each one. Short pieces drift less, and the app adds them up.")
+                    Text("Where the street changes steepness, end one area and start the next at that line.")
                     Text("The area follows the slope of the ground, so a street going uphill measures as the surface that was really poured.")
                 }
                 Section("Getting good numbers") {
