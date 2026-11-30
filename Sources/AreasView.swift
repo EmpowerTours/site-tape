@@ -28,6 +28,15 @@ struct AreasView: View {
                         ForEach($store.areas) { $area in
                             AreaCard(area: $area, price: price) { pendingDelete = area }
                         }
+                        if let file = measurementFile() {
+                            ShareLink(item: file) {
+                                Label("Send measurement file", systemImage: "doc.badge.arrow.up")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.bordered)
+                            Text("The file holds every corner, so the numbers can be checked independently.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                 }
                 .padding()
@@ -83,6 +92,65 @@ struct AreasView: View {
         }
         .padding()
         .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private struct FileArea: Encodable {
+        let name: String
+        let createdAt: Date
+        let squareMetres: Float
+        let flatSquareMetres: Float
+        let perimeterMetres: Float
+        let sideMetres: [Float]
+        let slopeChangesInside: Bool
+        let outlineCrossesItself: Bool
+        /// [x, y, z] in metres; y is up.
+        let corners: [SIMD3<Float>]
+    }
+
+    private struct FilePayload: Encodable {
+        let app: String
+        let version: String
+        let build: String
+        let exportedAt: Date
+        let units: String
+        let totalSquareMetres: Float
+        let areas: [FileArea]
+    }
+
+    /// Writes every saved area with its corners to a JSON file in the temp folder.
+    private func measurementFile() -> URL? {
+        let info = Bundle.main
+        let payload = FilePayload(
+            app: "Site Tape",
+            version: info.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?",
+            build: info.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?",
+            exportedAt: Date(),
+            units: "metres",
+            totalSquareMetres: store.totalSquareMetres,
+            areas: store.areas.map { a in
+                FileArea(
+                    name: a.name,
+                    createdAt: a.createdAt,
+                    squareMetres: a.squareMetres,
+                    flatSquareMetres: flatArea(a.corners),
+                    perimeterMetres: perimeter(a.corners),
+                    sideMetres: a.corners.indices.map { sideLength(a.corners, $0) },
+                    slopeChangesInside: slopeChangesInside(a.corners),
+                    outlineCrossesItself: outlineCrossesItself(a.corners),
+                    corners: a.corners
+                )
+            }
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("site-tape-areas.json")
+        do {
+            try encoder.encode(payload).write(to: url, options: .atomic)
+            return url
+        } catch {
+            return nil
+        }
     }
 
     /// Plain text for sending to the crew.
