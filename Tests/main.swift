@@ -2,7 +2,7 @@ import Foundation
 import simd
 
 // Geometry check, run by CI:
-//   swiftc Sources/Geometry.swift Tests/main.swift -o geocheck && ./geocheck
+//   swiftc Sources/Geometry.swift Sources/PointCloud.swift Tests/main.swift -o geocheck && ./geocheck
 // Exits non-zero on the first wrong number.
 
 var failures = 0
@@ -73,8 +73,60 @@ expect("gentle sag not flagged", slopeChangesInside(sag), false)
 expect("two points", surfaceArea([p(0, 0, 0), p(1, 0, 0)]), 0)
 expect("no points perimeter", perimeter([]), 0)
 
+// Point cloud: one point per 5 cm voxel.
+let builder = VoxelCloudBuilder(voxelSize: 0.05, maxPoints: 5)
+let red = SIMD3<UInt8>(255, 0, 0), blue = SIMD3<UInt8>(0, 0, 255)
+expect("voxel first point", builder.add(p(0.01, 0, 0.01), red), true)
+expect("voxel same cube dropped", builder.add(p(0.02, 0.01, 0.02), red), false)
+expect("voxel next cube kept", builder.add(p(0.10, 0, 0.01), blue), true)
+expect("voxel negative side kept", builder.add(p(-0.01, 0, 0.01), blue), true)
+expect("voxel rejects NaN", builder.add(p(.nan, 0, 0), red), false)
+for k in 0..<10 { builder.add(p(Float(k), 1, 0), red) }
+expect("voxel cap holds", Float(builder.cloud.count), 5)
+expect("voxel reports full", builder.isFull, true)
+expect("coverage has cells", builder.coverageCells.isEmpty, false)
+
+// PLY round trip keeps every point and colour exactly.
+var sample = PointCloud()
+sample.positions = [p(1.5, -2.25, 3), p(-0.001, 10.5, -7.75), p(250, 12, -310)]
+sample.colors = [red, blue, SIMD3<UInt8>(10, 200, 30)]
+do {
+    let back = try PLY.decode(PLY.encode(sample))
+    expect("ply count", Float(back.count), 3)
+    expect("ply positions", back.positions == sample.positions, true)
+    expect("ply colours", back.colors == sample.colors, true)
+} catch {
+    failures += 1
+    print("FAIL ply round trip threw \(error)")
+}
+do {
+    var cut = PLY.encode(sample)
+    cut.removeLast(4)
+    _ = try PLY.decode(cut)
+    failures += 1
+    print("FAIL ply truncated file was accepted")
+} catch {
+    print("ok   ply truncated file rejected")
+}
+
+// Top-down: the highest point wins its pixel; size follows the bounds.
+var stack = PointCloud()
+stack.positions = [p(0, 0, 0), p(0, 2, 0), p(4, 0, 2)]
+stack.colors = [red, blue, red]
+if let r = TopDownRaster.make(stack, maxSide: 100, margin: 0, voxelSize: 0.05) {
+    expect("raster width", Float(r.width), 100, tolerance: 1)
+    expect("raster height", Float(r.height), 50, tolerance: 1)
+    let (x0, z0) = r.pixel(x: 0, z: 0)
+    expect("raster top point shows", r.pixels[z0 * r.width + x0] == TopDownRaster.rgba(0, 0, 255), true)
+    expect("raster empty is background", r.pixels[25 * r.width + 50] == TopDownRaster.background, true)
+} else {
+    failures += 1
+    print("FAIL raster was nil")
+}
+expect("raster of nothing is nil", TopDownRaster.make(PointCloud()) == nil, true)
+
 if failures > 0 {
     print("\(failures) geometry check(s) failed")
     exit(1)
 }
-print("all geometry checks passed")
+print("all geometry and point cloud checks passed")

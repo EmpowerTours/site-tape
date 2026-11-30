@@ -23,6 +23,12 @@ struct ARContainer: UIViewRepresentable {
             let store = store
             DispatchQueue.main.async { store.lidarActive = true }
         }
+        if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) {
+            // LiDAR depth per frame, for Scan mode.
+            config.frameSemantics.insert(.sceneDepth)
+            let store = store
+            DispatchQueue.main.async { store.depthAvailable = true }
+        }
         if config.sceneReconstruction == .mesh {
             // Lets us raycast straight against the LiDAR mesh when ARKit has no plane yet.
             arView.environment.sceneUnderstanding.options.insert(.collision)
@@ -46,6 +52,12 @@ struct ARContainer: UIViewRepresentable {
 
     func updateUIView(_ uiView: ARView, context: Context) {
         context.coordinator.syncMarkers(with: store.currentPins)
+        // While scanning, show ARKit's live mesh so you can see what is captured.
+        if store.isScanning {
+            uiView.debugOptions.insert(.showSceneUnderstanding)
+        } else {
+            uiView.debugOptions.remove(.showSceneUnderstanding)
+        }
         context.coordinator.syncArea(corners: store.mode == .area ? store.draftCorners : [],
                                      crosshair: store.mode == .area ? store.crosshair : nil)
     }
@@ -70,6 +82,7 @@ struct ARContainer: UIViewRepresentable {
         private var hits = 0, tries = 0
         private var tracking = "starting"
         private var lumens: CGFloat = -1
+        private var frameCount = 0
 
         init(store: SurveyStore) { self.store = store }
 
@@ -280,8 +293,22 @@ struct ARContainer: UIViewRepresentable {
             }
         }
 
+        func session(_ session: ARSession, didUpdate frame: ARFrame) {
+            guard store.isScanning else { return }
+            frameCount += 1
+            // Every third frame (about 20 a second) is plenty and keeps the phone cool.
+            guard frameCount % 3 == 0, case .normal = frame.camera.trackingState else { return }
+            store.ingest(frame)
+        }
+
         func sessionWasInterrupted(_ session: ARSession) {
-            store.trackingMessage = "Paused. Measurements may shift when it resumes"
+            if store.isScanning {
+                // Positions after an interruption no longer line up; keep what we have.
+                store.stopScan()
+                store.trackingMessage = "Paused. The scan so far was saved"
+            } else {
+                store.trackingMessage = "Paused. Measurements may shift when it resumes"
+            }
         }
 
         func session(_ session: ARSession, didFailWithError error: Error) {

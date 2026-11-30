@@ -36,10 +36,11 @@ jobs:
             exit 1
           fi
 
-      # The m2 maths decides what gets paid, so it is checked with known shapes.
-      - name: Geometry check
+      # The m2 maths decides what gets paid, and scans must survive a save and
+      # reload, so both are checked with known inputs.
+      - name: Geometry and point cloud check
         run: |
-          swiftc Sources/Geometry.swift Tests/main.swift -o "$RUNNER_TEMP/geocheck"
+          swiftc Sources/Geometry.swift Sources/PointCloud.swift Tests/main.swift -o "$RUNNER_TEMP/geocheck"
           "$RUNNER_TEMP/geocheck"
 
       - name: Generate the Xcode project

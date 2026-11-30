@@ -12,25 +12,39 @@ struct ContentView: View {
     @State private var showTips = false
     @State private var showAreas = false
     @State private var saveFailed = false
+    @State private var showScans = false
+    @State private var openScansWhenSaved = false
 
     var body: some View {
         ZStack {
             ARContainer(store: store)
                 .ignoresSafeArea()
 
-            Crosshair(active: store.crosshair != nil)
-                .allowsHitTesting(false)
+            if store.mode != .scan {
+                Crosshair(active: store.crosshair != nil)
+                    .allowsHitTesting(false)
+            }
 
             VStack(spacing: 10) {
                 Picker("Mode", selection: $store.mode) {
                     ForEach(MeasureMode.allCases) { Text($0.rawValue).tag($0) }
                 }
                 .pickerStyle(.segmented)
-                .frame(maxWidth: 220)
+                .frame(maxWidth: 300)
                 .padding(4)
                 .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+                .disabled(store.isScanning || store.isSavingScan)
 
-                if store.mode == .area { areaReadout } else { readout }
+                switch store.mode {
+                case .tape: readout
+                case .area: areaReadout
+                case .scan:
+                    scanReadout
+                    if store.isScanning {
+                        ScanMiniMap(cells: store.scanCoverage, cell: store.scanBuilder.coverageCell, path: store.scanPath)
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                    }
+                }
                 if !store.diagnostics.isEmpty {
                     Text(store.diagnostics)
                         .font(.caption2.monospaced())
@@ -46,7 +60,11 @@ struct ContentView: View {
                         .foregroundStyle(.black)
                 }
                 Spacer()
-                if store.mode == .area { areaControls } else { controls }
+                switch store.mode {
+                case .tape: controls
+                case .area: areaControls
+                case .scan: scanControls
+                }
             }
             .padding()
         }
@@ -65,6 +83,18 @@ struct ContentView: View {
         .sheet(isPresented: $showPlan) { PlanView(store: store) }
         .sheet(isPresented: $showTips) { TipsView() }
         .sheet(isPresented: $showAreas) { AreasView(store: store) }
+        .sheet(isPresented: $showScans) { ScansView(store: store) }
+        .onChange(of: store.isSavingScan) { _, saving in
+            if !saving && openScansWhenSaved {
+                openScansWhenSaved = false
+                if store.scanError == nil { showScans = true }
+            }
+        }
+        .alert("Scan", isPresented: Binding(get: { store.scanError != nil }, set: { if !$0 { store.scanError = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(store.scanError ?? "")
+        }
         .alert("Could not save the area", isPresented: $saveFailed) {
             Button("OK", role: .cancel) {}
         } message: {
@@ -101,6 +131,89 @@ struct ContentView: View {
         }
         .padding(.horizontal, 18).padding(.vertical, 10)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    // MARK: scan mode
+
+    private var scanReadout: some View {
+        VStack(spacing: 4) {
+            if !store.depthAvailable {
+                Text("Scan needs a phone with LiDAR")
+                    .font(.title3.weight(.semibold))
+            } else if store.isSavingScan {
+                ProgressView("Saving the scan…")
+            } else if store.isScanning, let start = store.scanStartedAt {
+                TimelineView(.periodic(from: start, by: 1)) { context in
+                    Text(clock(context.date.timeIntervalSince(start)))
+                        .font(.system(size: 44, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                }
+                Text("\(store.scanPointCount.formatted()) points · \(String(format: "%.0f", store.scanWalkedMetres)) m walked")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                if store.scanFull {
+                    Text("This scan is full. Tap Stop, then start another for the next section.")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.orange)
+                        .multilineTextAlignment(.center)
+                }
+            } else {
+                Text("Tap Start, then walk slowly")
+                    .font(.title3.weight(.semibold))
+                Text("Ground, grass, rocks and slopes within about 5 m are captured")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+        }
+        .padding(.horizontal, 18).padding(.vertical, 10)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private var scanControls: some View {
+        HStack(spacing: 12) {
+            Button {
+                if store.isScanning {
+                    openScansWhenSaved = true
+                    store.stopScan()
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                } else {
+                    store.startScan()
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                }
+            } label: {
+                Label(store.isScanning ? "Stop" : "Start scan",
+                      systemImage: store.isScanning ? "stop.circle.fill" : "record.circle")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(store.isScanning ? .red : .teal)
+            .disabled(!store.depthAvailable || store.isSavingScan)
+
+            if Torch.available {
+                Button { store.setTorch(!store.torchOn, byUser: true) } label: {
+                    Label("Light", systemImage: store.torchOn ? "flashlight.on.fill" : "flashlight.off.fill")
+                }
+                .tint(store.torchOn ? Color.yellow : nil)
+            }
+
+            Button { showScans = true } label: {
+                Label("Scans", systemImage: "cube.transparent")
+            }
+            .disabled(store.isScanning)
+
+            Button { showTips = true } label: {
+                Image(systemName: "questionmark.circle")
+            }
+            .accessibilityLabel("Tips")
+        }
+        .labelStyle(AdaptiveLabelStyle())
+        .buttonStyle(.bordered)
+        .controlSize(.large)
+        .padding(10)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18))
     }
 
     // MARK: area mode
@@ -296,6 +409,14 @@ struct TipsView: View {
                     Text("Where the street changes steepness, end one area and start the next at that line.")
                     Text("The area follows the slope of the ground, so a street going uphill measures as the surface that was really poured.")
                 }
+                Section("Scan the ground, rocks and slopes") {
+                    Text("Switch to Scan and tap Start. Walk slowly with the phone pointed at the ground 1 to 4 m ahead. The coloured mesh shows what has been captured; the small map shows where you have been.")
+                    Text("The LiDAR reaches about 5 m. For a wide street or a lot, walk back and forth in strips.")
+                    Text("On a hill, scan in strips from the bottom up and sweep the phone over rocks from several sides.")
+                    Text("Grass is scanned at its top, not the soil under it.")
+                    Text("Tap Stop to save. Long walks drift, so scan big sites in sections of about 20 to 30 m.")
+                    Text("Pads measured in Area mode before you close the app are drawn on that session's scans.")
+                }
                 Section("Getting good numbers") {
                     Text("Walk slowly and keep the camera on the ground as you go. Fast turns make the measurements drift.")
                     Text("Check the drift: at the end, walk back to your first pin and aim at it. A good walk reads under about 0.2 m.")
@@ -314,5 +435,61 @@ struct TipsView: View {
             .navigationTitle("Tips")
             .toolbar { Button("Done") { dismiss() } }
         }
+    }
+}
+
+func clock(_ seconds: TimeInterval) -> String {
+    let n = max(0, Int(seconds))
+    return String(format: "%d:%02d", n / 60, n % 60)
+}
+
+/// Small top-down map shown while scanning: covered ground in teal, the walk in yellow.
+struct ScanMiniMap: View {
+    let cells: [SIMD2<Int32>]
+    let cell: Float
+    let path: [SIMD3<Float>]
+
+    var body: some View {
+        Canvas { ctx, size in
+            var lo = SIMD2<Float>(repeating: .greatestFiniteMagnitude)
+            var hi = SIMD2<Float>(repeating: -.greatestFiniteMagnitude)
+            for c in cells {
+                let p = SIMD2<Float>(Float(c.x), Float(c.y)) * cell
+                lo = simd_min(lo, p)
+                hi = simd_max(hi, p + cell)
+            }
+            for p in path {
+                lo = simd_min(lo, SIMD2(p.x, p.z))
+                hi = simd_max(hi, SIMD2(p.x, p.z))
+            }
+            guard lo.x <= hi.x else { return }
+            let span = Double(max(hi.x - lo.x, hi.y - lo.y, 4))
+            let s = (min(Double(size.width), Double(size.height)) - 10) / span
+            let ox = (Double(size.width) - Double(hi.x - lo.x) * s) / 2
+            let oz = (Double(size.height) - Double(hi.y - lo.y) * s) / 2
+            func pt(_ x: Float, _ z: Float) -> CGPoint {
+                CGPoint(x: ox + Double(x - lo.x) * s, y: oz + Double(z - lo.y) * s)
+            }
+            let side = max(1, Double(cell) * s)
+            var covered = Path()
+            for c in cells {
+                let o = pt(Float(c.x) * cell, Float(c.y) * cell)
+                covered.addRect(CGRect(x: o.x, y: o.y, width: side, height: side))
+            }
+            ctx.fill(covered, with: .color(.teal.opacity(0.8)))
+            if path.count > 1 {
+                var walk = Path()
+                walk.move(to: pt(path[0].x, path[0].z))
+                for p in path.dropFirst() { walk.addLine(to: pt(p.x, p.z)) }
+                ctx.stroke(walk, with: .color(.yellow), lineWidth: 1.5)
+            }
+            if let last = path.last {
+                let c = pt(last.x, last.z)
+                ctx.fill(Path(ellipseIn: CGRect(x: c.x - 3.5, y: c.y - 3.5, width: 7, height: 7)), with: .color(.yellow))
+            }
+        }
+        .frame(width: 110, height: 140)
+        .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 10))
+        .allowsHitTesting(false)
     }
 }
