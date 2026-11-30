@@ -144,7 +144,7 @@ enum PLY {
         var cloud = PointCloud()
         cloud.positions.reserveCapacity(n)
         cloud.colors.reserveCapacity(n)
-        data.withUnsafeBytes { raw in
+        data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> Void in
             func f(_ o: Int) -> Float {
                 Float(bitPattern: UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: o, as: UInt32.self)))
             }
