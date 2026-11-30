@@ -88,7 +88,8 @@ struct ScanMaps {
                 }
                 cg.strokePath()
                 if major {
-                    for (j, seg) in segments.enumerated() where j % 80 == 40 {
+                    let first = min(40, segments.count / 2)
+                    for (j, seg) in segments.enumerated() where j % 80 == first {
                         let mid = (seg.0 + seg.1) / 2
                         drawLabel(String(format: "+%.1f m", level - range.low), at: frame.pixel(mid.x, mid.y),
                                   size: 8 * u, color: .white)

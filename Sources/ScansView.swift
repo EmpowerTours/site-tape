@@ -8,6 +8,7 @@ struct ScansView: View {
     @ObservedObject var store: SurveyStore
     @Environment(\.dismiss) private var dismiss
     @State private var pendingDelete: ScanRecord?
+    @State private var listError: String?
 
     var body: some View {
         NavigationStack {
@@ -26,6 +27,10 @@ struct ScansView: View {
                                 .font(.caption).foregroundStyle(.secondary)
                             Text(scanSummary(scan))
                                 .font(.caption).foregroundStyle(.secondary)
+                            if scan.worldMapFile == nil {
+                                Text("No site map was saved, so this site can't be continued.")
+                                    .font(.caption).foregroundStyle(.orange)
+                            }
                         }
                     }
                     .swipeActions {
@@ -34,8 +39,7 @@ struct ScansView: View {
                     .swipeActions(edge: .leading) {
                         if scan.worldMapFile != nil {
                             Button("Continue site") {
-                                store.continueSite(scan)
-                                dismiss()
+                                if let problem = store.continueSite(scan) { listError = problem } else { dismiss() }
                             }
                             .tint(.teal)
                         }
@@ -45,6 +49,9 @@ struct ScansView: View {
             .navigationTitle("Scans")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Done") { dismiss() } }
+            .alert("Can't continue", isPresented: Binding(get: { listError != nil }, set: { if !$0 { listError = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: { Text(listError ?? "") }
             .confirmationDialog(
                 "Delete \(pendingDelete?.name ?? "this scan")?",
                 isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
@@ -85,6 +92,7 @@ struct ScanDetailView: View {
     @State private var cloud: PointCloud?
     @State private var maps: ScanMaps?
     @State private var loadError: String?
+    @State private var mapError: String?
     @State private var hint: String?
     @State private var measure: [SIMD3<Float>] = []
     @State private var heightPoints: [SIMD3<Float>] = []
@@ -129,11 +137,10 @@ struct ScanDetailView: View {
         .toolbar {
             Menu {
                 Button("Export files", systemImage: "square.and.arrow.up") { export() }
-                    .disabled(maps == nil)
+                    .disabled(cloud == nil || (maps == nil && mapError == nil))
                 if record.worldMapFile != nil {
                     Button("Continue this site", systemImage: "location.viewfinder") {
-                        store.continueSite(record)
-                        closeAll()
+                        if let problem = store.continueSite(record) { saveError = problem } else { closeAll() }
                     }
                 }
             } label: { Image(systemName: "ellipsis.circle") }
@@ -158,6 +165,8 @@ struct ScanDetailView: View {
                 Text(loadError).foregroundStyle(.white).padding()
             } else if tab == .threeD, let cloud {
                 PointCloudSceneView(cloud: cloud, path: scan.path)
+            } else if let mapError {
+                Text(mapError).foregroundStyle(.white).padding()
             } else if let maps {
                 let o = overlay(maps.frame)
                 MapView(image: image(maps), unit: maps.frame.unit, shapes: o.shapes, labels: o.labels) { p in
@@ -331,7 +340,7 @@ struct ScanDetailView: View {
                 }
             }
             .buttonStyle(.borderedProminent)
-            .disabled(measure.count < 3)
+            .disabled(measure.count < 3 || outlineCrossesItself(measure))
         }
     }
 
@@ -381,9 +390,16 @@ struct ScanDetailView: View {
                         Text("Tap corner 1, then corner 2 of \(area.name) on the picture.").font(.footnote)
                         Text(String(format: "Side 1 to 2 measured %.2f m.", horizontalDistance(area.corners[0], area.corners[1])))
                             .font(.caption).foregroundStyle(.secondary)
-                        Text("Every pad from the same session moves with it.")
+                        Text(area.frameID == nil
+                             ? "Every pad saved before scanning existed moves with it."
+                             : "Every pad from the same session moves with it.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
+                }
+                if placeTaps.count == 2 && placePreview == nil {
+                    Text("Those two taps are on the same spot. Tap corner 1, then corner 2.")
+                        .font(.footnote).foregroundStyle(.red)
+                    Button("Redo") { placeTaps = [] }
                 }
                 if let preview = placePreview {
                     let measured = horizontalDistance(area.corners[0], area.corners[1])
@@ -400,10 +416,13 @@ struct ScanDetailView: View {
                         Button("Redo") { placeTaps = [] }
                         Spacer()
                         Button("Keep") {
-                            store.setAlignment(preview, group: area.frameID, on: record.id)
-                            hint = "Placed. The pads now show on this scan in yellow."
-                            placeTaps = []
-                            placeAreaID = nil
+                            if store.setAlignment(preview, group: area.frameID, on: record.id) {
+                                hint = "Placed. The pads now show on this scan in yellow."
+                                placeTaps = []
+                                placeAreaID = nil
+                            } else {
+                                saveError = "The placement could not be saved. Free some storage and tap Keep again."
+                            }
                         }
                         .buttonStyle(.borderedProminent)
                     }
@@ -411,7 +430,9 @@ struct ScanDetailView: View {
             }
             if let groups = record.alignments, !groups.isEmpty {
                 Button("Remove placed pads", role: .destructive) {
-                    for g in groups { store.setAlignment(nil, group: g.group, on: record.id) }
+                    for g in groups where !store.setAlignment(nil, group: g.group, on: record.id) {
+                        saveError = "The change could not be saved. Free some storage and try again."
+                    }
                 }
                 .font(.footnote)
             }
@@ -427,7 +448,11 @@ struct ScanDetailView: View {
             let loaded = try await Task.detached(priority: .userInitiated) { try PLY.read(url) }.value
             cloud = loaded
             let made = await Task.detached(priority: .userInitiated) { ScanMaps.make(loaded) }.value
-            if let made { maps = made } else { loadError = "Could not draw the maps for this scan." }
+            if let made {
+                maps = made
+            } else {
+                mapError = "Could not draw the maps for this scan. The 3D view and the point file still work."
+            }
         } catch {
             loadError = "Could not open this scan: \(error.localizedDescription)"
         }
@@ -449,15 +474,14 @@ struct ScanDetailView: View {
         let axes = "ARKit world frame: x right, y up (gravity), z toward where the phone first pointed from"
         let boundsMin: SIMD3<Float>
         let boundsMax: SIMD3<Float>
-        let lowestGround: Float
-        let contourStep: Float
+        let lowestGround: Float?
+        let contourStep: Float?
         let walkPath: [SIMD3<Float>]
         let areas: [ExportArea]
         let pointsFile: String
     }
 
     private func export() {
-        guard let maps else { return }
         do {
             let dir = FileManager.default.temporaryDirectory
             let stem = "site-tape-" + scan.name.replacingOccurrences(of: " ", with: "-").lowercased()
@@ -468,6 +492,8 @@ struct ScanDetailView: View {
             try FileManager.default.copyItem(at: scan.plyURL, to: ply)
             items.append(ply)
 
+            let areas = store.areasOnScan(record)
+            if let maps {
             // Pads and the walk drawn on each picture; tool drafts left off.
             let f = maps.frame
             var shapes: [MapShape] = []
@@ -476,7 +502,6 @@ struct ScanDetailView: View {
                 shapes.append(MapShape(points: scan.path.map { f.pixel($0) }, colour: UIColor.systemYellow.withAlphaComponent(0.6),
                                        width: 1.2, dashed: true))
             }
-            let areas = store.areasOnScan(record)
             for area in areas where area.corners.count >= 3 {
                 shapes.append(MapShape(points: area.corners.map { f.pixel($0) }, closed: true, width: 2))
                 labels.append(MapLabel(text: "\(area.name) \(String(format: "%.2f", area.squareMetres)) m²",
@@ -490,11 +515,12 @@ struct ScanDetailView: View {
                 try png.write(to: url, options: .atomic)
                 items.append(url)
             }
+            }
 
             let summary = ExportSummary(
                 scan: scan.name, createdAt: scan.createdAt, durationSeconds: scan.durationSeconds,
                 pointCount: scan.pointCount, boundsMin: scan.boundsMin, boundsMax: scan.boundsMax,
-                lowestGround: maps.lowest, contourStep: maps.contourStep, walkPath: scan.path,
+                lowestGround: maps?.lowest, contourStep: maps?.contourStep, walkPath: scan.path,
                 areas: areas.map { ExportArea(name: $0.name, squareMetres: $0.squareMetres, corners: $0.corners) },
                 pointsFile: ply.lastPathComponent)
             let encoder = JSONEncoder()
@@ -528,6 +554,10 @@ struct ProfileChart: View {
     var body: some View {
         let known = samples.compactMap { s in s.height.map { (s.distance, $0) } }
         let lo = known.map { $0.1 }.min() ?? 0, hi = known.map { $0.1 }.max() ?? 1
+        // Unscanned stretches split the line instead of being bridged.
+        let runs: [[(Float, Float)]] = samples.reduce(into: [[]]) { acc, s in
+            if let h = s.height { acc[acc.count - 1].append((s.distance, h)) } else if !acc[acc.count - 1].isEmpty { acc.append([]) }
+        }.filter { $0.count > 1 }
         let run = samples.last?.distance ?? 1
         VStack(alignment: .leading, spacing: 2) {
             Canvas { ctx, size in
@@ -538,19 +568,22 @@ struct ProfileChart: View {
                 func pt(_ d: Float, _ h: Float) -> CGPoint {
                     CGPoint(x: Double(d) * sx, y: Double(size.height) - 2 - Double(h - lo) * sy)
                 }
-                var ground = Path()
-                ground.move(to: CGPoint(x: Double(known[0].0) * sx, y: Double(size.height)))
-                for (d, h) in known { ground.addLine(to: pt(d, h)) }
-                ground.addLine(to: CGPoint(x: Double(known[known.count - 1].0) * sx, y: Double(size.height)))
-                ground.closeSubpath()
-                ctx.fill(ground, with: .color(.brown.opacity(0.5)))
-                var top = Path()
-                top.move(to: pt(known[0].0, known[0].1))
-                for (d, h) in known.dropFirst() { top.addLine(to: pt(d, h)) }
-                ctx.stroke(top, with: .color(.yellow), lineWidth: 2)
+                for run in runs {
+                    var ground = Path()
+                    ground.move(to: CGPoint(x: Double(run[0].0) * sx, y: Double(size.height)))
+                    for (d, h) in run { ground.addLine(to: pt(d, h)) }
+                    ground.addLine(to: CGPoint(x: Double(run[run.count - 1].0) * sx, y: Double(size.height)))
+                    ground.closeSubpath()
+                    ctx.fill(ground, with: .color(.brown.opacity(0.5)))
+                    var top = Path()
+                    top.move(to: pt(run[0].0, run[0].1))
+                    for (d, h) in run.dropFirst() { top.addLine(to: pt(d, h)) }
+                    ctx.stroke(top, with: .color(.yellow), lineWidth: 2)
+                }
             }
             .background(Color.black.opacity(0.85), in: RoundedRectangle(cornerRadius: 8))
-            Text(String(format: "Profile A to B: %.1f m across, %.2f m from lowest to highest point", run, hi - lo))
+            Text(String(format: "Profile A to B: %.1f m across, %.2f m from lowest to highest point", run, hi - lo)
+                 + (runs.count > 1 || known.count < samples.count ? ". Gaps are ground that wasn't scanned." : ""))
                 .font(.caption2).foregroundStyle(.secondary)
         }
     }

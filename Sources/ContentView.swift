@@ -59,6 +59,11 @@ struct ContentView: View {
                         Text("Stand where that scan was made and point at the same ground, slowly.")
                             .font(.caption)
                             .multilineTextAlignment(.center)
+                        if let message = store.trackingMessage, message.hasPrefix("AR stopped") {
+                            Text(message)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.red)
+                        }
                         Button("Start fresh instead") { store.startFresh() }
                             .buttonStyle(.borderedProminent)
                             .tint(.teal)

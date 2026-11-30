@@ -52,12 +52,14 @@ struct HeightGrid {
         }
         let (i, k) = cellIndex(x: x, z: z)
         if let v = value(i, k) { return v }
+        // Only borrow a neighbour's height within one square of it, so taps
+        // beside the scanned ground are not treated as measured.
         var best: (Float, Float)?
         for dk in -1...1 {
             for di in -1...1 {
                 guard let v = value(i + di, k + dk) else { continue }
                 let d = simd_distance(centre(i + di, k + dk), SIMD2(x, z))
-                if best == nil || d < best!.0 { best = (d, v) }
+                if d <= cell, best == nil || d < best!.0 { best = (d, v) }
             }
         }
         return best?.1
@@ -133,8 +135,8 @@ struct HeightGrid {
                 guard let c = grid.value(i, k) else { continue }
                 let gx = Self.gradient(grid.value(i - 1, k), c, grid.value(i + 1, k), cell)
                 let gz = Self.gradient(grid.value(i, k - 1), c, grid.value(i, k + 1), cell)
-                if gx == nil && gz == nil { continue }
-                let a = gx ?? 0, b = gz ?? 0
+                // Both directions are needed; one alone could hide a steep cross-slope.
+                guard let a = gx, let b = gz else { continue }
                 grid.slopes[k * nx + i] = 100 * (a * a + b * b).squareRoot()
             }
         }
@@ -166,10 +168,18 @@ struct HeightGrid {
                         pts.append(p[e] + (p[(e + 1) % 4] - p[e]) * t)
                     }
                 }
-                var q = 0
-                while q + 1 < pts.count {
-                    out.append((pts[q], pts[q + 1]))
-                    q += 2
+                if pts.count == 4 {
+                    // Saddle: the middle of the square decides which crossings join.
+                    let mid = (v0 + v1 + v2 + v3) / 4
+                    if (mid < level) == (v0 < level) {
+                        out.append((pts[0], pts[3]))
+                        out.append((pts[1], pts[2]))
+                    } else {
+                        out.append((pts[0], pts[1]))
+                        out.append((pts[2], pts[3]))
+                    }
+                } else if pts.count == 2 {
+                    out.append((pts[0], pts[1]))
                 }
             }
         }

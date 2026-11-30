@@ -175,7 +175,17 @@ if let g = HeightGrid.build(rockField, cell: 0.25) {
     expect("rock top height", g.height(x: 3, z: 3) ?? -1, 1, tolerance: 0.05)
     expect("rock edge is steep", (g.slope(x: 3.8, z: 3) ?? 0) > 100, true)
     expect("flat ground is flat", g.slope(x: 0.6, z: 0.6) ?? 99, 0, tolerance: 0.5)
+} else {
+    failures += 1
+    print("FAIL boulder grid was nil")
 }
+
+// A saddle square joins its crossings the way its middle height says.
+var saddle = HeightGrid(cell: 1, originX: 0, originZ: 0, nx: 2, nz: 2, heights: [-1, 2, 2, -1], slopes: [.nan, .nan, .nan, .nan])
+let pieces = saddle.contour(level: 0)
+expect("saddle gives two pieces", Float(pieces.count), 2)
+saddle.heights = [-1, -1, -1, -1]
+expect("no crossing, no contour", saddle.contour(level: 0).isEmpty, true)
 
 // Placing pads: recover a known turn and shift from two corners.
 let truth = PadAlignment(group: nil, yaw: 1.1, tx: 12.5, ty: -0.8, tz: -4.25)

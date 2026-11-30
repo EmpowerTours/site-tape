@@ -302,23 +302,24 @@ final class SurveyStore: ObservableObject {
 
     /// Restarts AR with the scan's site map. Once ARKit recognises the place,
     /// new pins, pads and scans share that scan's coordinates.
-    func continueSite(_ scan: ScanRecord) {
+    /// Returns an explanation if the site can't be picked up, nil once started.
+    func continueSite(_ scan: ScanRecord) -> String? {
         guard !isScanning, let url = scan.worldMapURL, let restartSession else {
-            scanError = "This scan has no saved site map."
-            return
+            return "This scan has no saved site map, so it can't be continued."
         }
         do {
             let data = try Data(contentsOf: url)
             guard let map = try NSKeyedUnarchiver.unarchivedObject(ofClass: ARWorldMap.self, from: data) else {
-                scanError = "The site map for \(scan.name) could not be read."
-                return
+                return "The site map for \(scan.name) could not be read."
             }
             draftCorners = []
+            crosshair = nil
             relocalizeTarget = scan.frameID
             relocalizingSite = scan.name
             restartSession(map)
+            return nil
         } catch {
-            scanError = "The site map for \(scan.name) could not be read: \(error.localizedDescription)"
+            return "The site map for \(scan.name) could not be read: \(error.localizedDescription)"
         }
     }
 
@@ -336,6 +337,7 @@ final class SurveyStore: ObservableObject {
         relocalizeTarget = nil
         relocalizingSite = nil
         draftCorners = []
+        crosshair = nil
         frameID = UUID()
         restartSession?(nil)
     }
@@ -361,11 +363,20 @@ final class SurveyStore: ObservableObject {
     }
 
     /// Records (or with nil, removes) where one session's pads sit on a scan.
-    func setAlignment(_ alignment: PadAlignment?, group: UUID?, on scanID: UUID) {
-        guard let i = scans.firstIndex(where: { $0.id == scanID }) else { return }
-        var list = (scans[i].alignments ?? []).filter { $0.group != group }
+    /// Returns false, leaving things as they were, if it could not be saved.
+    /// Pads saved before sessions were recorded (no frameID) all move together.
+    @discardableResult
+    func setAlignment(_ alignment: PadAlignment?, group: UUID?, on scanID: UUID) -> Bool {
+        guard let i = scans.firstIndex(where: { $0.id == scanID }) else { return false }
+        let before = scans[i].alignments
+        var list = (before ?? []).filter { $0.group != group }
         if let alignment { list.append(alignment) }
         scans[i].alignments = list
+        if !scansSaved {
+            scans[i].alignments = before
+            return false
+        }
+        return true
     }
 
     /// Pads to draw on a scan, moved into its coordinates.
