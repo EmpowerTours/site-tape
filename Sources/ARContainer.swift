@@ -305,7 +305,7 @@ struct ARContainer: UIViewRepresentable {
             if store.isScanning {
                 // Positions after an interruption no longer line up; keep what we have.
                 store.stopScan()
-                store.trackingMessage = "Paused. The scan so far was saved"
+                store.trackingMessage = "Paused. The scan was stopped; saving what was captured"
             } else {
                 store.trackingMessage = "Paused. Measurements may shift when it resumes"
             }

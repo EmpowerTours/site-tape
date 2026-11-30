@@ -91,7 +91,12 @@ struct ContentView: View {
             }
         }
         .alert("Scan", isPresented: Binding(get: { store.scanError != nil }, set: { if !$0 { store.scanError = nil } })) {
-            Button("OK", role: .cancel) {}
+            if store.hasUnsavedScan {
+                Button("Try again") { openScansWhenSaved = true; store.retrySaveScan() }
+                Button("Discard scan", role: .destructive) { store.discardUnsavedScan() }
+            } else {
+                Button("OK", role: .cancel) {}
+            }
         } message: {
             Text(store.scanError ?? "")
         }
@@ -190,7 +195,7 @@ struct ContentView: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(store.isScanning ? .red : .teal)
-            .disabled(!store.depthAvailable || store.isSavingScan)
+            .disabled(!store.depthAvailable || store.isSavingScan || store.hasUnsavedScan)
 
             if Torch.available {
                 Button { store.setTorch(!store.torchOn, byUser: true) } label: {

@@ -110,7 +110,7 @@ struct ScanDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             Button { export() } label: { Image(systemName: "square.and.arrow.up") }
-                .disabled(cloud == nil)
+                .disabled(cloud == nil || topImage == nil)
         }
         .sheet(isPresented: $showShare) { ShareSheet(items: shareItems) }
         .alert("Export failed", isPresented: Binding(get: { exportError != nil }, set: { if !$0 { exportError = nil } })) {
@@ -132,9 +132,10 @@ struct ScanDetailView: View {
         do {
             let loaded = try await Task.detached(priority: .userInitiated) { try PLY.read(url) }.value
             cloud = loaded
-            topImage = await Task.detached(priority: .userInitiated) {
+            let image = await Task.detached(priority: .userInitiated) {
                 TopDownImage.render(loaded, areas: areas, path: path, caption: caption)
             }.value
+            if let image { topImage = image } else { loadError = "Could not draw the top view of this scan." }
         } catch {
             loadError = "Could not open this scan: \(error.localizedDescription)"
         }

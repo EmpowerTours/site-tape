@@ -90,6 +90,19 @@ final class SurveyStore: ObservableObject {
     @Published var scans: [ScanRecord] = [] { didSet { saveScans() } }
     let scanBuilder = VoxelCloudBuilder()
     var scanTick = 0
+    /// A stopped scan whose save failed, kept so the user can try again.
+    private var unsavedScan: PendingScan?
+    var hasUnsavedScan: Bool { unsavedScan != nil }
+
+    private struct PendingScan {
+        let id: UUID
+        let cloud: PointCloud
+        let bounds: (min: SIMD3<Float>, max: SIMD3<Float>)
+        let path: [SIMD3<Float>]
+        let started: Date
+        let stopped: Date
+        let frame: UUID
+    }
 
     static let scansDirectory: URL = FileManager.default
         .urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -249,38 +262,58 @@ final class SurveyStore: ObservableObject {
         guard isScanning else { return }
         isScanning = false
         let cloud = scanBuilder.cloud
-        let path = scanPath
-        let started = scanStartedAt ?? Date()
-        let frame = frameID
         scanBuilder.reset()
         scanPointCount = cloud.count
         guard let bounds = cloud.bounds else {
             scanError = "No points were captured. Keep the ground within about 5 m of the phone and move slowly."
             return
         }
+        save(PendingScan(id: UUID(), cloud: cloud, bounds: bounds, path: scanPath,
+                         started: scanStartedAt ?? Date(), stopped: Date(), frame: frameID))
+    }
+
+    /// Tries again to save a scan whose save failed.
+    func retrySaveScan() {
+        guard let pending = unsavedScan, !isSavingScan else { return }
+        save(pending)
+    }
+
+    func discardUnsavedScan() {
+        unsavedScan = nil
+    }
+
+    private func save(_ pending: PendingScan) {
         isSavingScan = true
-        let id = UUID()
-        let file = "scan-\(id.uuidString).ply"
+        unsavedScan = nil
+        let file = "scan-\(pending.id.uuidString).ply"
         let url = Self.scansDirectory.appendingPathComponent(file)
         DispatchQueue.global(qos: .userInitiated).async {
             let result = Result {
                 try FileManager.default.createDirectory(at: Self.scansDirectory, withIntermediateDirectories: true)
-                try PLY.write(cloud, to: url)
+                try PLY.write(pending.cloud, to: url)
             }
             DispatchQueue.main.async {
                 self.isSavingScan = false
-                switch result {
-                case .success:
-                    let taken = Set(self.scans.map(\.name))
-                    var n = self.scans.count + 1
-                    while taken.contains("Scan \(n)") { n += 1 }
-                    self.scans.append(ScanRecord(
-                        id: id, name: "Scan \(n)", createdAt: started,
-                        durationSeconds: Date().timeIntervalSince(started), frameID: frame,
-                        pointCount: cloud.count, plyFile: file, path: path,
-                        boundsMin: bounds.min, boundsMax: bounds.max))
-                case .failure(let error):
-                    self.scanError = "Could not save the scan: \(error.localizedDescription)"
+                if case .failure(let error) = result {
+                    self.unsavedScan = pending
+                    self.scanError = "Could not save the scan: \(error.localizedDescription). Free some storage and try again."
+                    return
+                }
+                let taken = Set(self.scans.map(\.name))
+                var n = self.scans.count + 1
+                while taken.contains("Scan \(n)") { n += 1 }
+                let record = ScanRecord(
+                    id: pending.id, name: "Scan \(n)", createdAt: pending.started,
+                    durationSeconds: pending.stopped.timeIntervalSince(pending.started), frameID: pending.frame,
+                    pointCount: pending.cloud.count, plyFile: file, path: pending.path,
+                    boundsMin: pending.bounds.min, boundsMax: pending.bounds.max)
+                self.scans.append(record)
+                if !self.scansSaved {
+                    // The list could not be written, so the scan would vanish on relaunch.
+                    self.scans.removeAll { $0.id == record.id }
+                    try? FileManager.default.removeItem(at: url)
+                    self.unsavedScan = pending
+                    self.scanError = "Could not save the scan list. Free some storage and try again."
                 }
             }
         }
@@ -288,8 +321,15 @@ final class SurveyStore: ObservableObject {
 
     func deleteScan(_ id: UUID) {
         guard let scan = scans.first(where: { $0.id == id }) else { return }
-        try? FileManager.default.removeItem(at: scan.plyURL)
         scans.removeAll { $0.id == id }
+        if scansSaved {
+            try? FileManager.default.removeItem(at: scan.plyURL)
+        } else {
+            // Keep the file so the list on disk still points at something.
+            scans.append(scan)
+            scans.sort { $0.createdAt < $1.createdAt }
+            scanError = "Could not update the scan list, so the scan was kept."
+        }
     }
 
     // MARK: light
@@ -345,11 +385,16 @@ final class SurveyStore: ObservableObject {
         }
     }
 
+    /// Whether the last write of scans.json worked.
+    private var scansSaved = true
+
     private func saveScans() {
         do {
             let data = try JSONEncoder().encode(scans)
             try data.write(to: scansURL, options: .atomic)
+            scansSaved = true
         } catch {
+            scansSaved = false
             print("Site Tape: could not save the scan list: \(error)")
         }
     }

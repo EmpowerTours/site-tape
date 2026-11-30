@@ -119,11 +119,20 @@ if let r = TopDownRaster.make(stack, maxSide: 100, margin: 0, voxelSize: 0.05) {
     let (x0, z0) = r.pixel(x: 0, z: 0)
     expect("raster top point shows", r.pixels[z0 * r.width + x0] == TopDownRaster.rgba(0, 0, 255), true)
     expect("raster empty is background", r.pixels[25 * r.width + 50] == TopDownRaster.background, true)
+    let (x1, z1) = r.pixel(x: 4, z: 2)
+    let edge = min(z1, r.height - 1) * r.width + min(x1, r.width - 1)
+    expect("raster far-edge point kept", r.pixels[edge] == TopDownRaster.rgba(255, 0, 0), true)
 } else {
     failures += 1
     print("FAIL raster was nil")
 }
 expect("raster of nothing is nil", TopDownRaster.make(PointCloud()) == nil, true)
+var line = PointCloud()
+line.positions = [p(0, 0, 0), p(0, 0, 100)]
+line.colors = [red, red]
+if let r = TopDownRaster.make(line, maxSide: 300, margin: 0) {
+    expect("thin scan padded to 1:3", Float(r.width), 100, tolerance: 1)
+}
 
 if failures > 0 {
     print("\(failures) geometry check(s) failed")

@@ -188,8 +188,12 @@ struct TopDownRaster {
     static func make(_ cloud: PointCloud, maxSide: Int = 2048, margin: Float = 1,
                      voxelSize: Float = 0.05) -> TopDownRaster? {
         guard let b = cloud.bounds else { return nil }
-        let ox = b.min.x - margin, oz = b.min.z - margin
-        let ex = b.max.x - b.min.x + 2 * margin, ez = b.max.z - b.min.z + 2 * margin
+        var ox = b.min.x - margin, oz = b.min.z - margin
+        var ex = b.max.x - b.min.x + 2 * margin, ez = b.max.z - b.min.z + 2 * margin
+        // Keep very long thin scans no thinner than 1:3 so the caption and
+        // scale bar fit; the extra strip is centred and left as background.
+        if ex < ez / 3 { ox -= (ez / 3 - ex) / 2; ex = ez / 3 }
+        if ez < ex / 3 { oz -= (ex / 3 - ez) / 2; ez = ex / 3 }
         let mpp = max(max(ex, ez) / Float(maxSide), 0.01)
         let w = max(1, Int((ex / mpp).rounded(.up))), h = max(1, Int((ez / mpp).rounded(.up)))
         var pixels = [UInt32](repeating: background, count: w * h)
@@ -197,7 +201,9 @@ struct TopDownRaster {
         let dot = max(1, Int((voxelSize / mpp).rounded(.up)))
         for i in 0..<cloud.count {
             let p = cloud.positions[i], c = cloud.colors[i]
-            let px = Int(((p.x - ox) / mpp).rounded(.down)), pz = Int(((p.z - oz) / mpp).rounded(.down))
+            // Points on the far edge land one past the last pixel; pull them in.
+            let px = min(w - 1, Int(((p.x - ox) / mpp).rounded(.down)))
+            let pz = min(h - 1, Int(((p.z - oz) / mpp).rounded(.down)))
             let col = rgba(c.x, c.y, c.z)
             for dz in 0..<dot {
                 let yy = pz + dz
