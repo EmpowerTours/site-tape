@@ -25,14 +25,36 @@ struct MeasuredArea: Identifiable, Codable, Equatable {
     /// Corners in the order they were walked, in metres.
     var corners: [SIMD3<Float>]
     var createdAt = Date()
+    /// The AR session it was measured in, so it can be drawn on a scan from
+    /// the same session. Missing on areas saved before scans existed.
+    var frameID: UUID?
 
     /// m² along the slope: the surface that was actually poured.
     var squareMetres: Float { surfaceArea(corners) }
 }
 
+/// A saved LiDAR scan. The points live in `plyFile`; this is the summary.
+struct ScanRecord: Identifiable, Codable, Equatable {
+    var id: UUID
+    var name: String
+    var createdAt: Date
+    var durationSeconds: Double
+    /// The AR session it was made in.
+    var frameID: UUID
+    var pointCount: Int
+    var plyFile: String
+    /// Where the phone went, one point every 25 cm.
+    var path: [SIMD3<Float>]
+    var boundsMin: SIMD3<Float>
+    var boundsMax: SIMD3<Float>
+
+    var plyURL: URL { SurveyStore.scansDirectory.appendingPathComponent(plyFile) }
+}
+
 enum MeasureMode: String, CaseIterable, Identifiable {
     case tape = "Tape"
     case area = "Area"
+    case scan = "Scan"
     var id: String { rawValue }
 }
 
@@ -53,6 +75,41 @@ final class SurveyStore: ObservableObject {
     @Published var draftCorners: [SIMD3<Float>] = []
     /// Finished areas, oldest first.
     @Published var areas: [MeasuredArea] = [] { didSet { saveAreas() } }
+
+    // Scan
+    /// The phone has LiDAR depth, which Scan needs.
+    @Published var depthAvailable = false
+    @Published var isScanning = false
+    @Published var isSavingScan = false
+    @Published var scanStartedAt: Date?
+    @Published var scanPointCount = 0
+    @Published var scanFull = false
+    @Published var scanPath: [SIMD3<Float>] = []
+    @Published var scanCoverage: [SIMD2<Int32>] = []
+    @Published var scanError: String?
+    @Published var scans: [ScanRecord] = [] { didSet { saveScans() } }
+    let scanBuilder = VoxelCloudBuilder()
+    var scanTick = 0
+    /// A stopped scan whose save failed, kept so the user can try again.
+    private var unsavedScan: PendingScan?
+    var hasUnsavedScan: Bool { unsavedScan != nil }
+
+    private struct PendingScan {
+        let id: UUID
+        let cloud: PointCloud
+        let bounds: (min: SIMD3<Float>, max: SIMD3<Float>)
+        let path: [SIMD3<Float>]
+        let started: Date
+        let stopped: Date
+        let frame: UUID
+    }
+
+    static let scansDirectory: URL = FileManager.default
+        .urls(for: .documentDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("scans", isDirectory: true)
+    private let scansURL: URL = FileManager.default
+        .urls(for: .documentDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("scans.json")
     /// The pin the live tape measures from. Falls back to the last pin.
     @Published var originID: UUID?
     /// Where the centre crosshair hits the ground right now.
@@ -78,7 +135,7 @@ final class SurveyStore: ObservableObject {
         .urls(for: .documentDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("areas.json")
 
-    init() { load(); loadAreas() }
+    init() { load(); loadAreas(); loadScans() }
 
     var currentPins: [Pin] { pins.filter { $0.frameID == frameID } }
 
@@ -152,7 +209,7 @@ final class SurveyStore: ObservableObject {
         let taken = Set(areas.map(\.name))
         var n = areas.count + 1
         while taken.contains("Area \(n)") { n += 1 }
-        let area = MeasuredArea(name: "Area \(n)", corners: draftCorners)
+        let area = MeasuredArea(name: "Area \(n)", corners: draftCorners, frameID: frameID)
         areas.append(area)
         guard areasSaved else {
             areas.removeAll { $0.id == area.id }
@@ -164,6 +221,115 @@ final class SurveyStore: ObservableObject {
 
     func deleteArea(_ id: UUID) {
         areas.removeAll { $0.id == id }
+    }
+
+    // MARK: scan
+
+    var scanWalkedMetres: Float {
+        zip(scanPath, scanPath.dropFirst()).reduce(Float(0)) { $0 + simd_distance($1.0, $1.1) }
+    }
+
+    func startScan() {
+        guard depthAvailable, !isScanning, !isSavingScan else { return }
+        scanBuilder.reset()
+        scanPath = []
+        scanCoverage = []
+        scanPointCount = 0
+        scanFull = false
+        scanTick = 0
+        scanStartedAt = Date()
+        isScanning = true
+    }
+
+    /// Records the phone's position and refreshes the on-screen counters
+    /// about twice a second.
+    func noteCameraPosition(_ p: SIMD3<Float>) {
+        if let last = scanPath.last {
+            if simd_distance(last, p) >= 0.25 { scanPath.append(p) }
+        } else {
+            scanPath.append(p)
+        }
+        scanTick += 1
+        if scanTick % 10 == 0 {
+            scanPointCount = scanBuilder.cloud.count
+            scanFull = scanBuilder.isFull
+            scanCoverage = scanBuilder.coverageCells
+        }
+    }
+
+    /// Stops scanning and writes the points to a file in the background.
+    func stopScan() {
+        guard isScanning else { return }
+        isScanning = false
+        let cloud = scanBuilder.cloud
+        scanBuilder.reset()
+        scanPointCount = cloud.count
+        guard let bounds = cloud.bounds else {
+            scanError = "No points were captured. Keep the ground within about 5 m of the phone and move slowly."
+            return
+        }
+        save(PendingScan(id: UUID(), cloud: cloud, bounds: bounds, path: scanPath,
+                         started: scanStartedAt ?? Date(), stopped: Date(), frame: frameID))
+    }
+
+    /// Tries again to save a scan whose save failed.
+    func retrySaveScan() {
+        guard let pending = unsavedScan, !isSavingScan else { return }
+        save(pending)
+    }
+
+    func discardUnsavedScan() {
+        unsavedScan = nil
+    }
+
+    private func save(_ pending: PendingScan) {
+        isSavingScan = true
+        unsavedScan = nil
+        let file = "scan-\(pending.id.uuidString).ply"
+        let url = Self.scansDirectory.appendingPathComponent(file)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result {
+                try FileManager.default.createDirectory(at: Self.scansDirectory, withIntermediateDirectories: true)
+                try PLY.write(pending.cloud, to: url)
+            }
+            DispatchQueue.main.async {
+                self.isSavingScan = false
+                if case .failure(let error) = result {
+                    self.unsavedScan = pending
+                    self.scanError = "Could not save the scan: \(error.localizedDescription). Free some storage and try again."
+                    return
+                }
+                let taken = Set(self.scans.map(\.name))
+                var n = self.scans.count + 1
+                while taken.contains("Scan \(n)") { n += 1 }
+                let record = ScanRecord(
+                    id: pending.id, name: "Scan \(n)", createdAt: pending.started,
+                    durationSeconds: pending.stopped.timeIntervalSince(pending.started), frameID: pending.frame,
+                    pointCount: pending.cloud.count, plyFile: file, path: pending.path,
+                    boundsMin: pending.bounds.min, boundsMax: pending.bounds.max)
+                self.scans.append(record)
+                if !self.scansSaved {
+                    // The list could not be written, so the scan would vanish on relaunch.
+                    self.scans.removeAll { $0.id == record.id }
+                    try? FileManager.default.removeItem(at: url)
+                    self.unsavedScan = pending
+                    self.scanError = "Could not save the scan list. Free some storage and try again."
+                }
+            }
+        }
+    }
+
+    func deleteScan(_ id: UUID) {
+        guard let scan = scans.first(where: { $0.id == id }) else { return }
+        scans.removeAll { $0.id == id }
+        if scansSaved {
+            try? FileManager.default.removeItem(at: scan.plyURL)
+        } else {
+            // Keep the file so the list on disk still points at something.
+            scans.append(scan)
+            scans.sort { $0.createdAt < $1.createdAt }
+            scanError = "Could not update the scan list, so the scan was kept."
+        }
     }
 
     // MARK: light
@@ -217,6 +383,26 @@ final class SurveyStore: ObservableObject {
             areasSaved = false
             print("Site Tape: could not save areas: \(error)")
         }
+    }
+
+    /// Whether the last write of scans.json worked.
+    private var scansSaved = true
+
+    private func saveScans() {
+        do {
+            let data = try JSONEncoder().encode(scans)
+            try data.write(to: scansURL, options: .atomic)
+            scansSaved = true
+        } catch {
+            scansSaved = false
+            print("Site Tape: could not save the scan list: \(error)")
+        }
+    }
+
+    private func loadScans() {
+        guard let data = try? Data(contentsOf: scansURL),
+              let saved = try? JSONDecoder().decode([ScanRecord].self, from: data) else { return }
+        scans = saved
     }
 
     private func loadAreas() {
