@@ -1,3 +1,4 @@
+import ARKit
 import CoreGraphics
 import Foundation
 import simd
@@ -47,8 +48,13 @@ struct ScanRecord: Identifiable, Codable, Equatable {
     var path: [SIMD3<Float>]
     var boundsMin: SIMD3<Float>
     var boundsMax: SIMD3<Float>
+    /// ARKit's map of the site, for picking the session up again later.
+    var worldMapFile: String?
+    /// Pads from other sessions placed on this scan, one entry per session.
+    var alignments: [PadAlignment]?
 
     var plyURL: URL { SurveyStore.scansDirectory.appendingPathComponent(plyFile) }
+    var worldMapURL: URL? { worldMapFile.map { SurveyStore.scansDirectory.appendingPathComponent($0) } }
 }
 
 enum MeasureMode: String, CaseIterable, Identifiable {
@@ -102,6 +108,7 @@ final class SurveyStore: ObservableObject {
         let started: Date
         let stopped: Date
         let frame: UUID
+        var worldMap: Data?
     }
 
     static let scansDirectory: URL = FileManager.default
@@ -124,8 +131,16 @@ final class SurveyStore: ObservableObject {
     /// nil until the user taps the light button; after that we never override them.
     private var torchUserChoice: Bool?
 
-    /// The world frame of this launch's AR session.
-    let frameID = UUID()
+    /// The world frame of the current AR session. Changes when a saved site
+    /// is picked up again (it takes that scan's frame) or started fresh.
+    @Published private(set) var frameID = UUID()
+
+    /// Set by the AR view so the store can read the site map and restart.
+    weak var session: ARSession?
+    var restartSession: ((ARWorldMap?) -> Void)?
+    /// Name of the scan whose site we are trying to recognise, if any.
+    @Published var relocalizingSite: String?
+    private var relocalizeTarget: UUID?
 
     private let fileURL: URL = FileManager.default
         .urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -257,7 +272,8 @@ final class SurveyStore: ObservableObject {
         }
     }
 
-    /// Stops scanning and writes the points to a file in the background.
+    /// Stops scanning and writes the points, and ARKit's map of the site, in
+    /// the background.
     func stopScan() {
         guard isScanning else { return }
         isScanning = false
@@ -268,8 +284,113 @@ final class SurveyStore: ObservableObject {
             scanError = "No points were captured. Keep the ground within about 5 m of the phone and move slowly."
             return
         }
-        save(PendingScan(id: UUID(), cloud: cloud, bounds: bounds, path: scanPath,
-                         started: scanStartedAt ?? Date(), stopped: Date(), frame: frameID))
+        var pending = PendingScan(id: UUID(), cloud: cloud, bounds: bounds, path: scanPath,
+                                  started: scanStartedAt ?? Date(), stopped: Date(), frame: frameID,
+                                  worldMap: nil)
+        guard let session else { save(pending); return }
+        isSavingScan = true
+        session.getCurrentWorldMap { map, _ in
+            let data = map.flatMap { try? NSKeyedArchiver.archivedData(withRootObject: $0, requiringSecureCoding: true) }
+            DispatchQueue.main.async {
+                pending.worldMap = data
+                self.save(pending)
+            }
+        }
+    }
+
+    // MARK: picking a site up again
+
+    /// Restarts AR with the scan's site map. Once ARKit recognises the place,
+    /// new pins, pads and scans share that scan's coordinates.
+    /// Returns an explanation if the site can't be picked up, nil once started.
+    func continueSite(_ scan: ScanRecord) -> String? {
+        guard !isScanning, let url = scan.worldMapURL, let restartSession else {
+            return "This scan has no saved site map, so it can't be continued."
+        }
+        do {
+            let data = try Data(contentsOf: url)
+            guard let map = try NSKeyedUnarchiver.unarchivedObject(ofClass: ARWorldMap.self, from: data) else {
+                return "The site map for \(scan.name) could not be read."
+            }
+            draftCorners = []
+            crosshair = nil
+            relocalizeTarget = scan.frameID
+            relocalizingSite = scan.name
+            restartSession(map)
+            return nil
+        } catch {
+            return "The site map for \(scan.name) could not be read: \(error.localizedDescription)"
+        }
+    }
+
+    /// ARKit found the saved site: switch to that scan's coordinates.
+    func didRelocalize() {
+        guard let target = relocalizeTarget else { return }
+        frameID = target
+        relocalizeTarget = nil
+        relocalizingSite = nil
+        draftCorners = []
+    }
+
+    /// Gives up on the saved site and starts new coordinates.
+    func startFresh() {
+        relocalizeTarget = nil
+        relocalizingSite = nil
+        draftCorners = []
+        crosshair = nil
+        frameID = UUID()
+        restartSession?(nil)
+    }
+
+    var isRelocalizing: Bool { relocalizeTarget != nil }
+
+    // MARK: pads on scans
+
+    /// Saves an area measured on a scan, in that scan's coordinates.
+    @discardableResult
+    func addArea(corners: [SIMD3<Float>], frameID: UUID) -> MeasuredArea? {
+        guard corners.count >= 3 else { return nil }
+        let taken = Set(areas.map(\.name))
+        var n = areas.count + 1
+        while taken.contains("Area \(n)") { n += 1 }
+        let area = MeasuredArea(name: "Area \(n)", corners: corners, frameID: frameID)
+        areas.append(area)
+        guard areasSaved else {
+            areas.removeAll { $0.id == area.id }
+            return nil
+        }
+        return area
+    }
+
+    /// Records (or with nil, removes) where one session's pads sit on a scan.
+    /// Returns false, leaving things as they were, if it could not be saved.
+    /// Pads saved before sessions were recorded (no frameID) all move together.
+    @discardableResult
+    func setAlignment(_ alignment: PadAlignment?, group: UUID?, on scanID: UUID) -> Bool {
+        guard let i = scans.firstIndex(where: { $0.id == scanID }) else { return false }
+        let before = scans[i].alignments
+        var list = (before ?? []).filter { $0.group != group }
+        if let alignment { list.append(alignment) }
+        scans[i].alignments = list
+        if !scansSaved {
+            scans[i].alignments = before
+            return false
+        }
+        return true
+    }
+
+    /// Pads to draw on a scan, moved into its coordinates.
+    func areasOnScan(_ scan: ScanRecord) -> [MeasuredArea] {
+        let current = scans.first(where: { $0.id == scan.id }) ?? scan
+        var out = areas.filter { $0.frameID == current.frameID }
+        for a in current.alignments ?? [] {
+            for area in areas where area.frameID == a.group && area.frameID != current.frameID {
+                var moved = area
+                moved.corners = area.corners.map(a.apply)
+                out.append(moved)
+            }
+        }
+        return out
     }
 
     /// Tries again to save a scan whose save failed.
@@ -287,10 +408,16 @@ final class SurveyStore: ObservableObject {
         unsavedScan = nil
         let file = "scan-\(pending.id.uuidString).ply"
         let url = Self.scansDirectory.appendingPathComponent(file)
+        let mapFile = "scan-\(pending.id.uuidString).arworldmap"
         DispatchQueue.global(qos: .userInitiated).async {
             let result = Result {
                 try FileManager.default.createDirectory(at: Self.scansDirectory, withIntermediateDirectories: true)
                 try PLY.write(pending.cloud, to: url)
+            }
+            // The site map is a bonus: a scan still saves without it.
+            var mapSaved = false
+            if case .success = result, let map = pending.worldMap {
+                mapSaved = (try? map.write(to: Self.scansDirectory.appendingPathComponent(mapFile), options: .atomic)) != nil
             }
             DispatchQueue.main.async {
                 self.isSavingScan = false
@@ -306,12 +433,14 @@ final class SurveyStore: ObservableObject {
                     id: pending.id, name: "Scan \(n)", createdAt: pending.started,
                     durationSeconds: pending.stopped.timeIntervalSince(pending.started), frameID: pending.frame,
                     pointCount: pending.cloud.count, plyFile: file, path: pending.path,
-                    boundsMin: pending.bounds.min, boundsMax: pending.bounds.max)
+                    boundsMin: pending.bounds.min, boundsMax: pending.bounds.max,
+                    worldMapFile: mapSaved ? mapFile : nil, alignments: nil)
                 self.scans.append(record)
                 if !self.scansSaved {
                     // The list could not be written, so the scan would vanish on relaunch.
                     self.scans.removeAll { $0.id == record.id }
                     try? FileManager.default.removeItem(at: url)
+                    try? FileManager.default.removeItem(at: Self.scansDirectory.appendingPathComponent(mapFile))
                     self.unsavedScan = pending
                     self.scanError = "Could not save the scan list. Free some storage and try again."
                 }
@@ -324,6 +453,7 @@ final class SurveyStore: ObservableObject {
         scans.removeAll { $0.id == id }
         if scansSaved {
             try? FileManager.default.removeItem(at: scan.plyURL)
+            if let map = scan.worldMapURL { try? FileManager.default.removeItem(at: map) }
         } else {
             // Keep the file so the list on disk still points at something.
             scans.append(scan)
@@ -372,7 +502,7 @@ final class SurveyStore: ObservableObject {
     }
 
     /// Whether the last write of areas.json worked.
-    private var areasSaved = true
+    var areasSaved = true
 
     private func saveAreas() {
         do {

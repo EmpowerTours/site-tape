@@ -1,0 +1,236 @@
+import Foundation
+import simd
+
+// Ground heights, slopes, contours and pad placement. Plain Foundation + simd
+// so Tests/main.swift can check it without a phone.
+
+/// Ground height on a square grid, built from a scan's points.
+struct HeightGrid {
+    /// Side of each square in metres.
+    let cell: Float
+    /// World x and z of the corner of square (0, 0).
+    let originX: Float
+    let originZ: Float
+    let nx: Int
+    let nz: Int
+    /// Height of each square (row by row along x), NaN where nothing was scanned.
+    var heights: [Float]
+    /// Steepness of each square in percent (rise / run * 100), NaN if unknown.
+    var slopes: [Float]
+
+    func value(_ i: Int, _ k: Int) -> Float? {
+        guard i >= 0, k >= 0, i < nx, k < nz else { return nil }
+        let v = heights[k * nx + i]
+        return v.isNaN ? nil : v
+    }
+
+    func cellIndex(x: Float, z: Float) -> (Int, Int) {
+        (Int(((x - originX) / cell).rounded(.down)), Int(((z - originZ) / cell).rounded(.down)))
+    }
+
+    func centre(_ i: Int, _ k: Int) -> SIMD2<Float> {
+        SIMD2<Float>(originX + (Float(i) + 0.5) * cell, originZ + (Float(k) + 0.5) * cell)
+    }
+
+    var range: (low: Float, high: Float)? {
+        var lo = Float.infinity, hi = -Float.infinity
+        for h in heights where !h.isNaN {
+            lo = min(lo, h)
+            hi = max(hi, h)
+        }
+        return lo <= hi ? (lo, hi) : nil
+    }
+
+    /// Height at a point: smooth between the four nearest squares when all
+    /// have data, otherwise the nearest square with data within one step.
+    func height(x: Float, z: Float) -> Float? {
+        let fx = (x - originX) / cell - 0.5, fz = (z - originZ) / cell - 0.5
+        let i0 = Int(fx.rounded(.down)), k0 = Int(fz.rounded(.down))
+        if let a = value(i0, k0), let b = value(i0 + 1, k0), let c = value(i0, k0 + 1), let d = value(i0 + 1, k0 + 1) {
+            let tx = fx - Float(i0), tz = fz - Float(k0)
+            return (a * (1 - tx) + b * tx) * (1 - tz) + (c * (1 - tx) + d * tx) * tz
+        }
+        let (i, k) = cellIndex(x: x, z: z)
+        if let v = value(i, k) { return v }
+        // Only borrow a neighbour's height within one square of it, so taps
+        // beside the scanned ground are not treated as measured.
+        var best: (Float, Float)?
+        for dk in -1...1 {
+            for di in -1...1 {
+                guard let v = value(i + di, k + dk) else { continue }
+                let d = simd_distance(centre(i + di, k + dk), SIMD2(x, z))
+                if d <= cell, best == nil || d < best!.0 { best = (d, v) }
+            }
+        }
+        return best?.1
+    }
+
+    func slope(x: Float, z: Float) -> Float? {
+        let (i, k) = cellIndex(x: x, z: z)
+        guard i >= 0, k >= 0, i < nx, k < nz else { return nil }
+        let s = slopes[k * nx + i]
+        return s.isNaN ? nil : s
+    }
+
+    /// Builds the grid. Each square takes a low percentile of its points'
+    /// heights so grass tops and stray points count less than the ground;
+    /// rocks still show because their tops are all a square has.
+    static func build(_ cloud: PointCloud, cell: Float = 0.25, percentile: Float = 0.2) -> HeightGrid? {
+        guard let b = cloud.bounds, cell > 0 else { return nil }
+        let ox = b.min.x, oz = b.min.z
+        let nx = Int(((b.max.x - ox) / cell).rounded(.down)) + 1
+        let nz = Int(((b.max.z - oz) / cell).rounded(.down)) + 1
+        guard nx > 0, nz > 0, nx * nz <= 6_000_000 else { return nil }
+        let cells = nx * nz
+
+        // Bucket the heights by square without one array per square.
+        var counts = [Int](repeating: 0, count: cells)
+        var cellOf = [Int](repeating: 0, count: cloud.count)
+        for (n, p) in cloud.positions.enumerated() {
+            let i = min(nx - 1, max(0, Int((p.x - ox) / cell)))
+            let k = min(nz - 1, max(0, Int((p.z - oz) / cell)))
+            cellOf[n] = k * nx + i
+            counts[k * nx + i] += 1
+        }
+        var start = [Int](repeating: 0, count: cells + 1)
+        for c in 0..<cells { start[c + 1] = start[c] + counts[c] }
+        var next = start
+        var ys = [Float](repeating: 0, count: cloud.count)
+        for n in 0..<cloud.count {
+            let c = cellOf[n]
+            ys[next[c]] = cloud.positions[n].y
+            next[c] += 1
+        }
+        var heights = [Float](repeating: .nan, count: cells)
+        for c in 0..<cells where counts[c] > 0 {
+            var slice = Array(ys[start[c]..<start[c + 1]])
+            slice.sort()
+            heights[c] = slice[min(slice.count - 1, Int(Float(slice.count - 1) * percentile))]
+        }
+
+        // Fill small holes from neighbours (two passes, needs 4 of 8 known).
+        for _ in 0..<2 {
+            var filled = heights
+            for k in 0..<nz {
+                for i in 0..<nx where heights[k * nx + i].isNaN {
+                    var sum: Float = 0, n = 0
+                    for dk in -1...1 {
+                        for di in -1...1 where di != 0 || dk != 0 {
+                            let ii = i + di, kk = k + dk
+                            guard ii >= 0, kk >= 0, ii < nx, kk < nz else { continue }
+                            let v = heights[kk * nx + ii]
+                            if !v.isNaN { sum += v; n += 1 }
+                        }
+                    }
+                    if n >= 4 { filled[k * nx + i] = sum / Float(n) }
+                }
+            }
+            heights = filled
+        }
+
+        var grid = HeightGrid(cell: cell, originX: ox, originZ: oz, nx: nx, nz: nz, heights: heights,
+                              slopes: [Float](repeating: .nan, count: cells))
+        for k in 0..<nz {
+            for i in 0..<nx {
+                guard let c = grid.value(i, k) else { continue }
+                let gx = Self.gradient(grid.value(i - 1, k), c, grid.value(i + 1, k), cell)
+                let gz = Self.gradient(grid.value(i, k - 1), c, grid.value(i, k + 1), cell)
+                // Both directions are needed; one alone could hide a steep cross-slope.
+                guard let a = gx, let b = gz else { continue }
+                grid.slopes[k * nx + i] = 100 * (a * a + b * b).squareRoot()
+            }
+        }
+        return grid
+    }
+
+    private static func gradient(_ before: Float?, _ here: Float, _ after: Float?, _ step: Float) -> Float? {
+        if let a = after, let b = before { return (a - b) / (2 * step) }
+        if let a = after { return (a - here) / step }
+        if let b = before { return (here - b) / step }
+        return nil
+    }
+
+    /// Pieces of the contour line at `level`, as world (x, z) pairs.
+    func contour(level: Float) -> [(SIMD2<Float>, SIMD2<Float>)] {
+        var out: [(SIMD2<Float>, SIMD2<Float>)] = []
+        guard nx > 1, nz > 1 else { return out }
+        for k in 0..<(nz - 1) {
+            for i in 0..<(nx - 1) {
+                guard let v0 = value(i, k), let v1 = value(i + 1, k),
+                      let v2 = value(i + 1, k + 1), let v3 = value(i, k + 1) else { continue }
+                let v = [v0, v1, v2, v3]
+                let p = [centre(i, k), centre(i + 1, k), centre(i + 1, k + 1), centre(i, k + 1)]
+                var pts: [SIMD2<Float>] = []
+                for e in 0..<4 {
+                    let a = v[e], b = v[(e + 1) % 4]
+                    if (a < level) != (b < level) {
+                        let t = (level - a) / (b - a)
+                        pts.append(p[e] + (p[(e + 1) % 4] - p[e]) * t)
+                    }
+                }
+                if pts.count == 4 {
+                    // Saddle: the middle of the square decides which crossings join.
+                    let mid = (v0 + v1 + v2 + v3) / 4
+                    if (mid < level) == (v0 < level) {
+                        out.append((pts[0], pts[3]))
+                        out.append((pts[1], pts[2]))
+                    } else {
+                        out.append((pts[0], pts[1]))
+                        out.append((pts[2], pts[3]))
+                    }
+                } else if pts.count == 2 {
+                    out.append((pts[0], pts[1]))
+                }
+            }
+        }
+        return out
+    }
+
+    /// Heights along the straight line from a to b (x, z), `samples` + 1 points.
+    func profile(from a: SIMD2<Float>, to b: SIMD2<Float>, samples: Int = 100) -> [(distance: Float, height: Float?)] {
+        let length = simd_distance(a, b)
+        let n = max(1, samples)
+        return (0...n).map { s in
+            let t = Float(s) / Float(n)
+            let p = a + (b - a) * t
+            return (length * t, height(x: p.x, z: p.y))
+        }
+    }
+}
+
+/// Moves pads measured in another session onto a scan: a turn about the
+/// vertical, then a shift. Both sessions keep "up" along gravity, so no tilt
+/// is needed and areas keep their exact size.
+struct PadAlignment: Codable, Equatable {
+    /// The session (frameID) of the pads it moves; nil for pads saved before
+    /// sessions were recorded with them.
+    var group: UUID?
+    var yaw: Float
+    var tx: Float
+    var ty: Float
+    var tz: Float
+
+    func apply(_ p: SIMD3<Float>) -> SIMD3<Float> {
+        let c = cos(yaw), s = sin(yaw)
+        return SIMD3<Float>(c * p.x - s * p.z + tx, p.y + ty, s * p.x + c * p.z + tz)
+    }
+
+    /// The move that takes old corners a, b onto the points tapped for them.
+    static func from(oldA: SIMD3<Float>, oldB: SIMD3<Float>, newA: SIMD3<Float>, newB: SIMD3<Float>,
+                     group: UUID?) -> PadAlignment? {
+        let vo = SIMD2<Float>(oldB.x - oldA.x, oldB.z - oldA.z)
+        let vn = SIMD2<Float>(newB.x - newA.x, newB.z - newA.z)
+        guard simd_length(vo) > 0.05, simd_length(vn) > 0.05 else { return nil }
+        let yaw = atan2(vn.y, vn.x) - atan2(vo.y, vo.x)
+        let c = cos(yaw), s = sin(yaw)
+        let mo = (oldA + oldB) / 2, mn = (newA + newB) / 2
+        let turned = SIMD2<Float>(c * mo.x - s * mo.z, s * mo.x + c * mo.z)
+        return PadAlignment(group: group, yaw: yaw, tx: mn.x - turned.x, ty: mn.y - mo.y, tz: mn.z - turned.y)
+    }
+}
+
+/// A contour spacing that gives roughly 10 to 30 lines over `rise` metres.
+func contourInterval(rise: Float) -> Float {
+    for step: Float in [0.1, 0.25, 0.5, 1, 2] where rise / step <= 30 { return step }
+    return 5
+}

@@ -52,7 +52,26 @@ struct ContentView: View {
                         .background(.black.opacity(0.55), in: Capsule())
                         .foregroundStyle(.white)
                 }
-                if let message = store.trackingMessage {
+                if let site = store.relocalizingSite {
+                    VStack(spacing: 6) {
+                        Text("Looking for the site of \(site)")
+                            .font(.footnote.weight(.semibold))
+                        Text("Stand where that scan was made and point at the same ground, slowly.")
+                            .font(.caption)
+                            .multilineTextAlignment(.center)
+                        if let message = store.trackingMessage, message.hasPrefix("AR stopped") {
+                            Text(message)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.red)
+                        }
+                        Button("Start fresh instead") { store.startFresh() }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.teal)
+                            .controlSize(.small)
+                    }
+                    .padding(10)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+                } else if let message = store.trackingMessage {
                     Text(message)
                         .font(.footnote.weight(.semibold))
                         .padding(.horizontal, 12).padding(.vertical, 6)
@@ -195,7 +214,7 @@ struct ContentView: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(store.isScanning ? .red : .teal)
-            .disabled(!store.depthAvailable || store.isSavingScan || store.hasUnsavedScan)
+            .disabled(!store.depthAvailable || store.isSavingScan || store.hasUnsavedScan || store.isRelocalizing)
 
             if Torch.available {
                 Button { store.setTorch(!store.torchOn, byUser: true) } label: {
@@ -293,7 +312,7 @@ struct ContentView: View {
             .buttonStyle(.borderedProminent)
             .tint(.yellow)
             .foregroundStyle(.black)
-            .disabled(store.crosshair == nil)
+            .disabled(store.crosshair == nil || store.isRelocalizing)
 
             Button {
                 if store.finishArea() {
@@ -420,7 +439,8 @@ struct TipsView: View {
                     Text("On a hill, scan in strips from the bottom up and sweep the phone over rocks from several sides.")
                     Text("Grass is scanned at its top, not the soil under it.")
                     Text("Tap Stop to save. Long walks drift, so scan big sites in sections of about 20 to 30 m.")
-                    Text("Pads measured in Area mode before you close the app are drawn on that session's scans.")
+                    Text("Pads measured in Area mode before you close the app are drawn on that session's scans. Older pads can be placed on a scan from its Place pads tool.")
+                    Text("To come back to a site another day, open its scan and choose Continue this site. Stand where that scan was made; once the app recognises the place, new pads and scans line up with the old ones.")
                 }
                 Section("Getting good numbers") {
                     Text("Walk slowly and keep the camera on the ground as you go. Fast turns make the measurements drift.")

@@ -2,7 +2,7 @@ import Foundation
 import simd
 
 // Geometry check, run by CI:
-//   swiftc Sources/Geometry.swift Sources/PointCloud.swift Tests/main.swift -o geocheck && ./geocheck
+//   swiftc Sources/Geometry.swift Sources/PointCloud.swift Sources/Terrain.swift Tests/main.swift -o geocheck && ./geocheck
 // Exits non-zero on the first wrong number.
 
 var failures = 0
@@ -73,6 +73,8 @@ expect("gentle sag not flagged", slopeChangesInside(sag), false)
 expect("two points", surfaceArea([p(0, 0, 0), p(1, 0, 0)]), 0)
 expect("no points perimeter", perimeter([]), 0)
 
+let PADS_FOR_TEST = [p(-3.89, -1.54, -4.65), p(-0.41, -1.37, -6.21), p(0.86, -0.74, -3.69), p(-2.64, -1.46, -1.90)]
+
 // Point cloud: one point per 5 cm voxel.
 let builder = VoxelCloudBuilder(voxelSize: 0.05, maxPoints: 5)
 let red = SIMD3<UInt8>(255, 0, 0), blue = SIMD3<UInt8>(0, 0, 255)
@@ -133,6 +135,73 @@ line.colors = [red, red]
 if let r = TopDownRaster.make(line, maxSide: 300, margin: 0) {
     expect("thin scan padded to 1:3", Float(r.width), 100, tolerance: 1)
 }
+
+// Height grid: a plane rising 30 cm per metre along x.
+var plane = PointCloud()
+for i in 0..<200 {
+    for k in 0..<200 {
+        let x = Float(i) * 0.05, z = Float(k) * 0.05
+        plane.positions.append(p(x, 0.3 * x, z))
+        plane.colors.append(red)
+    }
+}
+if let g = HeightGrid.build(plane, cell: 0.25) {
+    expect("grid height mid", g.height(x: 5, z: 5) ?? -1, 1.5, tolerance: 0.08)
+    expect("grid slope mid", g.slope(x: 5, z: 5) ?? -1, 30, tolerance: 1.5)
+    expect("grid outside is nil", g.height(x: 50, z: 50) == nil, true)
+    let seg = g.contour(level: 1.5)
+    expect("contour found", seg.isEmpty, false)
+    let worst = seg.map { max(abs($0.0.x - 5), abs($0.1.x - 5)) }.max() ?? 99
+    expect("contour sits at x = 5", worst, 0, tolerance: 0.15)
+    let prof = g.profile(from: SIMD2(1, 5), to: SIMD2(9, 5), samples: 8)
+    expect("profile samples", Float(prof.count), 9)
+    expect("profile rise", (prof.last!.height ?? 0) - (prof.first!.height ?? 0), 2.4, tolerance: 0.1)
+} else {
+    failures += 1
+    print("FAIL height grid was nil")
+}
+
+// A lone boulder on flat ground shows up as steep.
+var rockField = PointCloud()
+for i in 0..<120 {
+    for k in 0..<120 {
+        let x = Float(i) * 0.05, z = Float(k) * 0.05
+        let d = ((x - 3) * (x - 3) + (z - 3) * (z - 3)).squareRoot()
+        rockField.positions.append(p(x, d < 0.8 ? 1.0 : 0, z))
+        rockField.colors.append(red)
+    }
+}
+if let g = HeightGrid.build(rockField, cell: 0.25) {
+    expect("rock top height", g.height(x: 3, z: 3) ?? -1, 1, tolerance: 0.05)
+    expect("rock edge is steep", (g.slope(x: 3.8, z: 3) ?? 0) > 100, true)
+    expect("flat ground is flat", g.slope(x: 0.6, z: 0.6) ?? 99, 0, tolerance: 0.5)
+} else {
+    failures += 1
+    print("FAIL boulder grid was nil")
+}
+
+// A saddle square joins its crossings the way its middle height says.
+var saddle = HeightGrid(cell: 1, originX: 0, originZ: 0, nx: 2, nz: 2, heights: [-1, 2, 2, -1], slopes: [.nan, .nan, .nan, .nan])
+let pieces = saddle.contour(level: 0)
+expect("saddle gives two pieces", Float(pieces.count), 2)
+saddle.heights = [-1, -1, -1, -1]
+expect("no crossing, no contour", saddle.contour(level: 0).isEmpty, true)
+
+// Placing pads: recover a known turn and shift from two corners.
+let truth = PadAlignment(group: nil, yaw: 1.1, tx: 12.5, ty: -0.8, tz: -4.25)
+let oldA = p(-3.89, -1.54, -4.65), oldB = p(-0.41, -1.37, -6.21)
+if let got = PadAlignment.from(oldA: oldA, oldB: oldB, newA: truth.apply(oldA), newB: truth.apply(oldB), group: nil) {
+    let probe = p(2, -1.2, 7)
+    expect("alignment moves other corners", simd_distance(got.apply(probe), truth.apply(probe)), 0, tolerance: 0.001)
+    let moved = PADS_FOR_TEST.map(got.apply)
+    expect("alignment keeps area", surfaceArea(moved), surfaceArea(PADS_FOR_TEST), tolerance: 0.001)
+} else {
+    failures += 1
+    print("FAIL alignment was nil")
+}
+expect("alignment needs two distinct corners", PadAlignment.from(oldA: oldA, oldB: oldA, newA: oldA, newB: oldB, group: nil) == nil, true)
+expect("contour step small rise", contourInterval(rise: 2), 0.1)
+expect("contour step hill", contourInterval(rise: 11), 0.5)
 
 if failures > 0 {
     print("\(failures) geometry check(s) failed")
