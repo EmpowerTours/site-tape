@@ -18,7 +18,7 @@ struct ScansView: View {
                 }
                 ForEach(store.scans.reversed()) { scan in
                     NavigationLink {
-                        ScanDetailView(store: store, scan: scan)
+                        ScanDetailView(store: store, scan: scan) { dismiss() }
                     } label: {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(scan.name).font(.headline)
@@ -30,6 +30,15 @@ struct ScansView: View {
                     }
                     .swipeActions {
                         Button("Delete", role: .destructive) { pendingDelete = scan }
+                    }
+                    .swipeActions(edge: .leading) {
+                        if scan.worldMapFile != nil {
+                            Button("Continue site") {
+                                store.continueSite(scan)
+                                dismiss()
+                            }
+                            .tint(.teal)
+                        }
                     }
                 }
             }
@@ -55,87 +64,370 @@ func scanSummary(_ s: ScanRecord) -> String {
     return "\(s.pointCount.formatted()) points · \(String(format: "%.0f × %.0f m", size.x, size.z)) · height range \(String(format: "%.1f", size.y)) m · \(clock(s.durationSeconds))"
 }
 
+enum MapTab: String, CaseIterable, Identifiable {
+    case threeD = "3D", photo = "Photo", slope = "Slope", contours = "Contours"
+    var id: String { rawValue }
+}
+
+enum MapTool: String, CaseIterable, Identifiable {
+    case look = "Look", measure = "Measure", height = "Height", place = "Place pads"
+    var id: String { rawValue }
+}
+
 struct ScanDetailView: View {
     @ObservedObject var store: SurveyStore
     let scan: ScanRecord
-    @State private var view = 0
+    /// Closes the whole Scans sheet (used by Continue this site).
+    var closeAll: () -> Void = {}
+
+    @State private var tab: MapTab = .photo
+    @State private var tool: MapTool = .look
     @State private var cloud: PointCloud?
-    @State private var topImage: UIImage?
+    @State private var maps: ScanMaps?
     @State private var loadError: String?
+    @State private var hint: String?
+    @State private var measure: [SIMD3<Float>] = []
+    @State private var heightPoints: [SIMD3<Float>] = []
+    @State private var placeAreaID: UUID?
+    @State private var placeTaps: [SIMD3<Float>] = []
     @State private var shareItems: [URL] = []
     @State private var showShare = false
     @State private var exportError: String?
+    @State private var saveError: String?
 
-    /// Areas measured in the same AR session, so they line up with the scan.
-    private var areas: [MeasuredArea] { store.areas.filter { $0.frameID == scan.frameID } }
+    /// The live record, so new placements show at once.
+    private var record: ScanRecord { store.scans.first { $0.id == scan.id } ?? scan }
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("View", selection: $view) {
-                Text("3D").tag(0)
-                Text("Top").tag(1)
+            Picker("View", selection: $tab) {
+                ForEach(MapTab.allCases) { Text($0.rawValue).tag($0) }
             }
             .pickerStyle(.segmented)
-            .padding()
+            .padding(.horizontal).padding(.top, 8)
 
-            ZStack {
-                Color.black
-                if let loadError {
-                    Text(loadError).foregroundStyle(.white).padding()
-                } else if let cloud {
-                    if view == 0 {
-                        PointCloudSceneView(cloud: cloud, path: scan.path)
-                    } else if let topImage {
-                        ZoomableImage(image: topImage)
-                    } else {
-                        ProgressView("Drawing the top view…").tint(.white).foregroundStyle(.white)
-                    }
-                } else {
-                    ProgressView("Loading \(scan.pointCount.formatted()) points…").tint(.white).foregroundStyle(.white)
+            if tab != .threeD {
+                Picker("Tool", selection: $tool) {
+                    ForEach(MapTool.allCases) { Text($0.rawValue).tag($0) }
                 }
+                .pickerStyle(.segmented)
+                .padding(.horizontal).padding(.vertical, 6)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text(scanSummary(scan)).font(.footnote)
-                Text(view == 0 ? "Drag to turn, pinch to zoom. The yellow line is your walk."
-                               : areas.isEmpty ? "Pinch to zoom. Pads measured in the same session would be drawn here."
-                                               : "Pinch to zoom. \(areas.count) pad(s) from this session are drawn in yellow.")
-                    .font(.caption).foregroundStyle(.secondary)
+            mapArea
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            ScrollView {
+                panel
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding()
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding()
+            .frame(maxHeight: 240)
         }
         .navigationTitle(scan.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            Button { export() } label: { Image(systemName: "square.and.arrow.up") }
-                .disabled(cloud == nil || topImage == nil)
+            Menu {
+                Button("Export files", systemImage: "square.and.arrow.up") { export() }
+                    .disabled(maps == nil)
+                if record.worldMapFile != nil {
+                    Button("Continue this site", systemImage: "location.viewfinder") {
+                        store.continueSite(record)
+                        closeAll()
+                    }
+                }
+            } label: { Image(systemName: "ellipsis.circle") }
         }
+        .onChange(of: tool) { _, _ in hint = nil }
         .sheet(isPresented: $showShare) { ShareSheet(items: shareItems) }
         .alert("Export failed", isPresented: Binding(get: { exportError != nil }, set: { if !$0 { exportError = nil } })) {
             Button("OK", role: .cancel) {}
         } message: { Text(exportError ?? "") }
+        .alert("Could not save", isPresented: Binding(get: { saveError != nil }, set: { if !$0 { saveError = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(saveError ?? "") }
         .task { await load() }
     }
 
-    private var caption: String {
-        "\(scan.name) · \(scan.createdAt.formatted(date: .abbreviated, time: .shortened))"
+    // MARK: map
+
+    @ViewBuilder private var mapArea: some View {
+        ZStack {
+            Color.black
+            if let loadError {
+                Text(loadError).foregroundStyle(.white).padding()
+            } else if tab == .threeD, let cloud {
+                PointCloudSceneView(cloud: cloud, path: scan.path)
+            } else if let maps {
+                let o = overlay(maps.frame)
+                MapView(image: image(maps), unit: maps.frame.unit, shapes: o.shapes, labels: o.labels) { p in
+                    tapped(p, maps)
+                }
+            } else {
+                ProgressView(cloud == nil ? "Loading \(scan.pointCount.formatted()) points…" : "Drawing the maps…")
+                    .tint(.white).foregroundStyle(.white)
+            }
+        }
     }
+
+    private func image(_ m: ScanMaps) -> UIImage {
+        switch tab {
+        case .slope: return m.slope
+        case .contours: return m.contours
+        default: return m.photo
+        }
+    }
+
+    /// Pads from another session that the user picked to place.
+    private var placeArea: MeasuredArea? { store.areas.first { $0.id == placeAreaID } }
+
+    private var placePreview: PadAlignment? {
+        guard let area = placeArea, area.corners.count >= 2, placeTaps.count == 2 else { return nil }
+        return PadAlignment.from(oldA: area.corners[0], oldB: area.corners[1],
+                                 newA: placeTaps[0], newB: placeTaps[1], group: area.frameID)
+    }
+
+    private func overlay(_ f: MapFrame) -> (shapes: [MapShape], labels: [MapLabel]) {
+        var shapes: [MapShape] = []
+        var labels: [MapLabel] = []
+        if scan.path.count > 1 {
+            shapes.append(MapShape(points: scan.path.map { f.pixel($0) }, colour: UIColor.systemYellow.withAlphaComponent(0.6),
+                                   width: 1.2, dashed: true))
+        }
+        for area in store.areasOnScan(record) where area.corners.count >= 3 {
+            shapes.append(MapShape(points: area.corners.map { f.pixel($0) }, closed: true, colour: .systemYellow, width: 2))
+            labels.append(MapLabel(text: "\(area.name) \(String(format: "%.2f", area.squareMetres)) m²",
+                                   at: f.pixel(centroid(area.corners))))
+        }
+        if let preview = placePreview {
+            for area in store.areas where area.frameID == placeArea?.frameID && area.corners.count >= 3 {
+                let moved = area.corners.map(preview.apply)
+                shapes.append(MapShape(points: moved.map { f.pixel($0) }, closed: true, colour: .systemOrange, width: 2, dashed: true))
+            }
+        }
+        if !placeTaps.isEmpty {
+            shapes.append(MapShape(points: placeTaps.map { f.pixel($0) }, colour: .systemOrange, width: 2, dots: true))
+            for (i, p) in placeTaps.enumerated() {
+                labels.append(MapLabel(text: "\(i + 1)", at: f.pixel(p) + CGPoint(x: 0, y: -10 * f.unit), colour: .systemOrange))
+            }
+        }
+        if !measure.isEmpty {
+            shapes.append(MapShape(points: measure.map { f.pixel($0) }, closed: measure.count >= 3, colour: .cyan, width: 2.5,
+                                   fill: measure.count >= 3 ? UIColor.cyan.withAlphaComponent(0.2) : nil, dots: true))
+            if measure.count >= 3 {
+                labels.append(MapLabel(text: String(format: "%.2f m²", surfaceArea(measure)),
+                                       at: f.pixel(centroid(measure)), colour: .cyan, size: 11))
+            }
+        }
+        if !heightPoints.isEmpty {
+            shapes.append(MapShape(points: heightPoints.map { f.pixel($0) }, colour: .white, width: 2, dashed: true, dots: true))
+            for (i, p) in heightPoints.enumerated() {
+                labels.append(MapLabel(text: i == 0 ? "A" : "B", at: f.pixel(p) + CGPoint(x: 0, y: -10 * f.unit)))
+            }
+        }
+        return (shapes, labels)
+    }
+
+    private func tapped(_ p: CGPoint, _ m: ScanMaps) {
+        let w = m.frame.world(p)
+        guard let y = m.grid.height(x: w.x, z: w.y) else {
+            hint = "Nothing was scanned there."
+            return
+        }
+        let point = SIMD3<Float>(w.x, y, w.y)
+        switch tool {
+        case .look:
+            let slope = m.grid.slope(x: w.x, z: w.y).map { "\(Int($0.rounded()))%" } ?? "unknown"
+            hint = String(format: "This spot: +%.2f m above the lowest scanned ground, slope ", y - m.lowest) + slope + "."
+        case .measure:
+            if let last = measure.last, simd_distance(last, point) < 0.05 { return }
+            measure.append(point)
+        case .height:
+            if heightPoints.count == 2 { heightPoints = [] }
+            heightPoints.append(point)
+        case .place:
+            guard placeArea != nil else {
+                hint = "First choose which pad you will tap."
+                return
+            }
+            if placeTaps.count == 2 { placeTaps = [] }
+            placeTaps.append(point)
+        }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
+    // MARK: panel under the map
+
+    @ViewBuilder private var panel: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if tab == .threeD {
+                Text("Drag to turn, pinch to zoom. The yellow line is your walk.").font(.footnote)
+            } else {
+                switch tool {
+                case .look: lookPanel
+                case .measure: measurePanel
+                case .height: heightPanel
+                case .place: placePanel
+                }
+            }
+            if let hint {
+                Text(hint).font(.footnote.weight(.semibold))
+            }
+            Text(scanSummary(scan)).font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private var lookPanel: some View {
+        switch tab {
+        case .slope:
+            ForEach(slopeBands.indices, id: \.self) { i in
+                let c = slopeBands[i].colour
+                HStack(spacing: 8) {
+                    RoundedRectangle(cornerRadius: 3)
+                        .fill(Color(red: Double(c.0) / 255, green: Double(c.1) / 255, blue: Double(c.2) / 255))
+                        .frame(width: 22, height: 14)
+                    Text(slopeBands[i].label).font(.footnote)
+                }
+            }
+        case .contours:
+            if let maps {
+                Text(String(format: "A line every %g m, labelled every %g m. Heights are from the lowest scanned ground.",
+                            maps.contourStep, maps.contourStep * 4))
+                    .font(.footnote)
+            }
+        default:
+            Text("Tap anywhere to read its height and slope. Pinch to zoom.").font(.footnote)
+        }
+        Text("Grass is scanned at its top, so overgrown ground reads a little high.")
+            .font(.caption).foregroundStyle(.secondary)
+    }
+
+    @ViewBuilder private var measurePanel: some View {
+        if measure.count >= 3 {
+            Text(String(format: "%.2f m²", surfaceArea(measure)))
+                .font(.title2.weight(.bold)).monospacedDigit()
+            Text("\(measure.count) corners · \(String(format: "%.2f", perimeter(measure))) m around · flat map \(String(format: "%.2f", flatArea(measure))) m²")
+                .font(.footnote).foregroundStyle(.secondary)
+            if outlineCrossesItself(measure) {
+                Text("Lines cross. Undo and tap the corners in order around the edge.")
+                    .font(.footnote.weight(.semibold)).foregroundStyle(.red)
+            } else if slopeChangesInside(measure) {
+                Text("The slope changes inside this outline, so it reads low. Measure each stretch as its own area.")
+                    .font(.footnote.weight(.semibold)).foregroundStyle(.orange)
+            }
+        } else {
+            Text("Tap the corners of the area in order around its edge. Zoom in for exact corners.").font(.footnote)
+        }
+        HStack {
+            Button("Undo") { _ = measure.popLast() }.disabled(measure.isEmpty)
+            Button("Clear") { measure = [] }.disabled(measure.isEmpty)
+            Spacer()
+            Button("Save area") {
+                if let area = store.addArea(corners: measure, frameID: record.frameID) {
+                    hint = "Saved as \(area.name). It is in the Areas list with your other pads."
+                    measure = []
+                } else {
+                    saveError = "The area could not be saved. Free some storage and try again."
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(measure.count < 3)
+        }
+    }
+
+    @ViewBuilder private var heightPanel: some View {
+        if heightPoints.count == 2, let maps {
+            let a = heightPoints[0], b = heightPoints[1]
+            let rise = b.y - a.y
+            let run = horizontalDistance(a, b)
+            Text(String(format: "B is %.2f m %@ A", abs(rise), rise >= 0 ? "higher than" : "lower than"))
+                .font(.title3.weight(.bold)).monospacedDigit()
+            Text(String(format: "%.2f m apart across · slope %.0f%% (%.1f°)", run, run > 0 ? abs(rise) / run * 100 : 0,
+                        atan2(abs(rise), max(run, 0.0001)) * 180 / .pi))
+                .font(.footnote).foregroundStyle(.secondary)
+            ProfileChart(samples: maps.grid.profile(from: SIMD2(a.x, a.z), to: SIMD2(b.x, b.z)))
+                .frame(height: 120)
+        } else {
+            Text("Tap two spots, A then B, to get the height difference and the ground's profile between them.")
+                .font(.footnote)
+        }
+        Button("Clear") { heightPoints = [] }.disabled(heightPoints.isEmpty)
+    }
+
+    /// Pads from sessions other than this scan's.
+    private var otherPads: [MeasuredArea] {
+        store.areas.filter { $0.frameID != record.frameID && $0.corners.count >= 3 }
+    }
+
+    @ViewBuilder private var placePanel: some View {
+        if otherPads.isEmpty {
+            Text("Every saved pad is already in this scan's coordinates.").font(.footnote)
+        } else {
+            Menu {
+                ForEach(otherPads) { area in
+                    Button("\(area.name) · \(String(format: "%.2f", area.squareMetres)) m²") {
+                        placeAreaID = area.id
+                        placeTaps = []
+                    }
+                }
+            } label: {
+                Label(placeArea.map { "Pad: \($0.name)" } ?? "Choose a pad you can see on the scan",
+                      systemImage: "square.dashed")
+            }
+            if let area = placeArea {
+                HStack(alignment: .top, spacing: 12) {
+                    PadDiagram(corners: area.corners).frame(width: 110, height: 110)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Tap corner 1, then corner 2 of \(area.name) on the picture.").font(.footnote)
+                        Text(String(format: "Side 1 to 2 measured %.2f m.", horizontalDistance(area.corners[0], area.corners[1])))
+                            .font(.caption).foregroundStyle(.secondary)
+                        Text("Every pad from the same session moves with it.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                if let preview = placePreview {
+                    let measured = horizontalDistance(area.corners[0], area.corners[1])
+                    let tapped = horizontalDistance(placeTaps[0], placeTaps[1])
+                    let off = measured > 0 ? abs(tapped - measured) / measured * 100 : 0
+                    Text(String(format: "On the scan side 1 to 2 is %.2f m (%.0f%% off the measured %.2f m).", tapped, off, measured))
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(off > 15 ? .red : .primary)
+                    if off > 15 {
+                        Text("That is far off. Check you tapped the right two corners, in order.")
+                            .font(.footnote).foregroundStyle(.red)
+                    }
+                    HStack {
+                        Button("Redo") { placeTaps = [] }
+                        Spacer()
+                        Button("Keep") {
+                            store.setAlignment(preview, group: area.frameID, on: record.id)
+                            hint = "Placed. The pads now show on this scan in yellow."
+                            placeTaps = []
+                            placeAreaID = nil
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                }
+            }
+            if let groups = record.alignments, !groups.isEmpty {
+                Button("Remove placed pads", role: .destructive) {
+                    for g in groups { store.setAlignment(nil, group: g.group, on: record.id) }
+                }
+                .font(.footnote)
+            }
+        }
+    }
+
+    // MARK: loading and export
 
     private func load() async {
         guard cloud == nil else { return }
         let url = scan.plyURL
-        let areas = self.areas
-        let path = scan.path
-        let caption = self.caption
         do {
             let loaded = try await Task.detached(priority: .userInitiated) { try PLY.read(url) }.value
             cloud = loaded
-            let image = await Task.detached(priority: .userInitiated) {
-                TopDownImage.render(loaded, areas: areas, path: path, caption: caption)
-            }.value
-            if let image { topImage = image } else { loadError = "Could not draw the top view of this scan." }
+            let made = await Task.detached(priority: .userInitiated) { ScanMaps.make(loaded) }.value
+            if let made { maps = made } else { loadError = "Could not draw the maps for this scan." }
         } catch {
             loadError = "Could not open this scan: \(error.localizedDescription)"
         }
@@ -157,24 +449,44 @@ struct ScanDetailView: View {
         let axes = "ARKit world frame: x right, y up (gravity), z toward where the phone first pointed from"
         let boundsMin: SIMD3<Float>
         let boundsMax: SIMD3<Float>
+        let lowestGround: Float
+        let contourStep: Float
         let walkPath: [SIMD3<Float>]
         let areas: [ExportArea]
         let pointsFile: String
     }
 
     private func export() {
+        guard let maps else { return }
         do {
             let dir = FileManager.default.temporaryDirectory
-            let stem = scan.name.replacingOccurrences(of: " ", with: "-").lowercased()
+            let stem = "site-tape-" + scan.name.replacingOccurrences(of: " ", with: "-").lowercased()
             var items: [URL] = []
 
-            let ply = dir.appendingPathComponent("site-tape-\(stem).ply")
+            let ply = dir.appendingPathComponent("\(stem).ply")
             try? FileManager.default.removeItem(at: ply)
             try FileManager.default.copyItem(at: scan.plyURL, to: ply)
             items.append(ply)
 
-            if let png = topImage?.pngData() {
-                let url = dir.appendingPathComponent("site-tape-\(stem)-top.png")
+            // Pads and the walk drawn on each picture; tool drafts left off.
+            let f = maps.frame
+            var shapes: [MapShape] = []
+            var labels: [MapLabel] = []
+            if scan.path.count > 1 {
+                shapes.append(MapShape(points: scan.path.map { f.pixel($0) }, colour: UIColor.systemYellow.withAlphaComponent(0.6),
+                                       width: 1.2, dashed: true))
+            }
+            let areas = store.areasOnScan(record)
+            for area in areas where area.corners.count >= 3 {
+                shapes.append(MapShape(points: area.corners.map { f.pixel($0) }, closed: true, width: 2))
+                labels.append(MapLabel(text: "\(area.name) \(String(format: "%.2f", area.squareMetres)) m²",
+                                       at: f.pixel(centroid(area.corners))))
+            }
+            labels.append(MapLabel(text: "\(scan.name) · \(scan.createdAt.formatted(date: .abbreviated, time: .shortened))",
+                                   at: CGPoint(x: CGFloat(f.width) / 2, y: 14 * f.unit), size: 10))
+            for (name, image) in [("photo", maps.photo), ("slope", maps.slope), ("contours", maps.contours)] {
+                guard let png = bake(image, shapes: shapes, labels: labels, unit: f.unit).pngData() else { continue }
+                let url = dir.appendingPathComponent("\(stem)-\(name).png")
                 try png.write(to: url, options: .atomic)
                 items.append(url)
             }
@@ -182,13 +494,13 @@ struct ScanDetailView: View {
             let summary = ExportSummary(
                 scan: scan.name, createdAt: scan.createdAt, durationSeconds: scan.durationSeconds,
                 pointCount: scan.pointCount, boundsMin: scan.boundsMin, boundsMax: scan.boundsMax,
-                walkPath: scan.path,
+                lowestGround: maps.lowest, contourStep: maps.contourStep, walkPath: scan.path,
                 areas: areas.map { ExportArea(name: $0.name, squareMetres: $0.squareMetres, corners: $0.corners) },
                 pointsFile: ply.lastPathComponent)
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             encoder.dateEncodingStrategy = .iso8601
-            let json = dir.appendingPathComponent("site-tape-\(stem).json")
+            let json = dir.appendingPathComponent("\(stem).json")
             try encoder.encode(summary).write(to: json, options: .atomic)
             items.append(json)
 
@@ -197,6 +509,86 @@ struct ScanDetailView: View {
         } catch {
             exportError = error.localizedDescription
         }
+    }
+}
+
+func centroid(_ pts: [SIMD3<Float>]) -> SIMD3<Float> {
+    pts.reduce(SIMD3<Float>(repeating: 0), +) / Float(max(pts.count, 1))
+}
+
+extension CGPoint {
+    static func + (a: CGPoint, b: CGPoint) -> CGPoint { CGPoint(x: a.x + b.x, y: a.y + b.y) }
+}
+
+/// Height along a line, drawn at true scale when it fits, otherwise stretched
+/// up (the label says by how much).
+struct ProfileChart: View {
+    let samples: [(distance: Float, height: Float?)]
+
+    var body: some View {
+        let known = samples.compactMap { s in s.height.map { (s.distance, $0) } }
+        let lo = known.map { $0.1 }.min() ?? 0, hi = known.map { $0.1 }.max() ?? 1
+        let run = samples.last?.distance ?? 1
+        VStack(alignment: .leading, spacing: 2) {
+            Canvas { ctx, size in
+                guard known.count > 1, run > 0 else { return }
+                let rise = max(hi - lo, 0.01)
+                let sx = Double(size.width) / Double(run)
+                let sy = min(Double(size.height - 4) / Double(rise), sx * 10)
+                func pt(_ d: Float, _ h: Float) -> CGPoint {
+                    CGPoint(x: Double(d) * sx, y: Double(size.height) - 2 - Double(h - lo) * sy)
+                }
+                var ground = Path()
+                ground.move(to: CGPoint(x: Double(known[0].0) * sx, y: Double(size.height)))
+                for (d, h) in known { ground.addLine(to: pt(d, h)) }
+                ground.addLine(to: CGPoint(x: Double(known[known.count - 1].0) * sx, y: Double(size.height)))
+                ground.closeSubpath()
+                ctx.fill(ground, with: .color(.brown.opacity(0.5)))
+                var top = Path()
+                top.move(to: pt(known[0].0, known[0].1))
+                for (d, h) in known.dropFirst() { top.addLine(to: pt(d, h)) }
+                ctx.stroke(top, with: .color(.yellow), lineWidth: 2)
+            }
+            .background(Color.black.opacity(0.85), in: RoundedRectangle(cornerRadius: 8))
+            Text(String(format: "Profile A to B: %.1f m across, %.2f m from lowest to highest point", run, hi - lo))
+                .font(.caption2).foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// A pad's outline with corners 1 and 2 marked, so you know which to tap.
+struct PadDiagram: View {
+    let corners: [SIMD3<Float>]
+
+    var body: some View {
+        Canvas { ctx, size in
+            guard corners.count >= 3 else { return }
+            let xs = corners.map(\.x), zs = corners.map(\.z)
+            let minX = xs.min()!, maxX = xs.max()!, minZ = zs.min()!, maxZ = zs.max()!
+            let span = Double(max(maxX - minX, maxZ - minZ, 0.1))
+            let s = (Double(min(size.width, size.height)) - 28) / span
+            let ox = (Double(size.width) - Double(maxX - minX) * s) / 2
+            let oz = (Double(size.height) - Double(maxZ - minZ) * s) / 2
+            func pt(_ c: SIMD3<Float>) -> CGPoint {
+                CGPoint(x: ox + Double(c.x - minX) * s, y: oz + Double(c.z - minZ) * s)
+            }
+            var outline = Path()
+            outline.move(to: pt(corners[0]))
+            for c in corners.dropFirst() { outline.addLine(to: pt(c)) }
+            outline.closeSubpath()
+            ctx.fill(outline, with: .color(.gray.opacity(0.3)))
+            ctx.stroke(outline, with: .color(.gray), lineWidth: 1.5)
+            var side = Path()
+            side.move(to: pt(corners[0]))
+            side.addLine(to: pt(corners[1]))
+            ctx.stroke(side, with: .color(.orange), lineWidth: 3)
+            for (i, c) in corners.prefix(2).enumerated() {
+                let p = pt(c)
+                ctx.fill(Path(ellipseIn: CGRect(x: p.x - 5, y: p.y - 5, width: 10, height: 10)), with: .color(.orange))
+                ctx.draw(Text("\(i + 1)").font(.caption.bold()), at: CGPoint(x: p.x, y: p.y - 12))
+            }
+        }
+        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
     }
 }
 
@@ -281,115 +673,5 @@ struct PointCloudSceneView: UIViewRepresentable {
         cameraNode.simdLook(at: SIMD3<Float>(0, 0, 0))
         view.pointOfView = cameraNode
         return scene
-    }
-}
-
-/// Top-down picture with the walk, any same-session pads, a scale bar and a caption.
-enum TopDownImage {
-    static func render(_ cloud: PointCloud, areas: [MeasuredArea], path: [SIMD3<Float>], caption: String) -> UIImage? {
-        guard let r = TopDownRaster.make(cloud) else { return nil }
-        let bytes = r.pixels.withUnsafeBufferPointer { Data(buffer: $0) }
-        guard let provider = CGDataProvider(data: bytes as CFData),
-              let base = CGImage(width: r.width, height: r.height, bitsPerComponent: 8, bitsPerPixel: 32,
-                                 bytesPerRow: r.width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                 bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
-                                 provider: provider, decode: nil, shouldInterpolate: false,
-                                 intent: .defaultIntent) else { return nil }
-        let size = CGSize(width: r.width, height: r.height)
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        format.opaque = true
-        let u = CGFloat(max(r.width, r.height)) / 600
-
-        func pt(_ p: SIMD3<Float>) -> CGPoint {
-            CGPoint(x: CGFloat((p.x - r.originX) / r.metresPerPixel), y: CGFloat((p.z - r.originZ) / r.metresPerPixel))
-        }
-        func text(_ s: String, at p: CGPoint, size: CGFloat, color: UIColor = .white) {
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: UIFont.systemFont(ofSize: size, weight: .semibold),
-                .foregroundColor: color,
-                .strokeColor: UIColor.black,
-                .strokeWidth: -3,
-            ]
-            let str = NSAttributedString(string: s, attributes: attrs)
-            let w = str.size()
-            str.draw(at: CGPoint(x: p.x - w.width / 2, y: p.y - w.height / 2))
-        }
-
-        return UIGraphicsImageRenderer(size: size, format: format).image { ctx in
-            let cg = ctx.cgContext
-            UIImage(cgImage: base).draw(in: CGRect(origin: .zero, size: size))
-
-            if path.count > 1 {
-                cg.setStrokeColor(UIColor.systemYellow.withAlphaComponent(0.7).cgColor)
-                cg.setLineWidth(1.2 * u)
-                cg.setLineDash(phase: 0, lengths: [5 * u, 4 * u])
-                cg.addLines(between: path.map(pt))
-                cg.strokePath()
-                cg.setLineDash(phase: 0, lengths: [])
-            }
-
-            for area in areas where area.corners.count >= 3 {
-                cg.setStrokeColor(UIColor.systemYellow.cgColor)
-                cg.setLineWidth(2 * u)
-                cg.addLines(between: area.corners.map(pt))
-                cg.closePath()
-                cg.strokePath()
-                let c = area.corners.reduce(SIMD3<Float>(repeating: 0), +) / Float(area.corners.count)
-                text("\(area.name) \(String(format: "%.2f", area.squareMetres)) m²", at: pt(c), size: 9 * u)
-            }
-
-            // Scale bar: a round length about a fifth of the picture's width.
-            let target = Float(r.width) * r.metresPerPixel / 5
-            let bar = [1, 2, 5, 10, 20, 50, 100].map(Float.init).last(where: { $0 <= target }) ?? 1
-            let barPx = CGFloat(bar / r.metresPerPixel)
-            let y0 = size.height - 14 * u
-            cg.setFillColor(UIColor.white.cgColor)
-            cg.fill(CGRect(x: 12 * u, y: y0, width: barPx, height: 2.5 * u))
-            text("\(Int(bar)) m", at: CGPoint(x: 12 * u + barPx / 2, y: y0 - 8 * u), size: 9 * u)
-            let label = NSAttributedString(string: caption, attributes: [
-                .font: UIFont.systemFont(ofSize: 10 * u, weight: .semibold),
-                .foregroundColor: UIColor.white,
-                .strokeColor: UIColor.black,
-                .strokeWidth: -3,
-            ])
-            label.draw(at: CGPoint(x: 12 * u, y: 10 * u))
-        }
-    }
-}
-
-/// An image you can pinch to zoom and drag around.
-struct ZoomableImage: UIViewRepresentable {
-    let image: UIImage
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeUIView(context: Context) -> UIScrollView {
-        let scroll = UIScrollView()
-        scroll.backgroundColor = .black
-        scroll.minimumZoomScale = 1
-        scroll.maximumZoomScale = 8
-        scroll.delegate = context.coordinator
-        let imageView = UIImageView(image: image)
-        imageView.contentMode = .scaleAspectFit
-        imageView.translatesAutoresizingMaskIntoConstraints = false
-        scroll.addSubview(imageView)
-        NSLayoutConstraint.activate([
-            imageView.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
-            imageView.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
-            imageView.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
-            imageView.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
-            imageView.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
-            imageView.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor),
-        ])
-        context.coordinator.imageView = imageView
-        return scroll
-    }
-
-    func updateUIView(_ uiView: UIScrollView, context: Context) {}
-
-    final class Coordinator: NSObject, UIScrollViewDelegate {
-        weak var imageView: UIImageView?
-        func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
     }
 }

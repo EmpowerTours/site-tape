@@ -16,18 +16,21 @@ struct ARContainer: UIViewRepresentable {
         let coordinator = context.coordinator
         coordinator.arView = arView
 
-        let config = ARWorldTrackingConfiguration()
-        config.planeDetection = [.horizontal]
-        if ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh) {
-            config.sceneReconstruction = .mesh
-            let store = store
-            DispatchQueue.main.async { store.lidarActive = true }
+        let config = Self.makeConfiguration()
+        let store = store
+        let lidar = config.sceneReconstruction == .mesh
+        let depth = config.frameSemantics.contains(.sceneDepth)
+        DispatchQueue.main.async {
+            store.lidarActive = lidar
+            store.depthAvailable = depth
         }
-        if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) {
-            // LiDAR depth per frame, for Scan mode.
-            config.frameSemantics.insert(.sceneDepth)
-            let store = store
-            DispatchQueue.main.async { store.depthAvailable = true }
+        store.session = arView.session
+        store.restartSession = { [weak arView, weak coordinator] map in
+            guard let arView else { return }
+            let config = Self.makeConfiguration()
+            config.initialWorldMap = map
+            coordinator?.sawRelocalizing = false
+            arView.session.run(config, options: [.resetTracking, .removeExistingAnchors])
         }
         if config.sceneReconstruction == .mesh {
             // Lets us raycast straight against the LiDAR mesh when ARKit has no plane yet.
@@ -48,6 +51,19 @@ struct ARContainer: UIViewRepresentable {
             coordinator?.tick()
         }
         return arView
+    }
+
+    static func makeConfiguration() -> ARWorldTrackingConfiguration {
+        let config = ARWorldTrackingConfiguration()
+        config.planeDetection = [.horizontal]
+        if ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh) {
+            config.sceneReconstruction = .mesh
+        }
+        if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) {
+            // LiDAR depth per frame, for Scan mode.
+            config.frameSemantics.insert(.sceneDepth)
+        }
+        return config
     }
 
     func updateUIView(_ uiView: ARView, context: Context) {
@@ -83,6 +99,8 @@ struct ARContainer: UIViewRepresentable {
         private var tracking = "starting"
         private var lumens: CGFloat = -1
         private var frameCount = 0
+        /// ARKit reported it was looking for a saved site since the last restart.
+        var sawRelocalizing = false
 
         init(store: SurveyStore) { self.store = store }
 
@@ -269,6 +287,13 @@ struct ARContainer: UIViewRepresentable {
         // MARK: ARSessionDelegate (delivered on the main queue by default)
 
         func session(_ session: ARSession, cameraDidChangeTrackingState camera: ARCamera) {
+            if store.isRelocalizing {
+                if case .limited(.relocalizing) = camera.trackingState { sawRelocalizing = true }
+                if case .normal = camera.trackingState, sawRelocalizing {
+                    sawRelocalizing = false
+                    store.didRelocalize()
+                }
+            }
             switch camera.trackingState {
             case .normal: tracking = "ok"
             case .notAvailable: tracking = "none"

@@ -40,7 +40,7 @@ jobs:
       # reload, so both are checked with known inputs.
       - name: Geometry and point cloud check
         run: |
-          swiftc Sources/Geometry.swift Sources/PointCloud.swift Tests/main.swift -o "$RUNNER_TEMP/geocheck"
+          swiftc Sources/Geometry.swift Sources/PointCloud.swift Sources/Terrain.swift Tests/main.swift -o "$RUNNER_TEMP/geocheck"
           "$RUNNER_TEMP/geocheck"
 
       - name: Generate the Xcode project
