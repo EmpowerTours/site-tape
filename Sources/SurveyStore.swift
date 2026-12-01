@@ -50,11 +50,14 @@ struct ScanRecord: Identifiable, Codable, Equatable {
     var boundsMax: SIMD3<Float>
     /// ARKit's map of the site, for picking the session up again later.
     var worldMapFile: String?
+    /// ARKit's live LiDAR mesh at the end of the scan, coloured from the points.
+    var meshFile: String?
     /// Pads from other sessions placed on this scan, one entry per session.
     var alignments: [PadAlignment]?
 
     var plyURL: URL { SurveyStore.scansDirectory.appendingPathComponent(plyFile) }
     var worldMapURL: URL? { worldMapFile.map { SurveyStore.scansDirectory.appendingPathComponent($0) } }
+    var meshURL: URL? { meshFile.map { SurveyStore.scansDirectory.appendingPathComponent($0) } }
 }
 
 enum MeasureMode: String, CaseIterable, Identifiable {
@@ -94,7 +97,7 @@ final class SurveyStore: ObservableObject {
     @Published var scanCoverage: [SIMD2<Int32>] = []
     @Published var scanError: String?
     @Published var scans: [ScanRecord] = [] { didSet { saveScans() } }
-    let scanBuilder = VoxelCloudBuilder()
+    private(set) var scanBuilder = VoxelCloudBuilder()
     var scanTick = 0
     /// A stopped scan whose save failed, kept so the user can try again.
     private var unsavedScan: PendingScan?
@@ -109,6 +112,9 @@ final class SurveyStore: ObservableObject {
         let stopped: Date
         let frame: UUID
         var worldMap: Data?
+        /// The live mesh; colours are filled in from `colours` while saving.
+        var mesh: ColouredMesh?
+        let colours: VoxelCloudBuilder?
     }
 
     static let scansDirectory: URL = FileManager.default
@@ -277,16 +283,19 @@ final class SurveyStore: ObservableObject {
     func stopScan() {
         guard isScanning else { return }
         isScanning = false
-        let cloud = scanBuilder.cloud
-        scanBuilder.reset()
+        // Hand the filled builder to the save (it colours the mesh) and start a fresh one.
+        let used = scanBuilder
+        scanBuilder = VoxelCloudBuilder()
+        let cloud = used.cloud
         scanPointCount = cloud.count
+        let mesh = LiveMesh.capture(session?.currentFrame)
         guard let bounds = cloud.bounds else {
             scanError = "No points were captured. Keep the ground within about 5 m of the phone and move slowly."
             return
         }
         var pending = PendingScan(id: UUID(), cloud: cloud, bounds: bounds, path: scanPath,
                                   started: scanStartedAt ?? Date(), stopped: Date(), frame: frameID,
-                                  worldMap: nil)
+                                  worldMap: nil, mesh: mesh, colours: used)
         guard let session else { save(pending); return }
         isSavingScan = true
         session.getCurrentWorldMap { map, _ in
@@ -425,15 +434,23 @@ final class SurveyStore: ObservableObject {
         let file = "scan-\(pending.id.uuidString).ply"
         let url = Self.scansDirectory.appendingPathComponent(file)
         let mapFile = "scan-\(pending.id.uuidString).arworldmap"
+        let meshFile = "scan-\(pending.id.uuidString)-mesh.ply"
         DispatchQueue.global(qos: .userInitiated).async {
             let result = Result {
                 try FileManager.default.createDirectory(at: Self.scansDirectory, withIntermediateDirectories: true)
                 try PLY.write(pending.cloud, to: url)
             }
-            // The site map is a bonus: a scan still saves without it.
-            var mapSaved = false
+            // The site map and mesh are extras: a scan still saves without them.
+            var mapSaved = false, meshSaved = false
             if case .success = result, let map = pending.worldMap {
                 mapSaved = (try? map.write(to: Self.scansDirectory.appendingPathComponent(mapFile), options: .atomic)) != nil
+            }
+            if case .success = result, var mesh = pending.mesh, mesh.indices.count >= 3 {
+                if mesh.colors.count != mesh.vertices.count {
+                    let grey = SIMD3<UInt8>(140, 140, 140)
+                    mesh.colors = mesh.vertices.map { pending.colours?.colour(near: $0) ?? grey }
+                }
+                meshSaved = (try? MeshPLY.encode(mesh).write(to: Self.scansDirectory.appendingPathComponent(meshFile), options: .atomic)) != nil
             }
             DispatchQueue.main.async {
                 self.isSavingScan = false
@@ -450,13 +467,14 @@ final class SurveyStore: ObservableObject {
                     durationSeconds: pending.stopped.timeIntervalSince(pending.started), frameID: pending.frame,
                     pointCount: pending.cloud.count, plyFile: file, path: pending.path,
                     boundsMin: pending.bounds.min, boundsMax: pending.bounds.max,
-                    worldMapFile: mapSaved ? mapFile : nil, alignments: nil)
+                    worldMapFile: mapSaved ? mapFile : nil, meshFile: meshSaved ? meshFile : nil, alignments: nil)
                 self.scans.append(record)
                 if !self.scansSaved {
                     // The list could not be written, so the scan would vanish on relaunch.
                     self.scans.removeAll { $0.id == record.id }
                     try? FileManager.default.removeItem(at: url)
                     try? FileManager.default.removeItem(at: Self.scansDirectory.appendingPathComponent(mapFile))
+                    try? FileManager.default.removeItem(at: Self.scansDirectory.appendingPathComponent(meshFile))
                     self.unsavedScan = pending
                     self.scanError = "Could not save the scan list. Free some storage and try again."
                 }
@@ -470,6 +488,7 @@ final class SurveyStore: ObservableObject {
         if scansSaved {
             try? FileManager.default.removeItem(at: scan.plyURL)
             if let map = scan.worldMapURL { try? FileManager.default.removeItem(at: map) }
+            if let mesh = scan.meshURL { try? FileManager.default.removeItem(at: mesh) }
         } else {
             // Keep the file so the list on disk still points at something.
             scans.append(scan)

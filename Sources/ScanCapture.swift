@@ -75,6 +75,41 @@ enum DepthSampler {
     }
 }
 
+/// ARKit's live LiDAR mesh (the one shown while scanning), in world metres.
+/// Colours are left empty; the save fills them in from the scan's points.
+enum LiveMesh {
+    static func capture(_ frame: ARFrame?) -> ColouredMesh? {
+        guard let anchors = frame?.anchors.compactMap({ $0 as? ARMeshAnchor }), !anchors.isEmpty else { return nil }
+        var mesh = ColouredMesh()
+        for anchor in anchors {
+            let geometry = anchor.geometry
+            let toWorld = anchor.transform
+            let vs = geometry.vertices
+            let fs = geometry.faces
+            guard fs.indexCountPerPrimitive == 3, fs.bytesPerIndex == 4 || fs.bytesPerIndex == 2 else { continue }
+            let base = UInt32(mesh.vertices.count)
+            let vData = vs.buffer.contents()
+            for i in 0..<vs.count {
+                let f = vData.advanced(by: vs.offset + vs.stride * i)
+                let local = SIMD4<Float>(f.loadUnaligned(as: Float.self),
+                                         f.loadUnaligned(fromByteOffset: 4, as: Float.self),
+                                         f.loadUnaligned(fromByteOffset: 8, as: Float.self), 1)
+                let w = toWorld * local
+                mesh.vertices.append(SIMD3<Float>(w.x, w.y, w.z))
+            }
+            let fData = fs.buffer.contents()
+            for n in 0..<(fs.count * 3) {
+                let o = n * fs.bytesPerIndex
+                let v = fs.bytesPerIndex == 4
+                    ? fData.loadUnaligned(fromByteOffset: o, as: UInt32.self)
+                    : UInt32(fData.loadUnaligned(fromByteOffset: o, as: UInt16.self))
+                mesh.indices.append(base + v)
+            }
+        }
+        return mesh.vertices.isEmpty ? nil : mesh
+    }
+}
+
 extension SurveyStore {
     /// Called from the AR session for frames picked while scanning.
     func ingest(_ frame: ARFrame) {

@@ -76,6 +76,11 @@ enum MapTab: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+enum Solid: String, CaseIterable, Identifiable {
+    case points = "Points", surface = "Surface", mesh = "LiDAR mesh"
+    var id: String { rawValue }
+}
+
 enum MapTool: String, CaseIterable, Identifiable {
     case look = "Look", measure = "Measure", height = "Height", place = "Place pads"
     var id: String { rawValue }
@@ -99,6 +104,8 @@ struct ScanDetailView: View {
     @State private var placeAreaID: UUID?
     @State private var placeTaps: [SIMD3<Float>] = []
     @State private var placeScope: PadAlignment.Scope = .all
+    @State private var solid: Solid = .surface
+    @State private var liveMesh: ColouredMesh?
     @State private var shareItems: [URL] = []
     @State private var showShare = false
     @State private var exportError: String?
@@ -165,7 +172,37 @@ struct ScanDetailView: View {
             if let loadError {
                 Text(loadError).foregroundStyle(.white).padding()
             } else if tab == .threeD, let cloud {
-                PointCloudSceneView(cloud: cloud, path: scan.path)
+                VStack(spacing: 0) {
+                    Picker("Show", selection: $solid) {
+                        ForEach(Solid.allCases) { s in
+                            Text(s.rawValue).tag(s)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(8)
+                    switch solid {
+                    case .points:
+                        PointCloudSceneView(cloud: cloud, path: scan.path)
+                    case .surface:
+                        if let surface = maps?.surface {
+                            MeshSceneView(mesh: surface, path: scan.path).id("surface")
+                        } else if maps == nil && mapError == nil {
+                            ProgressView("Building the surface…").tint(.white).foregroundStyle(.white).frame(maxHeight: .infinity)
+                        } else {
+                            Text("Could not build a surface for this scan.").foregroundStyle(.white).frame(maxHeight: .infinity)
+                        }
+                    case .mesh:
+                        if let liveMesh {
+                            MeshSceneView(mesh: liveMesh, path: scan.path).id("mesh")
+                        } else {
+                            Text(record.meshFile == nil
+                                 ? "This scan was made before the app saved the LiDAR mesh. New scans have it. Use Surface for this one."
+                                 : "Loading the mesh…")
+                                .foregroundStyle(.white).multilineTextAlignment(.center).padding()
+                                .frame(maxHeight: .infinity)
+                        }
+                    }
+                }
             } else if let mapError {
                 Text(mapError).foregroundStyle(.white).padding()
             } else if let maps {
@@ -278,7 +315,11 @@ struct ScanDetailView: View {
     @ViewBuilder private var panel: some View {
         VStack(alignment: .leading, spacing: 8) {
             if tab == .threeD {
-                Text("Drag to turn, pinch to zoom. The yellow line is your walk.").font(.footnote)
+                Text("Drag to turn, pinch to zoom, two fingers to move. The yellow line is your walk.").font(.footnote)
+                Text(solid == .surface ? "Surface: solid ground rebuilt from the points, seen from above, so the undersides of rocks and trees are not shown."
+                     : solid == .mesh ? "LiDAR mesh: the solid model the phone built while you scanned."
+                     : "Points: every point the scan kept.")
+                    .font(.caption).foregroundStyle(.secondary)
             } else {
                 switch tool {
                 case .look: lookPanel
@@ -462,6 +503,9 @@ struct ScanDetailView: View {
         do {
             let loaded = try await Task.detached(priority: .userInitiated) { try PLY.read(url) }.value
             cloud = loaded
+            if let meshURL = record.meshURL {
+                liveMesh = try? await Task.detached(priority: .userInitiated) { try MeshPLY.decode(Data(contentsOf: meshURL)) }.value
+            }
             let made = await Task.detached(priority: .userInitiated) { ScanMaps.make(loaded) }.value
             if let made {
                 maps = made
@@ -506,6 +550,17 @@ struct ScanDetailView: View {
             try? FileManager.default.removeItem(at: ply)
             try FileManager.default.copyItem(at: scan.plyURL, to: ply)
             items.append(ply)
+            if let meshURL = record.meshURL {
+                let out = dir.appendingPathComponent("\(stem)-lidar-mesh.ply")
+                try? FileManager.default.removeItem(at: out)
+                try FileManager.default.copyItem(at: meshURL, to: out)
+                items.append(out)
+            }
+            if let surface = maps?.surface {
+                let out = dir.appendingPathComponent("\(stem)-surface.ply")
+                try MeshPLY.encode(surface).write(to: out, options: .atomic)
+                items.append(out)
+            }
 
             let areas = store.areasOnScan(record)
             if let maps {
@@ -641,6 +696,114 @@ struct PadDiagram: View {
             }
         }
         .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+/// A solid coloured mesh in SceneKit, lit from above so slopes and edges read.
+struct MeshSceneView: UIViewRepresentable {
+    let mesh: ColouredMesh
+    let path: [SIMD3<Float>]
+
+    func makeUIView(context: Context) -> SCNView {
+        let view = SCNView()
+        view.backgroundColor = .black
+        view.allowsCameraControl = true
+        view.antialiasingMode = .multisampling4X
+        view.scene = Self.makeScene(mesh: mesh, path: path, view: view)
+        return view
+    }
+
+    func updateUIView(_ uiView: SCNView, context: Context) {}
+
+    static func makeScene(mesh: ColouredMesh, path: [SIMD3<Float>], view: SCNView) -> SCNScene {
+        let scene = SCNScene()
+        guard var lo = mesh.vertices.first, mesh.indices.count >= 3 else { return scene }
+        var hi = lo
+        for v in mesh.vertices {
+            lo = simd_min(lo, v)
+            hi = simd_max(hi, v)
+        }
+        let centre = (lo + hi) / 2
+        let root = SCNNode()
+        root.simdPosition = -centre
+        scene.rootNode.addChildNode(root)
+
+        // Smooth normals: each corner averages the faces around it.
+        var normals = [SIMD3<Float>](repeating: SIMD3<Float>(0, 0, 0), count: mesh.vertices.count)
+        var t = 0
+        while t + 2 < mesh.indices.count {
+            let a = Int(mesh.indices[t]), b = Int(mesh.indices[t + 1]), c = Int(mesh.indices[t + 2])
+            if a < normals.count, b < normals.count, c < normals.count {
+                let n = simd_cross(mesh.vertices[b] - mesh.vertices[a], mesh.vertices[c] - mesh.vertices[a])
+                normals[a] += n; normals[b] += n; normals[c] += n
+            }
+            t += 3
+        }
+        let vertexSource = SCNGeometrySource(vertices: mesh.vertices.map { SCNVector3($0.x, $0.y, $0.z) })
+        let normalSource = SCNGeometrySource(normals: normals.map { n in
+            let l = simd_length(n)
+            let u = l > 0 ? n / l : SIMD3<Float>(0, 1, 0)
+            return SCNVector3(u.x, u.y, u.z)
+        })
+        var colours: [Float] = []
+        colours.reserveCapacity(mesh.vertices.count * 3)
+        for i in 0..<mesh.vertices.count {
+            let c = i < mesh.colors.count ? mesh.colors[i] : SIMD3<UInt8>(140, 140, 140)
+            colours.append(Float(c.x) / 255); colours.append(Float(c.y) / 255); colours.append(Float(c.z) / 255)
+        }
+        let colourSource = SCNGeometrySource(
+            data: colours.withUnsafeBufferPointer { Data(buffer: $0) },
+            semantic: .color, vectorCount: mesh.vertices.count, usesFloatComponents: true,
+            componentsPerVector: 3, bytesPerComponent: MemoryLayout<Float>.size,
+            dataOffset: 0, dataStride: MemoryLayout<Float>.size * 3)
+        let element = SCNGeometryElement(indices: mesh.indices, primitiveType: .triangles)
+        let geometry = SCNGeometry(sources: [vertexSource, normalSource, colourSource], elements: [element])
+        let material = SCNMaterial()
+        material.lightingModel = .lambert
+        material.diffuse.contents = UIColor.white
+        material.isDoubleSided = true
+        geometry.materials = [material]
+        root.addChildNode(SCNNode(geometry: geometry))
+
+        if path.count > 1 {
+            let pathVertices = path.map { SCNVector3($0.x, $0.y, $0.z) }
+            var idx: [UInt32] = []
+            for k in 0..<(path.count - 1) { idx.append(UInt32(k)); idx.append(UInt32(k + 1)) }
+            let line = SCNGeometry(sources: [SCNGeometrySource(vertices: pathVertices)],
+                                   elements: [SCNGeometryElement(indices: idx, primitiveType: .line)])
+            let yellow = SCNMaterial()
+            yellow.lightingModel = .constant
+            yellow.diffuse.contents = UIColor.systemYellow
+            line.materials = [yellow]
+            root.addChildNode(SCNNode(geometry: line))
+        }
+
+        let sun = SCNLight()
+        sun.type = .directional
+        sun.intensity = 800
+        let sunNode = SCNNode()
+        sunNode.light = sun
+        sunNode.simdEulerAngles = SIMD3<Float>(-.pi / 3, .pi / 5, 0)
+        scene.rootNode.addChildNode(sunNode)
+        let ambient = SCNLight()
+        ambient.type = .ambient
+        ambient.intensity = 450
+        let ambientNode = SCNNode()
+        ambientNode.light = ambient
+        scene.rootNode.addChildNode(ambientNode)
+
+        let size = hi - lo
+        let extent = max(size.x, size.z, 4)
+        let camera = SCNCamera()
+        camera.zNear = 0.05
+        camera.zFar = Double(extent) * 20
+        let cameraNode = SCNNode()
+        cameraNode.camera = camera
+        cameraNode.simdPosition = SIMD3<Float>(0, extent * 0.6, extent * 0.8)
+        scene.rootNode.addChildNode(cameraNode)
+        cameraNode.simdLook(at: SIMD3<Float>(0, 0, 0))
+        view.pointOfView = cameraNode
+        return scene
     }
 }
 

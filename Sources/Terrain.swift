@@ -198,6 +198,45 @@ struct HeightGrid {
     }
 }
 
+extension HeightGrid {
+    /// A solid surface: a corner at the middle of every square with a height,
+    /// two triangles for each block of four such squares (one where only three
+    /// have heights). Triangles face up (+y).
+    func surface() -> (vertices: [SIMD3<Float>], indices: [UInt32]) {
+        var id = [Int32](repeating: -1, count: nx * nz)
+        var vertices: [SIMD3<Float>] = []
+        for k in 0..<nz {
+            for i in 0..<nx {
+                guard let h = value(i, k) else { continue }
+                id[k * nx + i] = Int32(vertices.count)
+                let c = centre(i, k)
+                vertices.append(SIMD3<Float>(c.x, h, c.y))
+            }
+        }
+        var indices: [UInt32] = []
+        guard nx > 1, nz > 1 else { return (vertices, indices) }
+        func add(_ t: [Int32]) { indices.append(contentsOf: t.map { UInt32($0) }) }
+        for k in 0..<(nz - 1) {
+            for i in 0..<(nx - 1) {
+                let a = id[k * nx + i], b = id[k * nx + i + 1]
+                let c = id[(k + 1) * nx + i + 1], d = id[(k + 1) * nx + i]
+                if a >= 0 && b >= 0 && c >= 0 && d >= 0 {
+                    add([a, d, b, b, d, c])
+                } else if a >= 0 && d >= 0 && b >= 0 {
+                    add([a, d, b])
+                } else if b >= 0 && d >= 0 && c >= 0 {
+                    add([b, d, c])
+                } else if a >= 0 && d >= 0 && c >= 0 {
+                    add([a, d, c])
+                } else if a >= 0 && c >= 0 && b >= 0 {
+                    add([a, c, b])
+                }
+            }
+        }
+        return (vertices, indices)
+    }
+}
+
 /// Moves pads measured in another session onto a scan: a turn about the
 /// vertical, then a shift. Both sessions keep "up" along gravity, so no tilt
 /// is needed and areas keep their exact size.

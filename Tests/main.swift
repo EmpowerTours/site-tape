@@ -233,6 +233,46 @@ expect("own placement covers only its pad", own.covers(id: lone, createdAt: earl
 expect("contour step small rise", contourInterval(rise: 2), 0.1)
 expect("contour step hill", contourInterval(rise: 11), 0.5)
 
+// Surface from a height grid: every block of four squares gives two upward triangles.
+var flat = PointCloud()
+for i in 0..<40 {
+    for k in 0..<40 {
+        flat.positions.append(p(Float(i) * 0.05, 0, Float(k) * 0.05))
+        flat.colors.append(red)
+    }
+}
+if let g = HeightGrid.build(flat, cell: 0.25) {
+    let s = g.surface()
+    expect("surface corners", Float(s.vertices.count), Float(g.nx * g.nz))
+    expect("surface triangles", Float(s.indices.count / 3), Float(2 * (g.nx - 1) * (g.nz - 1)))
+    let a = s.vertices[Int(s.indices[0])], b = s.vertices[Int(s.indices[1])], c = s.vertices[Int(s.indices[2])]
+    expect("surface faces up", simd_cross(b - a, c - a).y > 0, true)
+} else {
+    failures += 1
+    print("FAIL flat grid was nil")
+}
+
+// Mesh PLY round trip.
+var tri = ColouredMesh()
+tri.vertices = [p(0, 0, 0), p(1, 0, 0), p(0, 0.5, 1), p(2, 1, 2)]
+tri.colors = [red, blue, red, blue]
+tri.indices = [0, 2, 1, 1, 2, 3]
+do {
+    let back = try MeshPLY.decode(MeshPLY.encode(tri))
+    expect("mesh ply vertices", back.vertices == tri.vertices, true)
+    expect("mesh ply colours", back.colors == tri.colors, true)
+    expect("mesh ply faces", back.indices == tri.indices, true)
+} catch {
+    failures += 1
+    print("FAIL mesh ply threw \(error)")
+}
+
+// Mesh colouring looks up the nearest scan point.
+let paint = VoxelCloudBuilder(voxelSize: 0.05, maxPoints: 10)
+paint.add(p(1, 0, 1), blue)
+expect("colour near a point", paint.colour(near: p(1.04, 0.02, 1.03)) == blue, true)
+expect("no colour far away", paint.colour(near: p(5, 5, 5)) == nil, true)
+
 if failures > 0 {
     print("\(failures) geometry check(s) failed")
     exit(1)
