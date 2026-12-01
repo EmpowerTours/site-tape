@@ -23,17 +23,21 @@ struct PointCloud {
 }
 
 /// Keeps at most one point per small cube (voxel), so walking over the same
-/// ground twice does not pile up duplicates, and caps the total.
+/// ground twice does not pile up duplicates, and caps the total. When a cube
+/// is seen again from clearly closer, the closer reading replaces the old one:
+/// LiDAR depth and colour are sharpest up close.
 final class VoxelCloudBuilder {
     let voxelSize: Float
     let maxPoints: Int
     /// Side of the ground squares used for the coverage mini-map, in metres.
     let coverageCell: Float = 0.5
     private(set) var cloud = PointCloud()
-    private var index = Set<Int64>()
+    private var index: [Int64: Int32] = [:]
+    /// Distance from the phone when each kept point was seen.
+    private var seenFrom: [Float] = []
     private var coverage = Set<Int64>()
 
-    init(voxelSize: Float = 0.05, maxPoints: Int = 2_000_000) {
+    init(voxelSize: Float = 0.03, maxPoints: Int = 3_000_000) {
         self.voxelSize = voxelSize
         self.maxPoints = maxPoints
     }
@@ -47,18 +51,30 @@ final class VoxelCloudBuilder {
         ((i + offset) & mask) << 42 | ((j + offset) & mask) << 21 | ((k + offset) & mask)
     }
 
-    /// Adds the point unless its voxel already has one. Returns true if added.
+    /// Adds the point unless its voxel already has one; replaces that one if
+    /// this reading was taken from under 70% of its distance. Returns true if
+    /// a new point was added.
     @discardableResult
-    func add(_ p: SIMD3<Float>, _ c: SIMD3<UInt8>) -> Bool {
+    func add(_ p: SIMD3<Float>, _ c: SIMD3<UInt8>, distance: Float = .infinity) -> Bool {
         // Keeps the voxel indices well inside the 21 bits each one gets.
         guard p.x.isFinite, p.y.isFinite, p.z.isFinite,
               abs(p.x) < 10_000, abs(p.y) < 10_000, abs(p.z) < 10_000 else { return false }
-        guard !isFull else { return false }
         let v = (p / voxelSize).rounded(.down)
         let key = Self.key(Int64(v.x), Int64(v.y), Int64(v.z))
-        guard index.insert(key).inserted else { return false }
+        if let i = index[key] {
+            let k = Int(i)
+            if distance < seenFrom[k] * 0.7 {
+                cloud.positions[k] = p
+                cloud.colors[k] = c
+                seenFrom[k] = distance
+            }
+            return false
+        }
+        guard !isFull else { return false }
+        index[key] = Int32(cloud.count)
         cloud.positions.append(p)
         cloud.colors.append(c)
+        seenFrom.append(distance)
         let g = (SIMD2<Float>(p.x, p.z) / coverageCell).rounded(.down)
         coverage.insert(Self.key(Int64(g.x), 0, Int64(g.y)))
         return true
@@ -75,7 +91,8 @@ final class VoxelCloudBuilder {
 
     func reset() {
         cloud = PointCloud()
-        index = []
+        index = [:]
+        seenFrom = []
         coverage = []
     }
 }

@@ -83,6 +83,13 @@ expect("voxel same cube dropped", builder.add(p(0.02, 0.01, 0.02), red), false)
 expect("voxel next cube kept", builder.add(p(0.10, 0, 0.01), blue), true)
 expect("voxel negative side kept", builder.add(p(-0.01, 0, 0.01), blue), true)
 expect("voxel rejects NaN", builder.add(p(.nan, 0, 0), red), false)
+let near = VoxelCloudBuilder(voxelSize: 0.05, maxPoints: 10)
+near.add(p(0.01, 0, 0.01), red, distance: 4)
+near.add(p(0.02, 0, 0.02), blue, distance: 3.5)
+expect("slightly closer reading ignored", near.cloud.colors[0] == red, true)
+near.add(p(0.03, 0, 0.03), blue, distance: 1)
+expect("much closer reading replaces", near.cloud.colors[0] == blue && near.cloud.positions[0] == p(0.03, 0, 0.03), true)
+expect("replacing adds no point", Float(near.cloud.count), 1)
 for k in 0..<10 { builder.add(p(Float(k), 1, 0), red) }
 expect("voxel cap holds", Float(builder.cloud.count), 5)
 expect("voxel reports full", builder.isFull, true)
@@ -200,6 +207,29 @@ if let got = PadAlignment.from(oldA: oldA, oldB: oldB, newA: truth.apply(oldA), 
     print("FAIL alignment was nil")
 }
 expect("alignment needs two distinct corners", PadAlignment.from(oldA: oldA, oldB: oldA, newA: oldA, newB: oldB, group: nil) == nil, true)
+// Least-squares fit over four corners shrugs off one sloppy tap.
+let fourOld = PADS_FOR_TEST
+var fourNew = fourOld.map(truth.apply)
+fourNew[2] += p(0.2, 0, -0.1)
+if let f = PadAlignment.fit(old: fourOld, new: fourNew, group: nil) {
+    let probe = p(10, 0, 30)
+    expect("four-corner fit stays close 40 m away", simd_distance(f.alignment.apply(probe), truth.apply(probe)), 0, tolerance: 1.2)
+    expect("four-corner fit reports the sloppy tap", f.rms > 0.05 && f.rms < 0.2, true)
+} else {
+    failures += 1
+    print("FAIL four-corner fit was nil")
+}
+
+// Which placement a pad gets: its own, else the latest "this and later", else the group's.
+let early = Date(timeIntervalSince1970: 1000), late = Date(timeIntervalSince1970: 2000)
+let base = PadAlignment(group: nil, yaw: 0, tx: 1, ty: 0, tz: 0)
+let later = PadAlignment(group: nil, yaw: 0, tx: 2, ty: 0, tz: 0).scoped(.fromHere, anchor: UUID(), date: late)
+let lone = UUID()
+let own = PadAlignment(group: nil, yaw: 0, tx: 3, ty: 0, tz: 0).scoped(.only, anchor: lone, date: early)
+expect("group placement covers early pads", base.covers(id: UUID(), createdAt: early), true)
+expect("later placement skips earlier pads", later.covers(id: UUID(), createdAt: early), false)
+expect("later placement covers later pads", later.covers(id: UUID(), createdAt: late), true)
+expect("own placement covers only its pad", own.covers(id: lone, createdAt: early) && !own.covers(id: UUID(), createdAt: late), true)
 expect("contour step small rise", contourInterval(rise: 2), 0.1)
 expect("contour step hill", contourInterval(rise: 11), 0.5)
 

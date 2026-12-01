@@ -209,6 +209,38 @@ struct PadAlignment: Codable, Equatable {
     var tx: Float
     var ty: Float
     var tz: Float
+    /// Which pads of the group it moves. nil: all of them. Otherwise the pad
+    /// it was fitted on, alone (`onlyThis`) or with every pad measured after it.
+    var anchorArea: UUID?
+    var anchorDate: Date?
+    var onlyThis: Bool?
+
+    enum Scope: String, CaseIterable, Identifiable {
+        case all = "All older pads", fromHere = "This and later ones", only = "Only this pad"
+        var id: String { rawValue }
+    }
+
+    var scope: Scope {
+        guard anchorArea != nil else { return .all }
+        return onlyThis == true ? .only : .fromHere
+    }
+
+    func scoped(_ scope: Scope, anchor: UUID?, date: Date?) -> PadAlignment {
+        var a = self
+        a.anchorArea = scope == .all ? nil : anchor
+        a.anchorDate = scope == .all ? nil : date
+        a.onlyThis = scope == .only ? true : nil
+        return a
+    }
+
+    /// Whether this placement covers a pad of its group.
+    func covers(id: UUID, createdAt: Date) -> Bool {
+        switch scope {
+        case .all: return true
+        case .only: return anchorArea == id
+        case .fromHere: return createdAt >= (anchorDate ?? .distantPast)
+        }
+    }
 
     func apply(_ p: SIMD3<Float>) -> SIMD3<Float> {
         let c = cos(yaw), s = sin(yaw)
@@ -218,14 +250,35 @@ struct PadAlignment: Codable, Equatable {
     /// The move that takes old corners a, b onto the points tapped for them.
     static func from(oldA: SIMD3<Float>, oldB: SIMD3<Float>, newA: SIMD3<Float>, newB: SIMD3<Float>,
                      group: UUID?) -> PadAlignment? {
-        let vo = SIMD2<Float>(oldB.x - oldA.x, oldB.z - oldA.z)
-        let vn = SIMD2<Float>(newB.x - newA.x, newB.z - newA.z)
-        guard simd_length(vo) > 0.05, simd_length(vn) > 0.05 else { return nil }
-        let yaw = atan2(vn.y, vn.x) - atan2(vo.y, vo.x)
+        fit(old: [oldA, oldB], new: [newA, newB], group: group)?.alignment
+    }
+
+    /// Best turn and shift taking each old corner onto the point tapped for
+    /// it (least squares, so extra corners average out tapping errors).
+    /// `rms` is the typical distance left between a moved corner and its tap.
+    static func fit(old: [SIMD3<Float>], new: [SIMD3<Float>], group: UUID?) -> (alignment: PadAlignment, rms: Float)? {
+        let n = min(old.count, new.count)
+        guard n >= 2 else { return nil }
+        let o = old.prefix(n).map { SIMD2<Float>($0.x, $0.z) }, w = new.prefix(n).map { SIMD2<Float>($0.x, $0.z) }
+        let co = o.reduce(SIMD2<Float>(0, 0), +) / Float(n), cw = w.reduce(SIMD2<Float>(0, 0), +) / Float(n)
+        guard o.contains(where: { simd_distance($0, co) > 0.03 }),
+              w.contains(where: { simd_distance($0, cw) > 0.03 }) else { return nil }
+        var dotSum: Float = 0, crossSum: Float = 0
+        for i in 0..<n {
+            let a = o[i] - co, b = w[i] - cw
+            dotSum += a.x * b.x + a.y * b.y
+            crossSum += a.x * b.y - a.y * b.x
+        }
+        let yaw = atan2(crossSum, dotSum)
         let c = cos(yaw), s = sin(yaw)
-        let mo = (oldA + oldB) / 2, mn = (newA + newB) / 2
-        let turned = SIMD2<Float>(c * mo.x - s * mo.z, s * mo.x + c * mo.z)
-        return PadAlignment(group: group, yaw: yaw, tx: mn.x - turned.x, ty: mn.y - mo.y, tz: mn.z - turned.y)
+        let turned = SIMD2<Float>(c * co.x - s * co.y, s * co.x + c * co.y)
+        let dy = (0..<n).reduce(Float(0)) { $0 + new[$1].y - old[$1].y } / Float(n)
+        let a = PadAlignment(group: group, yaw: yaw, tx: cw.x - turned.x, ty: dy, tz: cw.y - turned.y)
+        let sq = (0..<n).reduce(Float(0)) { acc, i in
+            let m = a.apply(old[i])
+            return acc + simd_length_squared(SIMD2<Float>(m.x - new[i].x, m.z - new[i].z))
+        }
+        return (a, (sq / Float(n)).squareRoot())
     }
 }
 

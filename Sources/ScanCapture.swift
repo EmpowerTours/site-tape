@@ -7,7 +7,7 @@ enum DepthSampler {
     /// in each direction, nearer than `maxDepth` metres) to `builder`.
     /// Returns how many new points were kept.
     @discardableResult
-    static func sample(_ frame: ARFrame, step: Int = 4, maxDepth: Float = 5,
+    static func sample(_ frame: ARFrame, step: Int = 2, maxDepth: Float = 5,
                        into builder: VoxelCloudBuilder) -> Int {
         guard let depthData = frame.sceneDepth, let confMap = depthData.confidenceMap else { return 0 }
         let depthMap = depthData.depthMap
@@ -64,7 +64,7 @@ enum DepthSampler {
                 let color = SIMD3<UInt8>(byte(luma + 1.402 * cr),
                                          byte(luma - 0.344136 * cb - 0.714136 * cr),
                                          byte(luma + 1.772 * cb))
-                if builder.add(SIMD3<Float>(w.x, w.y, w.z), color) { added += 1 }
+                if builder.add(SIMD3<Float>(w.x, w.y, w.z), color, distance: d) { added += 1 }
             }
         }
         return added
