@@ -369,7 +369,12 @@ final class SurveyStore: ObservableObject {
     func setAlignment(_ alignment: PadAlignment?, group: UUID?, on scanID: UUID) -> Bool {
         guard let i = scans.firstIndex(where: { $0.id == scanID }) else { return false }
         let before = scans[i].alignments
-        var list = (before ?? []).filter { $0.group != group }
+        // Replace the placement with the same reach; nil clears the whole group.
+        var list = (before ?? []).filter { old in
+            guard old.group == group else { return true }
+            guard let alignment else { return false }
+            return !(old.scope == alignment.scope && old.anchorArea == alignment.anchorArea)
+        }
         if let alignment { list.append(alignment) }
         scans[i].alignments = list
         if !scansSaved {
@@ -383,14 +388,25 @@ final class SurveyStore: ObservableObject {
     func areasOnScan(_ scan: ScanRecord) -> [MeasuredArea] {
         let current = scans.first(where: { $0.id == scan.id }) ?? scan
         var out = areas.filter { $0.frameID == current.frameID }
-        for a in current.alignments ?? [] {
-            for area in areas where area.frameID == a.group && area.frameID != current.frameID {
-                var moved = area
-                moved.corners = area.corners.map(a.apply)
-                out.append(moved)
-            }
+        let placements = current.alignments ?? []
+        for area in areas where area.frameID != current.frameID {
+            guard let a = Self.placement(for: area, in: placements) else { continue }
+            var moved = area
+            moved.corners = area.corners.map(a.apply)
+            out.append(moved)
         }
         return out
+    }
+
+    /// The most specific placement for a pad: its own, else the latest
+    /// "this and later" that started at or before it, else the group's.
+    static func placement(for area: MeasuredArea, in list: [PadAlignment]) -> PadAlignment? {
+        let mine = list.filter { $0.group == area.frameID && $0.covers(id: area.id, createdAt: area.createdAt) }
+        if let own = mine.first(where: { $0.scope == .only }) { return own }
+        if let later = mine.filter({ $0.scope == .fromHere }).max(by: { ($0.anchorDate ?? .distantPast) < ($1.anchorDate ?? .distantPast) }) {
+            return later
+        }
+        return mine.first { $0.scope == .all }
     }
 
     /// Tries again to save a scan whose save failed.

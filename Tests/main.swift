@@ -207,6 +207,29 @@ if let got = PadAlignment.from(oldA: oldA, oldB: oldB, newA: truth.apply(oldA), 
     print("FAIL alignment was nil")
 }
 expect("alignment needs two distinct corners", PadAlignment.from(oldA: oldA, oldB: oldA, newA: oldA, newB: oldB, group: nil) == nil, true)
+// Least-squares fit over four corners shrugs off one sloppy tap.
+let fourOld = PADS_FOR_TEST
+var fourNew = fourOld.map(truth.apply)
+fourNew[2] += p(0.2, 0, -0.1)
+if let f = PadAlignment.fit(old: fourOld, new: fourNew, group: nil) {
+    let probe = p(10, 0, 30)
+    expect("four-corner fit stays close 40 m away", simd_distance(f.alignment.apply(probe), truth.apply(probe)), 0, tolerance: 1.2)
+    expect("four-corner fit reports the sloppy tap", f.rms > 0.05 && f.rms < 0.2, true)
+} else {
+    failures += 1
+    print("FAIL four-corner fit was nil")
+}
+
+// Which placement a pad gets: its own, else the latest "this and later", else the group's.
+let early = Date(timeIntervalSince1970: 1000), late = Date(timeIntervalSince1970: 2000)
+let base = PadAlignment(group: nil, yaw: 0, tx: 1, ty: 0, tz: 0)
+let later = PadAlignment(group: nil, yaw: 0, tx: 2, ty: 0, tz: 0).scoped(.fromHere, anchor: UUID(), date: late)
+let lone = UUID()
+let own = PadAlignment(group: nil, yaw: 0, tx: 3, ty: 0, tz: 0).scoped(.only, anchor: lone, date: early)
+expect("group placement covers early pads", base.covers(id: UUID(), createdAt: early), true)
+expect("later placement skips earlier pads", later.covers(id: UUID(), createdAt: early), false)
+expect("later placement covers later pads", later.covers(id: UUID(), createdAt: late), true)
+expect("own placement covers only its pad", own.covers(id: lone, createdAt: early) && !own.covers(id: UUID(), createdAt: late), true)
 expect("contour step small rise", contourInterval(rise: 2), 0.1)
 expect("contour step hill", contourInterval(rise: 11), 0.5)
 

@@ -98,6 +98,7 @@ struct ScanDetailView: View {
     @State private var heightPoints: [SIMD3<Float>] = []
     @State private var placeAreaID: UUID?
     @State private var placeTaps: [SIMD3<Float>] = []
+    @State private var placeScope: PadAlignment.Scope = .all
     @State private var shareItems: [URL] = []
     @State private var showShare = false
     @State private var exportError: String?
@@ -190,11 +191,14 @@ struct ScanDetailView: View {
     /// Pads from another session that the user picked to place.
     private var placeArea: MeasuredArea? { store.areas.first { $0.id == placeAreaID } }
 
-    private var placePreview: PadAlignment? {
-        guard let area = placeArea, area.corners.count >= 2, placeTaps.count == 2 else { return nil }
-        return PadAlignment.from(oldA: area.corners[0], oldB: area.corners[1],
-                                 newA: placeTaps[0], newB: placeTaps[1], group: area.frameID)
+    private var placeFit: (alignment: PadAlignment, rms: Float)? {
+        guard let area = placeArea, placeTaps.count >= 2,
+              let fit = PadAlignment.fit(old: Array(area.corners.prefix(placeTaps.count)), new: placeTaps, group: area.frameID)
+        else { return nil }
+        return (fit.alignment.scoped(placeScope, anchor: area.id, date: area.createdAt), fit.rms)
     }
+
+    private var placePreview: PadAlignment? { placeFit?.alignment }
 
     private func overlay(_ f: MapFrame) -> (shapes: [MapShape], labels: [MapLabel]) {
         var shapes: [MapShape] = []
@@ -209,7 +213,8 @@ struct ScanDetailView: View {
                                    at: f.pixel(centroid(area.corners))))
         }
         if let preview = placePreview {
-            for area in store.areas where area.frameID == placeArea?.frameID && area.corners.count >= 3 {
+            for area in store.areas where area.frameID == placeArea?.frameID && area.corners.count >= 3
+                && preview.covers(id: area.id, createdAt: area.createdAt) {
                 let moved = area.corners.map(preview.apply)
                 shapes.append(MapShape(points: moved.map { f.pixel($0) }, closed: true, colour: .systemOrange, width: 2, dashed: true))
             }
@@ -259,7 +264,10 @@ struct ScanDetailView: View {
                 hint = "First choose which pad you will tap."
                 return
             }
-            if placeTaps.count == 2 { placeTaps = [] }
+            guard let area = placeArea, placeTaps.count < area.corners.count else {
+                hint = "All corners are tapped. Keep it, or Redo."
+                return
+            }
             placeTaps.append(point)
         }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -377,6 +385,7 @@ struct ScanDetailView: View {
                     Button("\(area.name) · \(String(format: "%.2f", area.squareMetres)) m²") {
                         placeAreaID = area.id
                         placeTaps = []
+                        hint = nil
                     }
                 }
             } label: {
@@ -387,30 +396,35 @@ struct ScanDetailView: View {
                 HStack(alignment: .top, spacing: 12) {
                     PadDiagram(corners: area.corners).frame(width: 110, height: 110)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("Tap corner 1, then corner 2 of \(area.name) on the picture.").font(.footnote)
-                        Text(String(format: "Side 1 to 2 measured %.2f m.", horizontalDistance(area.corners[0], area.corners[1])))
-                            .font(.caption).foregroundStyle(.secondary)
-                        Text(area.frameID == nil
-                             ? "Every pad saved before scanning existed moves with it."
-                             : "Every pad from the same session moves with it.")
+                        Text("Tap its corners on the picture in order, 1 to \(area.corners.count). Zoom in first. All \(area.corners.count) gives the best fit; 2 is the minimum.")
+                            .font(.footnote)
+                        Text("Tapped \(placeTaps.count) of \(area.corners.count).")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                if placeTaps.count == 2 && placePreview == nil {
-                    Text("Those two taps are on the same spot. Tap corner 1, then corner 2.")
+                Picker("Moves", selection: $placeScope) {
+                    ForEach(PadAlignment.Scope.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                Text(placeScope == .all ? "Moves every older pad with this one. Fine for pads close together."
+                     : placeScope == .fromHere ? "Moves this pad and every pad measured after it. Use it where a long walk between pads let the phone drift, like before Area 8."
+                     : "Moves only this pad.")
+                    .font(.caption).foregroundStyle(.secondary)
+                if placeTaps.count >= 2 && placeFit == nil {
+                    Text("Those taps are on the same spot. Tap the corners in order.")
                         .font(.footnote).foregroundStyle(.red)
                     Button("Redo") { placeTaps = [] }
                 }
-                if let preview = placePreview {
-                    let measured = horizontalDistance(area.corners[0], area.corners[1])
-                    let tapped = horizontalDistance(placeTaps[0], placeTaps[1])
-                    let off = measured > 0 ? abs(tapped - measured) / measured * 100 : 0
-                    Text(String(format: "On the scan side 1 to 2 is %.2f m (%.0f%% off the measured %.2f m).", tapped, off, measured))
+                if let fit = placeFit, let preview = placePreview {
+                    Text(String(format: "Corners land on average %.2f m from your taps.", fit.rms))
                         .font(.footnote.weight(.semibold))
-                        .foregroundStyle(off > 15 ? .red : .primary)
-                    if off > 15 {
-                        Text("That is far off. Check you tapped the right two corners, in order.")
+                        .foregroundStyle(fit.rms > 0.4 ? .red : .primary)
+                    if fit.rms > 0.4 {
+                        Text("That is far off. Check the corners were tapped in order, or pick a pad whose corners are easy to see.")
                             .font(.footnote).foregroundStyle(.red)
+                    } else if placeTaps.count == 2 {
+                        Text("Two corners only check one side. Tap the others for a steadier fit.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     HStack {
                         Button("Redo") { placeTaps = [] }
@@ -420,6 +434,7 @@ struct ScanDetailView: View {
                                 hint = "Placed. The pads now show on this scan in yellow."
                                 placeTaps = []
                                 placeAreaID = nil
+                                placeScope = .all
                             } else {
                                 saveError = "The placement could not be saved. Free some storage and tap Keep again."
                             }
@@ -589,7 +604,7 @@ struct ProfileChart: View {
     }
 }
 
-/// A pad's outline with corners 1 and 2 marked, so you know which to tap.
+/// A pad's outline with its corners numbered, so you know which to tap.
 struct PadDiagram: View {
     let corners: [SIMD3<Float>]
 
@@ -615,10 +630,14 @@ struct PadDiagram: View {
             side.move(to: pt(corners[0]))
             side.addLine(to: pt(corners[1]))
             ctx.stroke(side, with: .color(.orange), lineWidth: 3)
-            for (i, c) in corners.prefix(2).enumerated() {
+            let mid = corners.reduce(SIMD3<Float>(repeating: 0), +) / Float(corners.count)
+            let m = pt(mid)
+            for (i, c) in corners.enumerated() {
                 let p = pt(c)
-                ctx.fill(Path(ellipseIn: CGRect(x: p.x - 5, y: p.y - 5, width: 10, height: 10)), with: .color(.orange))
-                ctx.draw(Text("\(i + 1)").font(.caption.bold()), at: CGPoint(x: p.x, y: p.y - 12))
+                ctx.fill(Path(ellipseIn: CGRect(x: p.x - 5, y: p.y - 5, width: 10, height: 10)), with: .color(i < 2 ? .orange : .gray))
+                // Number just outside the corner, away from the middle.
+                let dx = p.x - m.x, dy = p.y - m.y, len = max((dx * dx + dy * dy).squareRoot(), 1)
+                ctx.draw(Text("\(i + 1)").font(.caption.bold()), at: CGPoint(x: p.x + dx / len * 11, y: p.y + dy / len * 11))
             }
         }
         .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
