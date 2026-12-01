@@ -80,6 +80,28 @@ final class VoxelCloudBuilder {
         return true
     }
 
+    /// Colour of the kept point nearest to `p`, searching up to two cubes away.
+    func colour(near p: SIMD3<Float>) -> SIMD3<UInt8>? {
+        guard p.x.isFinite, p.y.isFinite, p.z.isFinite,
+              abs(p.x) < 10_000, abs(p.y) < 10_000, abs(p.z) < 10_000 else { return nil }
+        let v = (p / voxelSize).rounded(.down)
+        let i0 = Int64(v.x), j0 = Int64(v.y), k0 = Int64(v.z)
+        for r in 0...2 {
+            var best: (Float, Int)?
+            for di in -r...r {
+                for dj in -r...r {
+                    for dk in -r...r where max(abs(di), abs(dj), abs(dk)) == r {
+                        guard let i = index[Self.key(i0 + Int64(di), j0 + Int64(dj), k0 + Int64(dk))] else { continue }
+                        let d = simd_distance(cloud.positions[Int(i)], p)
+                        if best == nil || d < best!.0 { best = (d, Int(i)) }
+                    }
+                }
+            }
+            if let best { return cloud.colors[best.1] }
+        }
+        return nil
+    }
+
     /// Ground squares (x, z indices of `coverageCell`) that have any point.
     var coverageCells: [SIMD2<Int32>] {
         coverage.map { key in
@@ -237,5 +259,88 @@ struct TopDownRaster {
             }
         }
         return TopDownRaster(width: w, height: h, metresPerPixel: mpp, originX: ox, originZ: oz, pixels: pixels)
+    }
+}
+
+/// Triangles with a colour per corner, in metres.
+struct ColouredMesh {
+    var vertices: [SIMD3<Float>] = []
+    var colors: [SIMD3<UInt8>] = []
+    /// Three per triangle, counter-clockwise seen from outside.
+    var indices: [UInt32] = []
+
+    var triangleCount: Int { indices.count / 3 }
+}
+
+/// Binary PLY with faces, for meshes. Opens in MeshLab, Blender, CloudCompare.
+enum MeshPLY {
+    static func encode(_ m: ColouredMesh) -> Data {
+        let header = """
+        ply
+        format binary_little_endian 1.0
+        comment Site Tape surface. Metres, y up, ARKit world frame.
+        element vertex \(m.vertices.count)
+        property float x
+        property float y
+        property float z
+        property uchar red
+        property uchar green
+        property uchar blue
+        element face \(m.triangleCount)
+        property list uchar uint vertex_indices
+        end_header
+
+        """
+        var bytes = [UInt8](header.utf8)
+        bytes.reserveCapacity(bytes.count + m.vertices.count * 15 + m.triangleCount * 13)
+        func put32(_ b: UInt32) {
+            bytes.append(UInt8(truncatingIfNeeded: b))
+            bytes.append(UInt8(truncatingIfNeeded: b >> 8))
+            bytes.append(UInt8(truncatingIfNeeded: b >> 16))
+            bytes.append(UInt8(truncatingIfNeeded: b >> 24))
+        }
+        for i in 0..<m.vertices.count {
+            let p = m.vertices[i]
+            let c = i < m.colors.count ? m.colors[i] : SIMD3<UInt8>(140, 140, 140)
+            put32(p.x.bitPattern); put32(p.y.bitPattern); put32(p.z.bitPattern)
+            bytes.append(c.x); bytes.append(c.y); bytes.append(c.z)
+        }
+        for t in 0..<m.triangleCount {
+            bytes.append(3)
+            put32(m.indices[t * 3]); put32(m.indices[t * 3 + 1]); put32(m.indices[t * 3 + 2])
+        }
+        return Data(bytes)
+    }
+
+    static func decode(_ data: Data) throws -> ColouredMesh {
+        guard let end = data.range(of: Data("end_header\n".utf8)) else { throw PLY.PLYError.badHeader }
+        let header = String(decoding: data[data.startIndex..<end.lowerBound], as: UTF8.self)
+        func count(_ name: String) -> Int? {
+            let prefix = "element \(name) "
+            guard let line = header.split(separator: "\n").first(where: { $0.hasPrefix(prefix) }) else { return nil }
+            return Int(line.dropFirst(prefix.count).trimmingCharacters(in: .whitespaces))
+        }
+        guard let nv = count("vertex"), let nf = count("face"), nv >= 0, nf >= 0 else { throw PLY.PLYError.badHeader }
+        let start = end.upperBound - data.startIndex
+        guard data.count - start >= nv * 15 + nf * 13 else { throw PLY.PLYError.truncated }
+        var m = ColouredMesh()
+        m.vertices.reserveCapacity(nv)
+        m.colors.reserveCapacity(nv)
+        m.indices.reserveCapacity(nf * 3)
+        data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> Void in
+            func u32(_ o: Int) -> UInt32 { UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: o, as: UInt32.self)) }
+            for i in 0..<nv {
+                let o = start + i * 15
+                m.vertices.append(SIMD3<Float>(Float(bitPattern: u32(o)), Float(bitPattern: u32(o + 4)), Float(bitPattern: u32(o + 8))))
+                m.colors.append(SIMD3<UInt8>(raw[o + 12], raw[o + 13], raw[o + 14]))
+            }
+            let fStart = start + nv * 15
+            for t in 0..<nf {
+                let o = fStart + t * 13
+                guard raw[o] == 3 else { continue }
+                m.indices.append(u32(o + 1)); m.indices.append(u32(o + 5)); m.indices.append(u32(o + 9))
+            }
+        }
+        return m
     }
 }

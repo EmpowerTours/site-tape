@@ -35,6 +35,8 @@ struct ScanMaps {
     /// Height of the lowest scanned ground; map heights are given from here.
     let lowest: Float
     let contourStep: Float
+    /// Solid ground rebuilt from the points (15 cm squares), coloured from the photo.
+    let surface: ColouredMesh?
 
     static func make(_ cloud: PointCloud) -> ScanMaps? {
         guard let raster = TopDownRaster.make(cloud),
@@ -99,8 +101,24 @@ struct ScanMaps {
                 n += 1
             }
         }
+        // Median height per square follows what the camera saw (grass, pad
+        // tops, rocks) rather than the low ground estimate used for slopes.
+        var surface: ColouredMesh?
+        if let fine = HeightGrid.build(cloud, cell: 0.15, percentile: 0.5) ?? HeightGrid.build(cloud, cell: 0.3, percentile: 0.5) {
+            let s = fine.surface()
+            if s.vertices.count <= 2_000_000 {
+                var mesh = ColouredMesh(vertices: s.vertices, colors: [], indices: s.indices)
+                mesh.colors = s.vertices.map { v in
+                    let px = min(raster.width - 1, max(0, Int((v.x - raster.originX) / raster.metresPerPixel)))
+                    let pz = min(raster.height - 1, max(0, Int((v.z - raster.originZ) / raster.metresPerPixel)))
+                    let c = raster.pixels[pz * raster.width + px]
+                    return SIMD3<UInt8>(UInt8(c & 0xFF), UInt8((c >> 8) & 0xFF), UInt8((c >> 16) & 0xFF))
+                }
+                surface = mesh
+            }
+        }
         return ScanMaps(frame: frame, photo: UIImage(cgImage: photo), slope: UIImage(cgImage: slopeImage),
-                        contours: contourImage, grid: grid, lowest: range.low, contourStep: step)
+                        contours: contourImage, grid: grid, lowest: range.low, contourStep: step, surface: surface)
     }
 
     static func cgImage(_ pixels: [UInt32], _ w: Int, _ h: Int) -> CGImage? {
