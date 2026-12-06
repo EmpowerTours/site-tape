@@ -118,6 +118,7 @@ struct ARContainer: UIViewRepresentable {
             if let point {
                 hits += 1
                 store.crosshair = point
+                store.traceTick()
             } else if store.crosshair != nil {
                 store.crosshair = nil
             }
@@ -189,7 +190,8 @@ struct ARContainer: UIViewRepresentable {
             if corners != areaDrawn, let areaFixed {
                 areaDrawn = corners
                 for child in Array(areaFixed.children) { child.removeFromParent() }
-                for c in corners {
+                // A traced edge has hundreds of points; posts only for hand-placed ones.
+                for c in corners where corners.count <= 40 {
                     let post = Self.makeCornerPost()
                     post.position = c
                     areaFixed.addChild(post)

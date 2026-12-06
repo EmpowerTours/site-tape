@@ -33,7 +33,7 @@ struct ContentView: View {
                 .frame(maxWidth: 300)
                 .padding(4)
                 .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
-                .disabled(store.isScanning || store.isSavingScan)
+                .disabled(store.isSavingScan)
 
                 switch store.mode {
                 case .tape: readout
@@ -44,6 +44,9 @@ struct ContentView: View {
                         ScanMiniMap(cells: store.scanCoverage, cell: store.scanBuilder.coverageCell, path: store.scanPath)
                             .frame(maxWidth: .infinity, alignment: .trailing)
                     }
+                }
+                if store.mode != .scan {
+                    scanWhileMeasuring
                 }
                 if !store.diagnostics.isEmpty {
                     Text(store.diagnostics)
@@ -103,6 +106,9 @@ struct ContentView: View {
         .sheet(isPresented: $showTips) { TipsView() }
         .sheet(isPresented: $showAreas) { AreasView(store: store) }
         .sheet(isPresented: $showScans) { ScansView(store: store) }
+        .onChange(of: store.mode) { _, mode in
+            if mode != .area { store.stopTrace() }
+        }
         .onChange(of: store.isSavingScan) { _, saving in
             if !saving && openScansWhenSaved {
                 openScansWhenSaved = false
@@ -155,6 +161,50 @@ struct ContentView: View {
         }
         .padding(.horizontal, 18).padding(.vertical, 10)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    // MARK: scanning in any mode
+
+    /// In Tape and Area: start a scan, or show the running one with Stop, so
+    /// the 3D is recorded while pads are measured.
+    @ViewBuilder private var scanWhileMeasuring: some View {
+        if store.isScanning, let start = store.scanStartedAt {
+            HStack(spacing: 10) {
+                Circle().fill(.red).frame(width: 10, height: 10)
+                TimelineView(.periodic(from: start, by: 1)) { context in
+                    Text("Scanning \(clock(context.date.timeIntervalSince(start)))").monospacedDigit()
+                }
+                Text("\(store.scanPointCount.formatted()) pts").foregroundStyle(.secondary).monospacedDigit()
+                Button("Stop") {
+                    openScansWhenSaved = true
+                    store.stopScan()
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.red)
+                .controlSize(.small)
+            }
+            .font(.footnote.weight(.semibold))
+            .padding(.horizontal, 12).padding(.vertical, 6)
+            .background(.ultraThinMaterial, in: Capsule())
+        } else if store.isSavingScan {
+            ProgressView("Saving the scan…")
+                .font(.footnote)
+                .padding(.horizontal, 12).padding(.vertical, 6)
+                .background(.ultraThinMaterial, in: Capsule())
+        } else if store.depthAvailable && !store.isRelocalizing && !store.hasUnsavedScan {
+            Button {
+                store.startScan()
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            } label: {
+                Label("Also scan the 3D while measuring", systemImage: "record.circle")
+                    .font(.footnote.weight(.semibold))
+            }
+            .buttonStyle(.bordered)
+            .tint(.teal)
+            .controlSize(.small)
+            .background(.ultraThinMaterial, in: Capsule())
+        }
     }
 
     // MARK: scan mode
@@ -271,13 +321,20 @@ struct ContentView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
-            } else if corners.isEmpty {
+            }
+            if store.tracing {
+                Text("Tracing: walk slowly along the edge with the crosshair on it. Tap Stop at the end.")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.orange)
+                    .multilineTextAlignment(.center)
+            }
+            if corners.isEmpty {
                 Text(store.crosshair == nil ? "Point at the ground" : "Aim at the first corner")
                     .font(.title3.weight(.semibold))
                 Text("Walk around the edge and add each corner in order")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-            } else {
+            } else if corners.count < 3 {
                 if let nextSide {
                     Text(String(format: "%.2f m", nextSide))
                         .font(.system(size: 44, weight: .bold, design: .rounded))
@@ -293,7 +350,7 @@ struct ContentView: View {
     }
 
     private var areaControls: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             Button { store.undoCorner() } label: {
                 Label("Undo", systemImage: "arrow.uturn.backward")
             }
@@ -304,7 +361,7 @@ struct ContentView: View {
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                 }
             } label: {
-                Label("Add corner", systemImage: "plus.viewfinder")
+                Label("Corner", systemImage: "plus.viewfinder")
                     .font(.headline)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 6)
@@ -312,7 +369,24 @@ struct ContentView: View {
             .buttonStyle(.borderedProminent)
             .tint(.yellow)
             .foregroundStyle(.black)
-            .disabled(store.crosshair == nil || store.isRelocalizing)
+            .disabled(store.crosshair == nil || store.isRelocalizing || store.tracing)
+
+            Button {
+                if store.tracing {
+                    store.stopTrace()
+                } else {
+                    store.startTrace()
+                }
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            } label: {
+                Label(store.tracing ? "Stop" : "Trace", systemImage: store.tracing ? "stop.fill" : "scribble.variable")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(store.tracing ? .red : .orange)
+            .disabled((store.crosshair == nil && !store.tracing) || store.isRelocalizing)
 
             Button {
                 if store.finishArea() {
@@ -338,10 +412,6 @@ struct ContentView: View {
                 Label("Areas", systemImage: "list.bullet.rectangle")
             }
 
-            Button { showTips = true } label: {
-                Image(systemName: "questionmark.circle")
-            }
-            .accessibilityLabel("Tips")
         }
         .labelStyle(AdaptiveLabelStyle())
         .buttonStyle(.bordered)
@@ -428,7 +498,9 @@ struct TipsView: View {
                     Text("Switch to Area at the top. Walk around the edge of the finished work and tap Add corner at each corner, in order, without skipping across.")
                     Text("The yellow lines show the outline. After three corners the big number is the area in square metres.")
                     Text("Tap Save to keep it. The Areas screen lists every saved area with its date, adds them up, and multiplies by your price per m².")
-                    Text("A curved edge needs more corners: add one every few steps along the curve.")
+                    Text("For a curved edge, tap Trace and walk slowly along it with the crosshair on the edge: a point is added every 30 cm. Tap Stop at the next straight part, then go on with Corner. Or add a Corner every metre along the curve.")
+                    Text("Tap \"Also scan the 3D while measuring\" to record the scan at the same time; the pads then show on that scan by themselves.")
+                    Text("To fix a saved area later, open a scan of it, choose Edit, tap the area, then tap where the real edge is.")
                     Text("For a long street, measure it in pieces of about 20 m and save each one. Short pieces drift less, and the app adds them up.")
                     Text("Where the street changes steepness, end one area and start the next at that line.")
                     Text("The area follows the slope of the ground, so a street going uphill measures as the surface that was really poured.")

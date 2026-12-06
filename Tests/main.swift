@@ -273,6 +273,21 @@ paint.add(p(1, 0, 1), blue)
 expect("colour near a point", paint.colour(near: p(1.04, 0.02, 1.03)) == blue, true)
 expect("no colour far away", paint.colour(near: p(5, 5, 5)) == nil, true)
 
+// Editing outlines: nearest side and corner, inside test.
+let box = [p(0, 0, 0), p(4, 0, 0), p(4, 0, 2), p(0, 0, 2)]
+expect("nearest side is the bottom edge", Float(nearestSide(box, to: SIMD2(2, 2.3))?.index ?? -1), 2)
+expect("nearest side distance", nearestSide(box, to: SIMD2(2, 2.3))?.distance ?? -1, 0.3, tolerance: 0.001)
+expect("nearest corner", Float(nearestCorner(box, to: SIMD2(3.9, 0.1))?.index ?? -1), 1)
+expect("inside the box", outlineContains(box, SIMD2(1, 1)), true)
+expect("outside the box", outlineContains(box, SIMD2(5, 1)), false)
+// Bulging a side out with an inserted point adds area.
+var bulged = box
+bulged.insert(p(2, 0, 2.5), at: 3)
+expect("inserted point adds the bulge", surfaceArea(bulged), 9, tolerance: 0.001)
+// unapply undoes apply.
+let probe2 = p(3.3, -1.2, 8.8)
+expect("unapply reverses apply", simd_distance(truth.unapply(truth.apply(probe2)), probe2), 0, tolerance: 0.0001)
+
 if failures > 0 {
     print("\(failures) geometry check(s) failed")
     exit(1)

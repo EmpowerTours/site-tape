@@ -82,6 +82,8 @@ final class SurveyStore: ObservableObject {
     /// Corners of the area being measured right now. Not saved: they only
     /// mean something inside this launch's AR session.
     @Published var draftCorners: [SIMD3<Float>] = []
+    /// Trace edge: points are added by themselves as the crosshair moves.
+    @Published private(set) var tracing = false
     /// Finished areas, oldest first.
     @Published var areas: [MeasuredArea] = [] { didSet { saveAreas() } }
 
@@ -218,6 +220,49 @@ final class SurveyStore: ObservableObject {
         return true
     }
 
+    /// Starts Trace edge: from here a point is added every 30 cm the
+    /// crosshair moves, until stopped or the outline comes back to its start.
+    func startTrace() {
+        guard mode == .area else { return }
+        tracing = true
+        if let c = crosshair, draftCorners.last.map({ simd_distance($0, c) >= 0.05 }) ?? true {
+            draftCorners.append(c)
+        }
+    }
+
+    func stopTrace() {
+        if tracing { tracing = false }
+    }
+
+    /// Called about ten times a second by the AR view.
+    func traceTick() {
+        guard tracing, mode == .area, let c = crosshair else { return }
+        guard let last = draftCorners.last else {
+            draftCorners.append(c)
+            return
+        }
+        guard simd_distance(last, c) >= 0.3 else { return }
+        // Back at the start after going round: the outline is closed.
+        if draftCorners.count >= 10, let first = draftCorners.first, simd_distance(first, c) < 0.4 {
+            tracing = false
+            return
+        }
+        draftCorners.append(c)
+    }
+
+    /// Replaces an area's corners (after editing it on a scan).
+    @discardableResult
+    func updateArea(_ id: UUID, corners: [SIMD3<Float>]) -> Bool {
+        guard corners.count >= 3, let i = areas.firstIndex(where: { $0.id == id }) else { return false }
+        let before = areas[i].corners
+        areas[i].corners = corners
+        if !areasSaved {
+            areas[i].corners = before
+            return false
+        }
+        return true
+    }
+
     func undoCorner() {
         if !draftCorners.isEmpty { draftCorners.removeLast() }
     }
@@ -226,6 +271,7 @@ final class SurveyStore: ObservableObject {
     /// Returns false, keeping the corners, if the file could not be written.
     @discardableResult
     func finishArea() -> Bool {
+        stopTrace()
         guard draftCorners.count >= 3 else { return false }
         let taken = Set(areas.map(\.name))
         var n = areas.count + 1

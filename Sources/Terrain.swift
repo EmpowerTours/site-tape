@@ -286,6 +286,13 @@ struct PadAlignment: Codable, Equatable {
         return SIMD3<Float>(c * p.x - s * p.z + tx, p.y + ty, s * p.x + c * p.z + tz)
     }
 
+    /// The reverse of `apply`: a point on the scan back into the pad's own session.
+    func unapply(_ p: SIMD3<Float>) -> SIMD3<Float> {
+        let c = cos(yaw), s = sin(yaw)
+        let u = p.x - tx, w = p.z - tz
+        return SIMD3<Float>(c * u + s * w, p.y - ty, -s * u + c * w)
+    }
+
     /// The move that takes old corners a, b onto the points tapped for them.
     static func from(oldA: SIMD3<Float>, oldB: SIMD3<Float>, newA: SIMD3<Float>, newB: SIMD3<Float>,
                      group: UUID?) -> PadAlignment? {
