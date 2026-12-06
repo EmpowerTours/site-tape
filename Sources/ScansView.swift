@@ -82,7 +82,7 @@ enum Solid: String, CaseIterable, Identifiable {
 }
 
 enum MapTool: String, CaseIterable, Identifiable {
-    case look = "Look", measure = "Measure", height = "Height", place = "Place pads"
+    case look = "Look", measure = "Measure", height = "Height", place = "Place", edit = "Edit"
     var id: String { rawValue }
 }
 
@@ -106,6 +106,9 @@ struct ScanDetailView: View {
     @State private var placeScope: PadAlignment.Scope = .all
     @State private var solid: Solid = .surface
     @State private var liveMesh: ColouredMesh?
+    @State private var editAreaID: UUID?
+    @State private var editCorner: Int?
+    @State private var editUndo: [(id: UUID, corners: [SIMD3<Float>])] = []
     @State private var shareItems: [URL] = []
     @State private var showShare = false
     @State private var exportError: String?
@@ -270,6 +273,14 @@ struct ScanDetailView: View {
                                        at: f.pixel(centroid(measure)), colour: .cyan, size: 11))
             }
         }
+        if tool == .edit, let area = store.areasOnScan(record).first(where: { $0.id == editAreaID }) {
+            shapes.append(MapShape(points: area.corners.map { f.pixel($0) }, closed: true, colour: .cyan, width: 2.5,
+                                   fill: UIColor.cyan.withAlphaComponent(0.15), dots: true))
+            if let i = editCorner, i < area.corners.count {
+                shapes.append(MapShape(points: [f.pixel(area.corners[i])], colour: .systemOrange, width: 2, dots: true))
+                labels.append(MapLabel(text: "move", at: f.pixel(area.corners[i]) + CGPoint(x: 0, y: -10 * f.unit), colour: .systemOrange))
+            }
+        }
         if !heightPoints.isEmpty {
             shapes.append(MapShape(points: heightPoints.map { f.pixel($0) }, colour: .white, width: 2, dashed: true, dots: true))
             for (i, p) in heightPoints.enumerated() {
@@ -306,8 +317,61 @@ struct ScanDetailView: View {
                 return
             }
             placeTaps.append(point)
+        case .edit:
+            editTap(point)
         }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
+    /// Edit tool: the first tap picks an area; then a tap near a corner picks
+    /// that corner and the next tap moves it there; any other tap adds a point
+    /// at that spot, in the side nearest to it.
+    private func editTap(_ point: SIMD3<Float>) {
+        let p = SIMD2<Float>(point.x, point.z)
+        let shown = store.areasOnScan(record)
+        guard let area = shown.first(where: { $0.id == editAreaID }) else {
+            let hit = shown.first { outlineContains($0.corners, p) }
+                ?? shown.compactMap { a in nearestSide(a.corners, to: p).map { (a, $0.distance) } }
+                    .filter { $0.1 < 1 }.min { $0.1 < $1.1 }?.0
+            if let hit {
+                editAreaID = hit.id
+                editCorner = nil
+                hint = "Editing \(hit.name). Tap where the real edge is to add a point there."
+            } else {
+                hint = "Tap inside a saved area to edit it."
+            }
+            return
+        }
+        var corners = area.corners
+        if let i = editCorner, i < corners.count {
+            corners[i] = point
+            editCorner = nil
+        } else if let c = nearestCorner(corners, to: p), c.distance < 0.35 {
+            editCorner = c.index
+            hint = "Now tap where that corner should be."
+            return
+        } else if let side = nearestSide(corners, to: p) {
+            corners.insert(point, at: side.index + 1)
+        }
+        commitEdit(area.id, scanCorners: corners)
+    }
+
+    /// Saves edited corners, turning them back into the area's own session
+    /// first if it was placed on this scan from another one.
+    private func commitEdit(_ id: UUID, scanCorners: [SIMD3<Float>]) {
+        guard let stored = store.areas.first(where: { $0.id == id }) else { return }
+        var own = scanCorners
+        if stored.frameID != record.frameID {
+            guard let placement = SurveyStore.placement(for: stored, in: record.alignments ?? []) else { return }
+            own = scanCorners.map(placement.unapply)
+        }
+        let before = stored.corners
+        if store.updateArea(id, corners: own) {
+            editUndo.append((id, before))
+            hint = String(format: "%@ is now %.2f m² (%d points).", stored.name, surfaceArea(own), own.count)
+        } else {
+            saveError = "The change could not be saved. Free some storage and try again."
+        }
     }
 
     // MARK: panel under the map
@@ -326,6 +390,7 @@ struct ScanDetailView: View {
                 case .measure: measurePanel
                 case .height: heightPanel
                 case .place: placePanel
+                case .edit: editPanel
                 }
             }
             if let hint {
@@ -410,6 +475,41 @@ struct ScanDetailView: View {
                 .font(.footnote)
         }
         Button("Clear") { heightPoints = [] }.disabled(heightPoints.isEmpty)
+    }
+
+    @ViewBuilder private var editPanel: some View {
+        if let area = store.areasOnScan(record).first(where: { $0.id == editAreaID }) {
+            Text("\(area.name): \(String(format: "%.2f", area.squareMetres)) m² · \(area.corners.count) points")
+                .font(.title3.weight(.bold)).monospacedDigit()
+            Text("Tap where the real edge is to add a point there; zoom in on curves. Tap a corner, then tap its right spot, to move it.")
+                .font(.footnote)
+            if outlineCrossesItself(area.corners) {
+                Text("The outline now crosses itself. Undo the last change.")
+                    .font(.footnote.weight(.semibold)).foregroundStyle(.red)
+            }
+            HStack {
+                Button("Undo") {
+                    if let last = editUndo.popLast(), !store.updateArea(last.id, corners: last.corners) {
+                        saveError = "The undo could not be saved. Free some storage and try again."
+                    }
+                }
+                .disabled(editUndo.isEmpty)
+                Spacer()
+                Button("Done") {
+                    editAreaID = nil
+                    editCorner = nil
+                    editUndo = []
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        } else {
+            Text("Tap a saved area on the picture to edit its outline: add points along a curve or move a corner.")
+                .font(.footnote)
+            if store.areasOnScan(record).isEmpty {
+                Text("No areas are on this scan yet. Measure one, or place your older pads first.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
     }
 
     /// Pads from sessions other than this scan's.

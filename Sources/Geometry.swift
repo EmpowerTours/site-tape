@@ -88,3 +88,41 @@ func outlineCrossesItself(_ pts: [SIMD3<Float>]) -> Bool {
     }
     return false
 }
+
+/// The side (corner i to corner i + 1, wrapping round) nearest to `p` seen
+/// from above, and how far away it is. Used to insert a point into an outline.
+func nearestSide(_ pts: [SIMD3<Float>], to p: SIMD2<Float>) -> (index: Int, distance: Float)? {
+    guard pts.count >= 2 else { return nil }
+    var best: (index: Int, distance: Float)?
+    for i in 0..<pts.count {
+        let a = SIMD2<Float>(pts[i].x, pts[i].z), b = SIMD2<Float>(pts[(i + 1) % pts.count].x, pts[(i + 1) % pts.count].z)
+        let ab = b - a, len2 = simd_length_squared(ab)
+        let t = len2 > 0 ? max(0, min(1, simd_dot(p - a, ab) / len2)) : 0
+        let d = simd_distance(p, a + ab * t)
+        if best == nil || d < best!.distance { best = (i, d) }
+    }
+    return best
+}
+
+/// The corner nearest to `p` seen from above, and how far away it is.
+func nearestCorner(_ pts: [SIMD3<Float>], to p: SIMD2<Float>) -> (index: Int, distance: Float)? {
+    var best: (index: Int, distance: Float)?
+    for (i, q) in pts.enumerated() {
+        let d = simd_distance(p, SIMD2<Float>(q.x, q.z))
+        if best == nil || d < best!.distance { best = (i, d) }
+    }
+    return best
+}
+
+/// Whether `p` lies inside the outline seen from above.
+func outlineContains(_ pts: [SIMD3<Float>], _ p: SIMD2<Float>) -> Bool {
+    guard pts.count >= 3 else { return false }
+    var inside = false
+    var j = pts.count - 1
+    for i in 0..<pts.count {
+        let a = pts[i], b = pts[j]
+        if (a.z > p.y) != (b.z > p.y), p.x < (b.x - a.x) * (p.y - a.z) / (b.z - a.z) + a.x { inside.toggle() }
+        j = i
+    }
+    return inside
+}
