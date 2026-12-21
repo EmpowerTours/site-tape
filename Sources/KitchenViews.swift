@@ -54,6 +54,7 @@ struct KitchensScreen: View {
     @State private var path: [UUID] = []
     @State private var showScan = false
     @State private var showNew = false
+    @State private var showSketch = false
     @State private var notice: String?
 
     var body: some View {
@@ -91,6 +92,11 @@ struct KitchensScreen: View {
                     } label: {
                         Label("Type the room's size", systemImage: "ruler")
                     }
+                    Button {
+                        showSketch = true
+                    } label: {
+                        Label("Photo of a drawing", systemImage: "doc.viewfinder")
+                    }
                 } footer: {
                     Text(RoomScan.isSupported
                          ? "A scan gets the shape of the room to within a few cm. Cabinets need millimetres, so type each wall's length from a tape or laser afterwards."
@@ -123,6 +129,15 @@ struct KitchensScreen: View {
             NewRoomSheet { plan in
                 let id = kitchens.add(plan)
                 path = [id]
+            }
+        }
+        .sheet(isPresented: $showSketch) {
+            SketchImportScreen { plan in
+                showSketch = false
+                if let plan {
+                    let id = kitchens.add(plan)
+                    path = [id]
+                }
             }
         }
         .alert("Room scan", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {

@@ -478,6 +478,87 @@ expect("its sink becomes a basin", kBathScan.plan.items.contains { $0.kind == .v
 expect("offered kinds: no cooktop in a bathroom", KItemKind.cooktop.offered(in: .bathroom), false)
 expect("offered kinds: toilet in a bathroom", KItemKind.toilet.offered(in: .bathroom), true)
 
+// A drawing read as a 3.00 x 2.40 m bathroom, walls clockwise from the top.
+// Wall 3 (the bottom) runs right to left, so it starts at the bottom-right corner.
+func sketchWall(_ d: String, _ mm: Double, _ measured: Bool = true) -> SketchWall {
+    SketchWall(direction: d, length: mm, measured: measured)
+}
+var kSketch = SketchReading(
+    roomType: "bathroom",
+    walls: [sketchWall("right", 3000), sketchWall("down", 2400), sketchWall("left", 3000, false), sketchWall("up", 2400)],
+    openings: [SketchOpening(kind: "door", wall: 2, offset: 200, width: 800, measured: true),
+               SketchOpening(kind: "window", wall: 0, offset: 1000, width: 0, measured: false)],
+    items: [SketchItem(kind: "toilet", label: "taza", wall: 0, offset: 300, width: 0, measured: false),
+            SketchItem(kind: "shower", label: "regadera", wall: 1, offset: 1500, width: 900, measured: true),
+            SketchItem(kind: "jacuzzi", label: "?", wall: -1, offset: 0, width: 0, measured: false)],
+    questions: [])
+expectD("sketch: a rectangle closes exactly", kSketch.closureGap, 0)
+expect("sketch: four walls that meet are a room", kSketch.closes, true)
+if let p = KitchenPlan.fromSketch(kSketch, name: "Bath") {
+    expect("sketch: closed room", p.closed, true)
+    expect("sketch: four corners", Float(p.corners.count), 4)
+    expectD("sketch: floor 3.00 x 2.40 = 7.2 m²", p.floorSquareMetres, 7.2)
+    expect("sketch: bathroom", p.roomType == .bathroom, true)
+    expect("sketch: a written length is typed", p.typed[0] == 3000, true)
+    expect("sketch: an estimated length is not", p.typed[2] == nil, true)
+    // Clockwise on the page, a wall's start corner is its left end from inside.
+    expectD("sketch: door 200 from the bottom wall's start", p.openings[0].offset, 200)
+    expectD("sketch: door keeps its width", p.openings[0].width, 800)
+    expectD("sketch: window with no width gets the usual 1000", p.openings[1].width, 1000)
+    expectD("sketch: toilet 300 along the top wall", p.items[0].offset, 300)
+    expectD("sketch: toilet with no width gets its usual one", p.items[0].width, KItemKind.toilet.defaults.width)
+    expectD("sketch: shower 1500 down the right wall", p.items[1].offset, 1500)
+    let showerBox = p.footprint(p.items[1])
+    expectD("sketch: shower's back sits on the right wall, x = 3000", showerBox[0].x, 3000)
+    expectD("sketch: shower starts 1500 down, y = 1500", min(showerBox[0].y, showerBox[1].y), 1500)
+    expect("sketch: an unknown kind stands free as 'other'", p.items[2].kind == .other && p.items[2].wall == nil, true)
+    expectD("sketch: free item in the middle, x = 1500", p.items[2].centre.x, 1500)
+} else {
+    expect("sketch: rectangle builds", false, true)
+}
+// The same room drawn the other way round: down the left side first.
+// Its wall 2 (the bottom) runs left to right, so 300 from its start is
+// 3000 - 300 - 600 = 2100 from its left end as seen from inside.
+let kSketchBack = SketchReading(
+    roomType: "kitchen",
+    walls: [sketchWall("down", 2400), sketchWall("right", 3000), sketchWall("up", 2400), sketchWall("left", 3000)],
+    openings: [],
+    items: [SketchItem(kind: "base", label: "", wall: 1, offset: 300, width: 600, measured: true)],
+    questions: [])
+if let p = KitchenPlan.fromSketch(kSketchBack, name: "K") {
+    expectD("sketch: anticlockwise drawing, offset turned round", p.items[0].offset, 2100)
+    let box = p.footprint(p.items[0])
+    expectD("sketch: and it still covers x = 300 to 900", min(box[0].x, box[1].x), 300)
+    expectD("sketch: sitting on the bottom wall, y = 2400", box[0].y, 2400)
+} else {
+    expect("sketch: anticlockwise builds", false, true)
+}
+// One length misread: 2.70 instead of 3.00 leaves the walk 300 short.
+kSketch.walls[2] = sketchWall("left", 2700)
+expectD("sketch: a short wall leaves a 300 gap", kSketch.closureGap, 300)
+if let p = KitchenPlan.fromSketch(kSketch, name: "Bath") {
+    expect("sketch: still a room", p.closed, true)
+    expectD("sketch: the gap is reported", p.closureGap, 300)
+    expect("sketch: the closing wall is not marked as typed", p.typed[3] == nil, true)
+    expect("sketch: the others are", p.typed[1] == 2400, true)
+}
+let kSketchOpen = SketchReading(roomType: "kitchen", walls: [sketchWall("right", 3000), sketchWall("down", 2000)],
+                                openings: [], items: [], questions: [])
+if let p = KitchenPlan.fromSketch(kSketchOpen, name: "K") {
+    expect("sketch: two walls stay open", p.closed, false)
+    expect("sketch: two walls, three corners", Float(p.corners.count), 3)
+}
+expect("sketch: an unknown direction is refused",
+       KitchenPlan.fromSketch(SketchReading(roomType: "kitchen", walls: [sketchWall("north", 3000)],
+                                            openings: [], items: [], questions: []), name: "K") == nil, true)
+expect("sketch: no walls is refused", KitchenPlan.fromSketch(.empty, name: "K") == nil, true)
+if let data = #"{"roomType":"bathroom","walls":[{"direction":"right","length":2400,"measured":true}],"openings":[],"items":[{"kind":"tub","label":"tina","wall":0,"offset":0,"width":1500,"measured":true}],"questions":["?"],"closureGap":2400}"#.data(using: .utf8),
+   let read = try? JSONDecoder().decode(SketchReading.self, from: data) {
+    expect("sketch: the server's JSON decodes", read.items[0].kind == "tub" && read.walls[0].length == 2400, true)
+} else {
+    expect("sketch: the server's JSON decodes", false, true)
+}
+
 if failures > 0 {
     print("\(failures) geometry check(s) failed")
     exit(1)

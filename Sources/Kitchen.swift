@@ -1244,3 +1244,144 @@ extension KitchenPlan {
         return (plan, chain.used, dropped)
     }
 }
+
+// MARK: a hand-drawn plan, read from a photo
+
+/// One wall as read from a drawing: which way it runs on the page and how long.
+struct SketchWall: Codable, Equatable {
+    /// "right", "down", "left" or "up" on the page.
+    var direction: String
+    var length: Double
+    /// Written on the drawing (true) or estimated from its proportions.
+    var measured: Bool
+}
+
+/// A door, window or passage as read. `offset` runs from the corner where its
+/// wall starts, in the order the walls were listed.
+struct SketchOpening: Codable, Equatable {
+    var kind: String
+    var wall: Int
+    var offset: Double
+    var width: Double
+    var measured: Bool
+}
+
+/// A fixture, appliance or cabinet as read. `wall` is -1 when it stands free.
+struct SketchItem: Codable, Equatable {
+    var kind: String
+    var label: String
+    var wall: Int
+    var offset: Double
+    var width: Double
+    var measured: Bool
+}
+
+/// Everything read from one drawing, in millimetres. Nothing here is trusted
+/// until the person has looked at it: `questions` lists what was unclear.
+struct SketchReading: Codable, Equatable {
+    var roomType: String
+    var walls: [SketchWall]
+    var openings: [SketchOpening]
+    var items: [SketchItem]
+    var questions: [String]
+
+    static let empty = SketchReading(roomType: "kitchen", walls: [], openings: [], items: [], questions: [])
+
+    /// One millimetre along the page in the given direction (y runs down).
+    static func step(_ direction: String) -> P2? {
+        switch direction {
+        case "right": return P2(1, 0)
+        case "down": return P2(0, 1)
+        case "left": return P2(-1, 0)
+        case "up": return P2(0, -1)
+        default: return nil
+        }
+    }
+
+    /// The corner each wall starts at, plus where the last wall ends.
+    var walk: [P2]? {
+        var pts = [P2(0, 0)]
+        for w in walls {
+            guard let s = SketchReading.step(w.direction), w.length > 0 else { return nil }
+            pts.append(pts[pts.count - 1] + s * w.length)
+        }
+        return pts
+    }
+
+    /// How far walking the walls ends from where it began.
+    var closureGap: Double {
+        guard let pts = walk, let last = pts.last else { return 0 }
+        return simd_length(last)
+    }
+
+    /// Four or more walls that end within one wall's length of the start are
+    /// a room. Fewer, or a wider miss, is a run of walls left open.
+    var closes: Bool {
+        guard walls.count >= 4, let shortest = walls.map(\.length).min() else { return false }
+        return closureGap < shortest
+    }
+}
+
+extension KitchenPlan {
+    /// Builds a plan from a drawing's reading, or nil when a wall is unusable.
+    /// Lengths written on the drawing become typed lengths. When the walls
+    /// miss closing, the last wall takes up the difference and `closureGap`
+    /// says by how much.
+    static func fromSketch(_ r: SketchReading, name: String) -> KitchenPlan? {
+        guard !r.walls.isEmpty, let pts = r.walk else { return nil }
+        let closed = r.closes
+        let gap = r.closureGap
+        var plan = KitchenPlan(name: name, corners: closed ? Array(pts.dropLast()) : pts, closed: closed)
+        plan.source = "sketch"
+        plan.roomType = KRoomType(rawValue: r.roomType) ?? .kitchen
+        plan.closureGap = closed ? gap : 0
+        for (i, w) in r.walls.enumerated() where w.measured && i < plan.typed.count {
+            // The closing wall is only as long as written when the others agree with it.
+            if closed && i == r.walls.count - 1 && gap >= 1 { continue }
+            plan.typed[i] = w.length
+        }
+
+        /// Distance from the wall's left end (seen from inside) to the near
+        /// edge of something `width` wide that starts `offset` from the corner
+        /// where the wall was drawn from.
+        func fromLeft(_ wall: Int, _ offset: Double, _ width: Double) -> Double {
+            let f = plan.frame(wall)
+            guard let s = SketchReading.step(r.walls[wall].direction) else { return 0 }
+            let a = pts[wall] + s * offset, b = pts[wall] + s * (offset + width)
+            let left = min(simd_dot(a - f.origin, f.axis), simd_dot(b - f.origin, f.axis))
+            return max(0, min(left, f.length - width))
+        }
+
+        for o in r.openings where r.walls.indices.contains(o.wall) {
+            guard let kind = KOpeningKind(rawValue: o.kind) else { continue }
+            let usual: (width: Double, sill: Double, height: Double)
+            switch kind {
+            case .door: usual = (800, 0, 2000)
+            case .window: usual = (1000, 1000, 1000)
+            case .passage: usual = (900, 0, 2100)
+            }
+            let width = o.width > 0 ? o.width : usual.width
+            plan.openings.append(KOpening(kind: kind, wall: o.wall, offset: fromLeft(o.wall, o.offset, width),
+                                          width: width, sill: usual.sill, height: usual.height))
+        }
+
+        var lo = pts[0], hi = pts[0]
+        for p in pts {
+            lo = P2(min(lo.x, p.x), min(lo.y, p.y))
+            hi = P2(max(hi.x, p.x), max(hi.y, p.y))
+        }
+        for s in r.items {
+            let onWall = r.walls.indices.contains(s.wall)
+            var item = KItem(kind: KItemKind(rawValue: s.kind) ?? .other, wall: onWall ? s.wall : nil)
+            if s.width > 0 { item.width = s.width }
+            item.name = s.label
+            if onWall {
+                item.offset = fromLeft(s.wall, s.offset, item.width)
+            } else {
+                item.centre = (lo + hi) / 2
+            }
+            plan.items.append(item)
+        }
+        return plan
+    }
+}
