@@ -1,0 +1,1246 @@
+import Foundation
+import simd
+
+// Kitchen and bathroom planning: the room, what stands in it, and the checks.
+// Pure maths and data (no UIKit/ARKit/RoomPlan) so Tests/main.swift can
+// compile this file on its own and check it.
+//
+// Every length in this file is in MILLIMETRES. The plan is seen from above
+// with x to the right and y down the screen, which is ARKit's x and z.
+
+typealias P2 = SIMD2<Double>
+
+// MARK: catalogue
+
+enum KRoomType: String, Codable, CaseIterable, Identifiable {
+    case kitchen, bathroom
+    var id: String { rawValue }
+    var label: String { self == .kitchen ? "Kitchen" : "Bathroom" }
+}
+
+enum KItemKind: String, Codable, CaseIterable, Identifiable {
+    case base, sink, cooktop, dishwasher, filler, stove, fridge, tall, wallCabinet, hood, microwave, island
+    case toilet, vanity, shower, tub, washer, other
+    var id: String { rawValue }
+
+    /// Whether the Add menu offers it in this kind of room.
+    func offered(in room: KRoomType) -> Bool {
+        switch self {
+        case .toilet, .vanity, .shower, .tub: return room == .bathroom
+        case .tall, .wallCabinet, .washer, .other: return true
+        default: return room == .kitchen
+        }
+    }
+
+    /// Toilet, basin, shower or bath: needs clear floor in front to use it.
+    var isBathFixture: Bool {
+        switch self {
+        case .toilet, .vanity, .shower, .tub: return true
+        default: return false
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .base: return "Base cabinet"
+        case .sink: return "Sink + cabinet"
+        case .cooktop: return "Cooktop in counter"
+        case .dishwasher: return "Dishwasher"
+        case .filler: return "Corner / filler"
+        case .stove: return "Stove (free-standing)"
+        case .fridge: return "Fridge"
+        case .tall: return "Tall cabinet"
+        case .wallCabinet: return "Wall cabinet"
+        case .hood: return "Hood"
+        case .microwave: return "Microwave (on wall)"
+        case .island: return "Island"
+        case .toilet: return "Toilet"
+        case .vanity: return "Basin + vanity"
+        case .shower: return "Shower"
+        case .tub: return "Bathtub"
+        case .washer: return "Washing machine"
+        case .other: return "Other"
+        }
+    }
+
+    /// Starting sizes only: width, depth, height, bottom above the floor.
+    /// They are common sizes, not any one product's. Change them to the real
+    /// cabinet or appliance before trusting a layout.
+    var defaults: (width: Double, depth: Double, height: Double, mount: Double) {
+        switch self {
+        case .base: return (600, 600, 900, 0)
+        case .sink: return (800, 600, 900, 0)
+        case .cooktop: return (600, 600, 900, 0)
+        case .dishwasher: return (600, 600, 900, 0)
+        case .filler: return (600, 600, 900, 0)
+        case .stove: return (760, 650, 900, 0)
+        case .fridge: return (750, 750, 1750, 0)
+        case .tall: return (600, 600, 2100, 0)
+        case .wallCabinet: return (600, 350, 700, 1450)
+        case .hood: return (760, 500, 150, 1600)
+        case .microwave: return (600, 400, 400, 1450)
+        case .island: return (1200, 900, 900, 0)
+        case .toilet: return (400, 700, 750, 0)
+        case .vanity: return (600, 450, 850, 0)
+        case .shower: return (900, 900, 2000, 0)
+        case .tub: return (1500, 700, 550, 0)
+        case .washer: return (600, 600, 850, 0)
+        case .other: return (600, 600, 900, 0)
+        }
+    }
+
+    /// A worktop runs over it.
+    var hasCounter: Bool {
+        switch self {
+        case .base, .sink, .cooktop, .dishwasher, .filler, .island: return true
+        default: return false
+        }
+    }
+
+    /// Worktop you can put things down on (not a sink bowl or a burner).
+    var isLanding: Bool {
+        switch self {
+        case .base, .dishwasher, .filler: return true
+        default: return false
+        }
+    }
+
+    /// Somebody stands and works in front of it.
+    var isWorkPlace: Bool {
+        switch self {
+        case .sink, .cooktop, .stove, .fridge, .dishwasher: return true
+        default: return false
+        }
+    }
+}
+
+enum KOpeningKind: String, Codable, CaseIterable, Identifiable {
+    case door, window, passage
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .door: return "Door"
+        case .window: return "Window"
+        case .passage: return "Open passage"
+        }
+    }
+}
+
+enum KServiceKind: String, Codable, CaseIterable, Identifiable {
+    case water, drain, gas, outlet
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .water: return "Water"
+        case .drain: return "Drain"
+        case .gas: return "Gas"
+        case .outlet: return "Outlet"
+        }
+    }
+}
+
+// MARK: model
+
+/// The real product an item stands for: enough to find it again and buy it.
+struct KProductRef: Codable, Equatable {
+    var sku: String
+    var name: String
+    var brand: String
+    var model: String
+    var url: String
+    /// Lowest price seen at the nearby stores when the catalogue was read.
+    var priceMXN: Double?
+    var readAt: String
+}
+
+struct KItem: Identifiable, Codable, Equatable {
+    var id = UUID()
+    var kind: KItemKind
+    var name = ""
+    /// Wall it stands against, or nil when it stands free (an island).
+    var wall: Int?
+    /// Left edge, measured from the wall's left end as you face it from inside.
+    var offset: Double = 0
+    var width: Double
+    var depth: Double
+    var height: Double
+    /// Bottom above the floor.
+    var mount: Double = 0
+    /// Space left between the wall and the back.
+    var gap: Double = 0
+    /// Centre and turn, used only when it stands free.
+    var centre = P2(0, 0)
+    var angle: Double = 0
+    /// Came from the room scan, so its size is only good to a few cm.
+    var scanned = false
+    /// Set when it was picked from a store catalogue.
+    var product: KProductRef?
+
+    init(kind: KItemKind, wall: Int?, offset: Double = 0) {
+        let d = kind.defaults
+        self.kind = kind
+        self.wall = wall
+        self.offset = offset
+        self.width = d.width
+        self.depth = d.depth
+        self.height = d.height
+        self.mount = d.mount
+    }
+
+    var title: String { name.isEmpty ? kind.label : name }
+    var top: Double { mount + height }
+    var standsOnFloor: Bool { mount < 300 }
+}
+
+struct KOpening: Identifiable, Codable, Equatable {
+    var id = UUID()
+    var kind: KOpeningKind
+    var wall: Int
+    var offset: Double
+    var width: Double
+    /// Bottom above the floor (0 for doors).
+    var sill: Double
+    var height: Double
+    var scanned = false
+}
+
+struct KService: Identifiable, Codable, Equatable {
+    var id = UUID()
+    var kind: KServiceKind
+    var wall: Int
+    var offset: Double
+    var height: Double
+}
+
+/// One wall as you face it from inside the room.
+struct WallFrame {
+    let origin: P2      // its left end
+    let axis: P2        // unit, left to right
+    let normal: P2      // unit, into the room
+    let length: Double
+
+    func point(_ along: Double, _ out: Double) -> P2 { origin + axis * along + normal * out }
+    func along(_ p: P2) -> Double { simd_dot(p - origin, axis) }
+    func out(_ p: P2) -> Double { simd_dot(p - origin, normal) }
+}
+
+struct KitchenPlan: Identifiable, Codable, Equatable {
+    var id = UUID()
+    var name: String
+    var createdAt = Date()
+    /// Room corners in order. Wall i runs from corner i to corner i + 1.
+    var corners: [P2]
+    /// The last corner joins back to the first.
+    var closed: Bool
+    /// Swap which side of the walls is the room (only matters for one wall
+    /// or a row of walls that does not close).
+    var flip = false
+    var ceiling: Double = 2400
+    /// Length typed in from a tape or laser, per wall. nil = still the scan's.
+    var typed: [Double?] = []
+    /// How far the typed lengths miss closing the room, 0 when they close.
+    var closureGap: Double = 0
+    var openings: [KOpening] = []
+    var services: [KService] = []
+    var items: [KItem] = []
+    /// People cooking at once: 1 or 2. Sets the work aisle width.
+    var cooks = 1
+    /// "scan", "typed".
+    var source = "typed"
+    var roomType = KRoomType.kitchen
+
+    init(name: String, corners: [P2], closed: Bool) {
+        self.name = name
+        self.corners = corners
+        self.closed = closed
+        self.typed = Array(repeating: nil, count: closed ? corners.count : max(0, corners.count - 1))
+    }
+
+    // MARK: walls
+
+    var wallCount: Int {
+        if corners.count < 2 { return 0 }
+        return closed && corners.count >= 3 ? corners.count : corners.count - 1
+    }
+
+    func wallEnds(_ i: Int) -> (a: P2, b: P2) {
+        (corners[i], corners[(i + 1) % corners.count])
+    }
+
+    func wallLength(_ i: Int) -> Double {
+        let e = wallEnds(i)
+        return simd_distance(e.a, e.b)
+    }
+
+    var signedArea: Double {
+        if corners.count < 3 { return 0 }
+        var sum = 0.0
+        for i in 0..<corners.count {
+            let a = corners[i], b = corners[(i + 1) % corners.count]
+            sum += a.x * b.y - b.x * a.y
+        }
+        return sum / 2
+    }
+
+    /// Floor area in m², 0 for a room that is not closed.
+    var floorSquareMetres: Double { closed ? abs(signedArea) / 1_000_000 : 0 }
+
+    func frame(_ i: Int) -> WallFrame {
+        let e = wallEnds(i)
+        let len = simd_distance(e.a, e.b)
+        let d: P2 = len > 1e-9 ? (e.b - e.a) / len : P2(1, 0)
+        var n: P2 = signedArea >= 0 ? P2(-d.y, d.x) : P2(d.y, -d.x)
+        if flip { n = -n }
+        let r = P2(n.y, -n.x)
+        let origin: P2 = simd_dot(e.a, r) <= simd_dot(e.b, r) ? e.a : e.b
+        return WallFrame(origin: origin, axis: r, normal: n, length: len)
+    }
+
+    /// Index of the corner at the wall's left end (seen from inside).
+    func leftCorner(_ i: Int) -> Int {
+        let e = wallEnds(i)
+        let f = frame(i)
+        return simd_dot(e.a, f.axis) <= simd_dot(e.b, f.axis) ? i : (i + 1) % corners.count
+    }
+
+    /// The wall that meets wall `i` at its left or right end, and whether
+    /// they meet at that wall's own left end.
+    func neighbour(of i: Int, atLeft: Bool) -> (wall: Int, atItsLeft: Bool)? {
+        let n = corners.count
+        let left = leftCorner(i)
+        let c = atLeft ? left : (left == i ? (i + 1) % n : i)
+        var j: Int
+        if c == i {
+            j = i - 1
+            if j < 0 { if closed && n >= 3 { j = n - 1 } else { return nil } }
+        } else {
+            j = i + 1
+            if j >= wallCount { if closed && n >= 3 { j = 0 } else { return nil } }
+        }
+        if j == i { return nil }
+        return (j, leftCorner(j) == c)
+    }
+
+    // MARK: footprints
+
+    /// Corners of the item seen from above: back-left, back-right,
+    /// front-right, front-left.
+    func footprint(_ it: KItem) -> [P2] {
+        if let w = it.wall, w >= 0, w < wallCount {
+            let f = frame(w)
+            return [f.point(it.offset, it.gap),
+                    f.point(it.offset + it.width, it.gap),
+                    f.point(it.offset + it.width, it.gap + it.depth),
+                    f.point(it.offset, it.gap + it.depth)]
+        }
+        let a = it.angle * Double.pi / 180
+        let u = P2(cos(a), sin(a)), v = P2(-sin(a), cos(a))
+        let hw = it.width / 2, hd = it.depth / 2
+        return [it.centre - u * hw - v * hd,
+                it.centre + u * hw - v * hd,
+                it.centre + u * hw + v * hd,
+                it.centre - u * hw + v * hd]
+    }
+
+    /// Middle of the item's front edge and the way the front faces.
+    func front(_ it: KItem) -> (mid: P2, normal: P2) {
+        let fp = footprint(it)
+        let mid = (fp[2] + fp[3]) / 2
+        let e = fp[3] - fp[0]
+        let len = simd_length(e)
+        return (mid, len > 1e-9 ? e / len : P2(0, 1))
+    }
+
+    func footprintOf(_ o: KOpening) -> (a: P2, b: P2)? {
+        guard o.wall >= 0, o.wall < wallCount else { return nil }
+        let f = frame(o.wall)
+        return (f.point(o.offset, 0), f.point(o.offset + o.width, 0))
+    }
+
+    func position(_ s: KService) -> P2? {
+        guard s.wall >= 0, s.wall < wallCount else { return nil }
+        return frame(s.wall).point(s.offset, 0)
+    }
+
+    /// First free spot on a wall for something `width` wide in the height
+    /// band [mount, mount + height]: just right of what is already there.
+    func nextFreeOffset(wall: Int, width: Double, mount: Double, height: Double) -> Double {
+        var x = 0.0
+        for it in items where it.wall == wall {
+            let overlapsBand = it.mount < mount + height - 1 && mount < it.top - 1
+            if overlapsBand { x = max(x, it.offset + it.width) }
+        }
+        return x
+    }
+
+    // MARK: typed lengths
+
+    private var directions: [P2] {
+        (0..<wallCount).map { i in
+            let e = wallEnds(i)
+            let len = simd_distance(e.a, e.b)
+            return len > 1e-9 ? (e.b - e.a) / len : P2(1, 0)
+        }
+    }
+
+    private mutating func rebuild(directions dirs: [P2], lengths: [Double]) {
+        guard !corners.isEmpty, dirs.count == wallCount else { return }
+        let locked = (0..<wallCount).map { $0 < typed.count && typed[$0] != nil }
+        let fit = fitWalls(start: corners[0], directions: dirs, lengths: lengths, locked: locked, closed: closed && corners.count >= 3)
+        corners = fit.corners
+        closureGap = fit.gap
+    }
+
+    /// Sets one wall to a measured length. Walls with typed lengths keep
+    /// them; the others stretch as little as possible so the room closes.
+    mutating func setLength(wall i: Int, to length: Double) {
+        guard i >= 0, i < wallCount, length >= 10 else { return }
+        if typed.count != wallCount { typed = Array(repeating: nil, count: wallCount) }
+        typed[i] = length
+        var lengths = (0..<wallCount).map { wallLength($0) }
+        for j in 0..<wallCount { if let t = typed[j] { lengths[j] = t } }
+        rebuild(directions: directions, lengths: lengths)
+    }
+
+    /// Forgets a typed length; the wall goes back to being adjustable.
+    mutating func clearLength(wall i: Int) {
+        guard i >= 0, i < typed.count else { return }
+        typed[i] = nil
+        var lengths = (0..<wallCount).map { wallLength($0) }
+        for j in 0..<wallCount { if let t = typed[j] { lengths[j] = t } }
+        rebuild(directions: directions, lengths: lengths)
+    }
+
+    /// Turns every wall that is within `within` degrees of square to the
+    /// longest wall exactly square to it. Lengths are kept.
+    mutating func squareUp(within: Double = 10) {
+        guard wallCount >= 2 else { return }
+        var lengths = (0..<wallCount).map { wallLength($0) }
+        for j in 0..<wallCount where j < typed.count { if let t = typed[j] { lengths[j] = t } }
+        let dirs = directions
+        var longest = 0
+        for i in 0..<wallCount where lengths[i] > lengths[longest] { longest = i }
+        let ref = atan2(dirs[longest].y, dirs[longest].x)
+        let quarter = Double.pi / 2
+        let squared: [P2] = dirs.map { d in
+            let rel = atan2(d.y, d.x) - ref
+            let snapped = (rel / quarter).rounded() * quarter
+            if abs(rel - snapped) * 180 / Double.pi > within { return d }
+            return P2(cos(ref + snapped), sin(ref + snapped))
+        }
+        rebuild(directions: squared, lengths: lengths)
+    }
+
+    /// How far from square the corner at the start of wall `i` is, in degrees.
+    func cornerAngle(_ i: Int) -> Double? {
+        guard let nb = neighbourBefore(i) else { return nil }
+        let d1 = directions[nb], d2 = directions[i]
+        let cross = d1.x * d2.y - d1.y * d2.x
+        let dot = simd_dot(d1, d2)
+        return abs(atan2(cross, dot)) * 180 / Double.pi
+    }
+
+    private func neighbourBefore(_ i: Int) -> Int? {
+        if i > 0 { return i - 1 }
+        return closed && corners.count >= 3 ? wallCount - 1 : nil
+    }
+}
+
+/// Lays walls end to end from `start`. In a closed room the walls that are
+/// not `locked` change length by the least total amount that makes the last
+/// wall arrive back at the start. `gap` is what is still left open, which is
+/// only non-zero when the locked lengths cannot close with these directions:
+/// a mistyped measurement, or corners that are not the angles drawn.
+func fitWalls(start: P2, directions: [P2], lengths: [Double], locked: [Bool], closed: Bool) -> (corners: [P2], gap: Double) {
+    let n = directions.count
+    var len = lengths
+    if closed && n >= 3 {
+        var r = P2(0, 0)
+        for i in 0..<n { r += directions[i] * len[i] }
+        // Least squares: minimise the sum of squared changes of the free
+        // walls subject to the changes cancelling r. Normal matrix is 2x2.
+        var mxx = 0.0, mxy = 0.0, myy = 0.0
+        var free: [Int] = []
+        for i in 0..<n where !locked[i] {
+            free.append(i)
+            mxx += directions[i].x * directions[i].x
+            mxy += directions[i].x * directions[i].y
+            myy += directions[i].y * directions[i].y
+        }
+        let det = mxx * myy - mxy * mxy
+        if det > 1e-6 {
+            let sx = (myy * r.x - mxy * r.y) / det
+            let sy = (mxx * r.y - mxy * r.x) / det
+            for i in free { len[i] -= directions[i].x * sx + directions[i].y * sy }
+        } else if let first = free.first {
+            // The free walls are all parallel: they can only fix that direction.
+            let u = directions[first]
+            var s = 0.0
+            for i in free { let c = simd_dot(directions[i], u); s += c * c }
+            if s > 1e-9 {
+                let k = simd_dot(r, u) / s
+                for i in free { len[i] -= k * simd_dot(directions[i], u) }
+            }
+        }
+        // A wall cannot shrink to nothing; leave it and report the gap.
+        for i in free where len[i] < 10 { len[i] = lengths[i] }
+    }
+    var corners: [P2] = [start]
+    var p = start
+    for i in 0..<n {
+        p += directions[i] * len[i]
+        corners.append(p)
+    }
+    if closed && n >= 3 {
+        let gap = simd_distance(p, start)
+        corners.removeLast()
+        return (corners, gap < 0.05 ? 0 : gap)
+    }
+    return (corners, 0)
+}
+
+// MARK: plane geometry
+
+/// True when two convex outlines overlap by more than `slack` mm.
+func outlinesOverlap(_ a: [P2], _ b: [P2], slack: Double = 1) -> Bool {
+    for poly in [a, b] {
+        for i in 0..<poly.count {
+            let e = poly[(i + 1) % poly.count] - poly[i]
+            let len = simd_length(e)
+            if len < 1e-9 { continue }
+            let axis = P2(-e.y, e.x) / len
+            var aMin = Double.infinity, aMax = -Double.infinity
+            var bMin = Double.infinity, bMax = -Double.infinity
+            for q in a { let v = simd_dot(q, axis); aMin = min(aMin, v); aMax = max(aMax, v) }
+            for q in b { let v = simd_dot(q, axis); bMin = min(bMin, v); bMax = max(bMax, v) }
+            if aMax <= bMin + slack || bMax <= aMin + slack { return false }
+        }
+    }
+    return true
+}
+
+/// Distance along the ray from `o` in unit direction `d` to segment a-b.
+func rayHit(_ o: P2, _ d: P2, _ a: P2, _ b: P2) -> Double? {
+    let e = b - a
+    let den = d.x * e.y - d.y * e.x
+    if abs(den) < 1e-9 { return nil }
+    let ao = a - o
+    let t = (ao.x * e.y - ao.y * e.x) / den
+    let s = (ao.x * d.y - ao.y * d.x) / den
+    if t > -1 && s >= -1e-6 && s <= 1 + 1e-6 { return max(0, t) }
+    return nil
+}
+
+/// Length of segment a-b that lies inside a convex outline.
+func lengthInside(_ a: P2, _ b: P2, _ poly: [P2]) -> Double {
+    guard poly.count >= 3 else { return 0 }
+    var c = P2(0, 0)
+    for q in poly { c += q }
+    c /= Double(poly.count)
+    let d = b - a
+    var t0 = 0.0, t1 = 1.0
+    for i in 0..<poly.count {
+        let p = poly[i], q = poly[(i + 1) % poly.count]
+        let e = q - p
+        var n = P2(-e.y, e.x)
+        if simd_dot(n, c - p) < 0 { n = -n }
+        let num = simd_dot(n, a - p), den = simd_dot(n, d)
+        if abs(den) < 1e-12 {
+            if num < 0 { return 0 }
+            continue
+        }
+        let t = -num / den
+        if den > 0 { t0 = max(t0, t) } else { t1 = min(t1, t) }
+    }
+    return t1 > t0 ? (t1 - t0) * simd_length(d) : 0
+}
+
+func pointInside(_ p: P2, _ poly: [P2]) -> Bool {
+    guard poly.count >= 3 else { return false }
+    var inside = false
+    var j = poly.count - 1
+    for i in 0..<poly.count {
+        let a = poly[i], b = poly[j]
+        if (a.y > p.y) != (b.y > p.y), p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x { inside.toggle() }
+        j = i
+    }
+    return inside
+}
+
+// MARK: formatting
+
+/// "60 cm", "60.5 cm".
+func cmText(_ mm: Double) -> String {
+    let cm = (mm / 10 * 10).rounded() / 10
+    if abs(cm - cm.rounded()) < 0.05 { return "\(Int(cm.rounded())) cm" }
+    return String(format: "%.1f cm", cm)
+}
+
+/// "3.42 m".
+func metresText(_ mm: Double) -> String { String(format: "%.2f m", mm / 1000) }
+
+// MARK: worktop
+
+struct KSpan: Equatable {
+    var a: Double
+    var b: Double
+    var length: Double { b - a }
+}
+
+extension KitchenPlan {
+    /// Stretches of worktop along a wall, joined where units touch.
+    /// `landingOnly` leaves out sinks and cooktops.
+    func counterSpans(wall: Int, landingOnly: Bool) -> [KSpan] {
+        var spans: [KSpan] = []
+        for it in items where it.wall == wall && it.standsOnFloor {
+            if landingOnly ? it.kind.isLanding : it.kind.hasCounter {
+                spans.append(KSpan(a: it.offset, b: it.offset + it.width))
+            }
+        }
+        spans.sort { $0.a < $1.a }
+        var merged: [KSpan] = []
+        for s in spans {
+            if var last = merged.last, s.a <= last.b + 5 {
+                last.b = max(last.b, s.b)
+                merged[merged.count - 1] = last
+            } else {
+                merged.append(s)
+            }
+        }
+        return merged
+    }
+
+    /// Put-down worktop directly left and right of an item, following the
+    /// worktop round an inside corner onto the next wall.
+    func landing(for it: KItem) -> (left: Double, right: Double) {
+        guard let w = it.wall, w >= 0, w < wallCount else { return (0, 0) }
+        let spans = counterSpans(wall: w, landingOnly: true)
+        let len = wallLength(w)
+        var left = 0.0, right = 0.0
+        if let s = spans.first(where: { abs($0.b - it.offset) <= 5 }) {
+            left = s.length
+            if s.a <= 650, let nb = neighbour(of: w, atLeft: true) { left += cornerRun(nb.wall, atItsLeft: nb.atItsLeft) }
+        }
+        if let s = spans.first(where: { abs($0.a - (it.offset + it.width)) <= 5 }) {
+            right = s.length
+            if s.b >= len - 650, let nb = neighbour(of: w, atLeft: false) { right += cornerRun(nb.wall, atItsLeft: nb.atItsLeft) }
+        }
+        return (left, right)
+    }
+
+    private func cornerRun(_ wall: Int, atItsLeft: Bool) -> Double {
+        let spans = counterSpans(wall: wall, landingOnly: true)
+        let len = wallLength(wall)
+        if atItsLeft {
+            return spans.first(where: { $0.a <= 650 })?.length ?? 0
+        }
+        return spans.last(where: { $0.b >= len - 650 })?.length ?? 0
+    }
+
+    /// Worktop length in mm: along each wall, plus each island's long side.
+    var counterLength: Double {
+        var total = 0.0
+        for w in 0..<wallCount {
+            for s in counterSpans(wall: w, landingOnly: false) { total += s.length }
+        }
+        for it in items where it.wall == nil && it.kind.hasCounter { total += max(it.width, it.depth) }
+        return total
+    }
+
+    /// Worktop area in m²: the footprints of everything a worktop covers.
+    /// Right when nothing overlaps, which the checks report separately.
+    var counterSquareMetres: Double {
+        var total = 0.0
+        for it in items where it.kind.hasCounter && it.standsOnFloor { total += it.width * it.depth }
+        return total / 1_000_000
+    }
+}
+
+// MARK: checks
+
+enum KIssueLevel: Int, Codable, Comparable {
+    case error = 0, warning = 1, note = 2
+    static func < (a: KIssueLevel, b: KIssueLevel) -> Bool { a.rawValue < b.rawValue }
+}
+
+struct KIssue: Identifiable, Equatable {
+    let id = UUID()
+    let level: KIssueLevel
+    let text: String
+    var items: [UUID] = []
+
+    static func == (a: KIssue, b: KIssue) -> Bool { a.level == b.level && a.text == b.text && a.items == b.items }
+}
+
+/// Planning distances, in mm. The aisle, walkway, work triangle and landing
+/// figures are the NKBA Kitchen Planning Guidelines (42/48 in work aisle,
+/// 36 in walkway, triangle legs 4-9 ft and 26 ft in total, landing 24+18 in
+/// at a sink, 12+15 in at a cooking surface, 15 in at a fridge). They are
+/// guidelines for a comfortable kitchen, not a building code.
+enum KRule {
+    static let workAisleOneCook = 1067.0
+    static let workAisleTwoCooks = 1219.0
+    static let walkway = 914.0
+    static let triangleLegMin = 1219.0
+    static let triangleLegMax = 2743.0
+    static let triangleTotalMax = 7925.0
+    static let triangleCrossMax = 305.0
+    static let sinkLandingBig = 610.0
+    static let sinkLandingSmall = 457.0
+    static let cookLandingBig = 381.0
+    static let cookLandingSmall = 305.0
+    static let fridgeLanding = 381.0
+    /// Not NKBA: a round figure below which hood and stove manuals commonly
+    /// ask for more room. The two manuals decide, not this number.
+    static let hoodAboveCooking = 600.0
+    /// Not NKBA: beyond this a service point is a real pipe or cable run.
+    static let serviceReach = 1500.0
+
+    // Bathrooms: the NKBA Bathroom Planning Guidelines' recommended figure
+    // and the smaller minimum they quote from the US model code (IRC).
+    // 30 in / 21 in clear in front of a fixture, 18 in / 15 in from the
+    // centre of a toilet to a wall or the next fixture, 36 in / 30 in shower.
+    static let fixtureFrontGood = 762.0
+    static let fixtureFrontMin = 533.0
+    static let toiletSideGood = 457.0
+    static let toiletSideMin = 381.0
+    static let showerGood = 914.0
+    static let showerMin = 762.0
+}
+
+extension KitchenPlan {
+    /// Clear distance straight out from `o` to the nearest wall or
+    /// floor-standing item. nil when nothing is in the way.
+    func clearDistance(from o: P2, toward d: P2, ignoring: UUID, ownWall: Int?) -> Double? {
+        var best: Double?
+        func take(_ t: Double?) {
+            if let t, best == nil || t < best! { best = t }
+        }
+        for w in 0..<wallCount where w != ownWall {
+            let e = wallEnds(w)
+            take(rayHit(o, d, e.a, e.b))
+        }
+        for other in items where other.id != ignoring && other.standsOnFloor {
+            let fp = footprint(other)
+            for i in 0..<4 { take(rayHit(o, d, fp[i], fp[(i + 1) % 4])) }
+        }
+        return best
+    }
+
+    /// Clear floor in front of an item: the least of three rays, one in the
+    /// middle and one 20 mm in from each end.
+    func frontClearance(_ it: KItem) -> Double? {
+        let fp = footprint(it)
+        let f = front(it)
+        let edge = fp[2] - fp[3]
+        let len = simd_length(edge)
+        guard len > 1e-9 else { return nil }
+        let u = edge / len
+        let inset = min(20, len / 4)
+        var best: Double?
+        for along in [inset, len / 2, len - inset] {
+            if let t = clearDistance(from: fp[3] + u * along, toward: f.normal, ignoring: it.id, ownWall: it.wall) {
+                if best == nil || t < best! { best = t }
+            }
+        }
+        return best
+    }
+
+    var workAisle: Double { cooks >= 2 ? KRule.workAisleTwoCooks : KRule.workAisleOneCook }
+
+    /// From the centre line of an item sideways to the nearest wall or
+    /// floor-standing item, the smaller of its two sides.
+    func sideClearance(_ it: KItem) -> Double? {
+        let fp = footprint(it)
+        let across = fp[1] - fp[0]
+        let len = simd_length(across)
+        guard len > 1e-9 else { return nil }
+        let u = across / len
+        let centre = (fp[0] + fp[2]) / 2
+        var best: Double?
+        for dir in [u, -u] {
+            if let t = clearDistance(from: centre, toward: dir, ignoring: it.id, ownWall: nil) {
+                if best == nil || t < best! { best = t }
+            }
+        }
+        return best
+    }
+
+    /// Sink, cooking surface and fridge front centres, when all three exist.
+    var workTriangle: (sink: P2, cook: P2, fridge: P2)? {
+        guard let s = items.first(where: { $0.kind == .sink }),
+              let c = items.first(where: { $0.kind == .cooktop || $0.kind == .stove }),
+              let f = items.first(where: { $0.kind == .fridge }) else { return nil }
+        return (front(s).mid, front(c).mid, front(f).mid)
+    }
+
+    func issues() -> [KIssue] {
+        var out: [KIssue] = []
+        func add(_ level: KIssueLevel, _ text: String, _ ids: [UUID] = []) {
+            out.append(KIssue(level: level, text: text, items: ids))
+        }
+
+        // The room itself.
+        if closureGap > 2 {
+            add(.warning, "The typed wall lengths miss closing the room by \(cmText(closureGap)). Re-measure, or the corners are not the angles drawn.")
+        }
+        if source == "scan" {
+            let loose = (0..<wallCount).filter { !($0 < typed.count && typed[$0] != nil) }.count
+            if loose > 0 {
+                add(.warning, "\(loose) wall\(loose == 1 ? "" : "s") still \(loose == 1 ? "has its" : "have their") scanned length, good to a few cm. Type tape or laser measurements before ordering anything.")
+            }
+        }
+
+        // Each item against its wall, the ceiling and the room.
+        for it in items {
+            if let w = it.wall {
+                if w < 0 || w >= wallCount {
+                    add(.error, "\(it.title) is on a wall that no longer exists.", [it.id])
+                    continue
+                }
+                let len = wallLength(w)
+                if it.offset < -0.5 {
+                    add(.error, "\(it.title) starts \(cmText(-it.offset)) before the left end of wall \(w + 1).", [it.id])
+                }
+                if it.offset + it.width > len + 0.5 {
+                    add(.error, "\(it.title) runs \(cmText(it.offset + it.width - len)) past the right end of wall \(w + 1).", [it.id])
+                }
+            } else if closed && corners.count >= 3 {
+                if footprint(it).contains(where: { !pointInside($0, corners) }) {
+                    add(.error, "\(it.title) is partly outside the room.", [it.id])
+                }
+            }
+            if it.top > ceiling + 0.5 {
+                add(.error, "\(it.title) is \(cmText(it.top - ceiling)) taller than the ceiling.", [it.id])
+            }
+            if it.width < 1 || it.depth < 1 || it.height < 1 {
+                add(.error, "\(it.title) has a size of zero.", [it.id])
+            }
+        }
+
+        // Things in the same place.
+        for i in 0..<items.count {
+            for j in (i + 1)..<max(i + 1, items.count) {
+                let a = items[i], b = items[j]
+                let vertical = a.mount < b.top - 1 && b.mount < a.top - 1
+                if vertical && outlinesOverlap(footprint(a), footprint(b)) {
+                    add(.error, "\(a.title) and \(b.title) overlap.", [a.id, b.id])
+                }
+            }
+        }
+
+        // Doors, passages and windows.
+        for o in openings where o.wall >= 0 && o.wall < wallCount {
+            let f = frame(o.wall)
+            let swing = [f.point(o.offset, 0), f.point(o.offset + o.width, 0),
+                         f.point(o.offset + o.width, o.width), f.point(o.offset, o.width)]
+            for it in items {
+                let sameWall = it.wall == o.wall
+                let sideways = it.offset < o.offset + o.width - 5 && o.offset < it.offset + it.width - 5
+                let vertical = it.mount < o.sill + o.height - 5 && o.sill < it.top - 5
+                if sameWall && sideways && vertical {
+                    switch o.kind {
+                    case .window: add(.error, "\(it.title) covers part of the window on wall \(o.wall + 1).", [it.id])
+                    case .door: add(.error, "\(it.title) blocks the door on wall \(o.wall + 1).", [it.id])
+                    case .passage: add(.error, "\(it.title) blocks the passage on wall \(o.wall + 1).", [it.id])
+                    }
+                } else if o.kind == .door && it.standsOnFloor && outlinesOverlap(swing, footprint(it)) {
+                    add(.warning, "\(it.title) is where the door on wall \(o.wall + 1) swings if it opens into the room.", [it.id])
+                }
+            }
+        }
+
+        // Room to stand and walk.
+        for it in items where it.standsOnFloor && it.kind != .filler {
+            guard let clear = frontClearance(it) else { continue }
+            if it.kind.isBathFixture {
+                if clear < KRule.fixtureFrontMin - 0.5 {
+                    add(.warning, "\(cmText(clear)) clear in front of \(it.title). That is under the \(cmText(KRule.fixtureFrontMin)) usual code minimum; \(cmText(KRule.fixtureFrontGood)) is recommended.", [it.id])
+                } else if clear < KRule.fixtureFrontGood - 0.5 {
+                    add(.note, "\(cmText(clear)) clear in front of \(it.title); \(cmText(KRule.fixtureFrontGood)) is recommended.", [it.id])
+                }
+                continue
+            }
+            let need = it.kind.isWorkPlace ? workAisle : KRule.walkway
+            if clear < 50 {
+                if it.kind.isWorkPlace || it.kind == .tall {
+                    add(.error, "The front of \(it.title) is blocked.", [it.id])
+                } else {
+                    add(.note, "The front of \(it.title) is blocked (a blind corner). Use a corner unit or a filler there.", [it.id])
+                }
+            } else if clear < need - 0.5 {
+                add(.warning, "\(cmText(clear)) clear in front of \(it.title); the guideline is \(cmText(need)) for a \(it.kind.isWorkPlace ? "work aisle" : "walkway").", [it.id])
+            }
+        }
+        // An island is walked round, so its other three sides count too.
+        for it in items where it.wall == nil && it.standsOnFloor {
+            let fp = footprint(it)
+            var c = P2(0, 0)
+            for q in fp { c += q }
+            c /= 4
+            var tight: Double?
+            for i in 0..<2 {
+                let a = fp[i], b = fp[i + 1]
+                let mid = (a + b) / 2
+                let outward = mid - c
+                let len = simd_length(outward)
+                if len < 1e-9 { continue }
+                if let t = clearDistance(from: mid, toward: outward / len, ignoring: it.id, ownWall: nil), t < KRule.walkway - 0.5 {
+                    if tight == nil || t < tight! { tight = t }
+                }
+            }
+            let left = (fp[3] + fp[0]) / 2
+            let outward = left - c
+            let len = simd_length(outward)
+            if len > 1e-9, let t = clearDistance(from: left, toward: outward / len, ignoring: it.id, ownWall: nil), t < KRule.walkway - 0.5 {
+                if tight == nil || t < tight! { tight = t }
+            }
+            if let tight {
+                add(.warning, "\(cmText(tight)) clear beside \(it.title); the guideline is \(cmText(KRule.walkway)) to walk past.", [it.id])
+            }
+        }
+
+        // Elbow room at the toilet, and a shower you can turn round in.
+        for it in items where it.kind == .toilet {
+            guard let side = sideClearance(it) else { continue }
+            if side < KRule.toiletSideMin - 0.5 {
+                add(.warning, "\(cmText(side)) from the centre of \(it.title) to what is beside it. That is under the \(cmText(KRule.toiletSideMin)) usual code minimum; \(cmText(KRule.toiletSideGood)) is recommended.", [it.id])
+            } else if side < KRule.toiletSideGood - 0.5 {
+                add(.note, "\(cmText(side)) from the centre of \(it.title) to what is beside it; \(cmText(KRule.toiletSideGood)) is recommended.", [it.id])
+            }
+        }
+        for it in items where it.kind == .shower {
+            let small = min(it.width, it.depth)
+            if small < KRule.showerMin - 0.5 {
+                add(.warning, "\(it.title) is \(cmText(small)) on its short side. That is under the \(cmText(KRule.showerMin)) usual code minimum; \(cmText(KRule.showerGood)) is recommended.", [it.id])
+            } else if small < KRule.showerGood - 0.5 {
+                add(.note, "\(it.title) is \(cmText(small)) on its short side; \(cmText(KRule.showerGood)) is recommended.", [it.id])
+            }
+        }
+
+        // Work triangle.
+        if let tri = workTriangle {
+            let legs = [("sink to cooking", tri.sink, tri.cook),
+                        ("cooking to fridge", tri.cook, tri.fridge),
+                        ("fridge to sink", tri.fridge, tri.sink)]
+            var total = 0.0
+            let corner3 = Set(items.filter { [.sink, .cooktop, .stove, .fridge].contains($0.kind) }.map(\.id))
+            for (name, a, b) in legs {
+                let d = simd_distance(a, b)
+                total += d
+                if d < KRule.triangleLegMin - 0.5 {
+                    add(.warning, "Work triangle: \(name) is \(metresText(d)); the guideline is at least \(metresText(KRule.triangleLegMin)).")
+                } else if d > KRule.triangleLegMax + 0.5 {
+                    add(.warning, "Work triangle: \(name) is \(metresText(d)); the guideline is at most \(metresText(KRule.triangleLegMax)).")
+                }
+                for it in items where it.standsOnFloor && !corner3.contains(it.id) && (it.wall == nil || it.kind == .tall) {
+                    let cut = lengthInside(a, b, footprint(it))
+                    if cut > KRule.triangleCrossMax {
+                        add(.warning, "Work triangle: the walk from \(name) passes \(cmText(cut)) through \(it.title).", [it.id])
+                    }
+                }
+            }
+            if total > KRule.triangleTotalMax + 0.5 {
+                add(.warning, "Work triangle: the three legs add up to \(metresText(total)); the guideline is at most \(metresText(KRule.triangleTotalMax)).")
+            }
+        } else if !items.isEmpty && roomType == .kitchen {
+            var missing: [String] = []
+            if !items.contains(where: { $0.kind == .sink }) { missing.append("sink") }
+            if !items.contains(where: { $0.kind == .cooktop || $0.kind == .stove }) { missing.append("stove or cooktop") }
+            if !items.contains(where: { $0.kind == .fridge }) { missing.append("fridge") }
+            add(.note, "No work triangle yet: add a \(missing.joined(separator: ", ")).")
+        }
+
+        // Put-down space.
+        for it in items where it.wall != nil && it.standsOnFloor {
+            let l = landing(for: it)
+            let big = max(l.left, l.right), small = min(l.left, l.right)
+            switch it.kind {
+            case .sink:
+                if big < KRule.sinkLandingBig - 0.5 || small < KRule.sinkLandingSmall - 0.5 {
+                    add(.warning, "\(it.title) has \(cmText(l.left)) of worktop on its left and \(cmText(l.right)) on its right; the guideline is \(cmText(KRule.sinkLandingBig)) one side and \(cmText(KRule.sinkLandingSmall)) the other.", [it.id])
+                }
+            case .cooktop, .stove:
+                if big < KRule.cookLandingBig - 0.5 || small < KRule.cookLandingSmall - 0.5 {
+                    add(.warning, "\(it.title) has \(cmText(l.left)) of worktop on its left and \(cmText(l.right)) on its right; the guideline is \(cmText(KRule.cookLandingBig)) one side and \(cmText(KRule.cookLandingSmall)) the other.", [it.id])
+                }
+            case .fridge:
+                if big < KRule.fridgeLanding - 0.5 {
+                    add(.warning, "\(it.title) has no \(cmText(KRule.fridgeLanding)) of worktop beside it (the guideline, on the handle side).", [it.id])
+                }
+            default: break
+            }
+        }
+
+        // What hangs over the cooking.
+        for cook in items where (cook.kind == .cooktop || cook.kind == .stove) && cook.wall != nil {
+            for over in items where over.wall == cook.wall && over.id != cook.id && over.mount >= cook.top - 1 {
+                let sideways = over.offset < cook.offset + cook.width - 5 && cook.offset < over.offset + over.width - 5
+                let room = over.mount - cook.top
+                if sideways && room < KRule.hoodAboveCooking - 0.5 {
+                    add(.warning, "\(over.title) is \(cmText(room)) above \(cook.title). Under \(cmText(KRule.hoodAboveCooking)) is less than most manuals allow; check both manuals.", [over.id, cook.id])
+                }
+            }
+        }
+
+        // Water, drain and gas.
+        func nearest(_ kind: KServiceKind, to p: P2) -> Double? {
+            var best: Double?
+            for s in services where s.kind == kind {
+                if let q = position(s) {
+                    let d = simd_distance(p, q)
+                    if best == nil || d < best! { best = d }
+                }
+            }
+            return best
+        }
+        for it in items {
+            var wanted: [KServiceKind] = []
+            switch it.kind {
+            case .sink, .dishwasher, .toilet, .vanity, .shower, .tub, .washer: wanted = [.water, .drain]
+            case .cooktop, .stove: wanted = [.gas]
+            default: break
+            }
+            let fp = footprint(it)
+            let back = (fp[0] + fp[1]) / 2
+            for kind in wanted {
+                if let d = nearest(kind, to: back) {
+                    if d > KRule.serviceReach {
+                        add(.note, "\(it.title) is \(metresText(d)) from the nearest \(kind.label.lowercased()) point.", [it.id])
+                    }
+                } else if kind != .gas {
+                    add(.note, "No \(kind.label.lowercased()) point is marked, so the place for \(it.title) is not checked against the plumbing.", [it.id])
+                }
+            }
+        }
+
+        return out.sorted { $0.level < $1.level }
+    }
+}
+
+// MARK: cabinet list
+
+struct KScheduleRow: Equatable {
+    let label: String
+    let width: Double
+    let depth: Double
+    let height: Double
+    let count: Int
+}
+
+extension KitchenPlan {
+    /// One row per kind and size, in catalogue order.
+    func schedule() -> [KScheduleRow] {
+        var rows: [KScheduleRow] = []
+        for kind in KItemKind.allCases {
+            let group = items.filter { $0.kind == kind }
+            var seen: [String] = []
+            for it in group {
+                let key = "\(it.title)|\(Int(it.width.rounded()))|\(Int(it.depth.rounded()))|\(Int(it.height.rounded()))"
+                if seen.contains(key) { continue }
+                seen.append(key)
+                let same = group.filter {
+                    $0.title == it.title && Int($0.width.rounded()) == Int(it.width.rounded())
+                        && Int($0.depth.rounded()) == Int(it.depth.rounded())
+                        && Int($0.height.rounded()) == Int(it.height.rounded())
+                }
+                rows.append(KScheduleRow(label: it.title, width: it.width, depth: it.depth, height: it.height, count: same.count))
+            }
+        }
+        return rows
+    }
+
+    /// The list as a spreadsheet file: sizes in cm.
+    func csv() -> String {
+        func cell(_ s: String) -> String { "\"" + s.replacingOccurrences(of: "\"", with: "\"\"") + "\"" }
+        func cm(_ mm: Double) -> String { String(format: "%.1f", mm / 10) }
+        var lines = ["item,count,width_cm,depth_cm,height_cm"]
+        for r in schedule() {
+            lines.append("\(cell(r.label)),\(r.count),\(cm(r.width)),\(cm(r.depth)),\(cm(r.height))")
+        }
+        lines.append("")
+        lines.append("position,wall,from_left_cm,width_cm,bottom_above_floor_cm,sku,price_mxn,link")
+        for it in items {
+            let wall = it.wall.map { String($0 + 1) } ?? "free"
+            let price = it.product?.priceMXN.map { String(format: "%.0f", $0) } ?? ""
+            lines.append("\(cell(it.title)),\(wall),\(cm(it.offset)),\(cm(it.width)),\(cm(it.mount)),\(it.product?.sku ?? ""),\(price),\(it.product?.url ?? "")")
+        }
+        lines.append("")
+        lines.append("worktop_length_m,\(String(format: "%.2f", counterLength / 1000))")
+        lines.append("worktop_area_m2,\(String(format: "%.2f", counterSquareMetres))")
+        for w in 0..<wallCount {
+            let measured = w < typed.count && typed[w] != nil ? "typed" : (source == "scan" ? "scanned" : "drawn")
+            lines.append("wall_\(w + 1)_length_cm,\(cm(wallLength(w))),\(measured)")
+        }
+        return lines.joined(separator: "\n") + "\n"
+    }
+}
+
+// MARK: from a room scan
+
+struct RawWall: Equatable {
+    var a: P2
+    var b: P2
+}
+
+/// Joins scanned wall segments end to end into one run of corners.
+/// Starts from the longest wall and keeps adding the wall whose end is
+/// nearest, within `join` mm. `used` says how many walls made it in.
+func chainWalls(_ walls: [RawWall], join: Double = 400) -> (corners: [P2], closed: Bool, used: Int) {
+    guard !walls.isEmpty else { return ([], false, 0) }
+    var unused = walls
+    var longest = 0
+    for i in 0..<unused.count where simd_distance(unused[i].a, unused[i].b) > simd_distance(unused[longest].a, unused[longest].b) {
+        longest = i
+    }
+    var chain: [RawWall] = [unused.remove(at: longest)]
+
+    func nearest(to p: P2) -> (index: Int, flipped: Bool)? {
+        var best: (index: Int, flipped: Bool)?
+        var bestD = join
+        for i in 0..<unused.count {
+            let da = simd_distance(p, unused[i].a), db = simd_distance(p, unused[i].b)
+            if da <= bestD { bestD = da; best = (i, false) }
+            if db <= bestD { bestD = db; best = (i, true) }
+        }
+        return best
+    }
+
+    var closed = false
+    while let next = nearest(to: chain[chain.count - 1].b) {
+        let w = unused.remove(at: next.index)
+        chain.append(next.flipped ? RawWall(a: w.b, b: w.a) : w)
+    }
+    if chain.count >= 3 && simd_distance(chain[chain.count - 1].b, chain[0].a) <= join {
+        closed = true
+    } else {
+        while let next = nearest(to: chain[0].a) {
+            let w = unused.remove(at: next.index)
+            // Its far end becomes the new start of the chain.
+            chain.insert(next.flipped ? w : RawWall(a: w.b, b: w.a), at: 0)
+        }
+        if chain.count >= 3 && simd_distance(chain[chain.count - 1].b, chain[0].a) <= join { closed = true }
+    }
+
+    func corner(_ s: RawWall, _ t: RawWall) -> P2 {
+        let d1 = s.b - s.a, d2 = t.b - t.a
+        let l1 = simd_length(d1), l2 = simd_length(d2)
+        let mid = (s.b + t.a) / 2
+        if l1 < 1e-9 || l2 < 1e-9 { return mid }
+        let cross = (d1.x * d2.y - d1.y * d2.x) / (l1 * l2)
+        if abs(cross) < 0.17 { return mid }       // within about 10 degrees of parallel
+        let ao = t.a - s.a
+        let k = (ao.x * d2.y - ao.y * d2.x) / (d1.x * d2.y - d1.y * d2.x)
+        return s.a + d1 * k
+    }
+
+    var corners: [P2] = []
+    if closed {
+        corners.append(corner(chain[chain.count - 1], chain[0]))
+        for i in 1..<chain.count { corners.append(corner(chain[i - 1], chain[i])) }
+    } else {
+        corners.append(chain[0].a)
+        if chain.count >= 2 {
+            for i in 1..<chain.count { corners.append(corner(chain[i - 1], chain[i])) }
+        }
+        corners.append(chain[chain.count - 1].b)
+    }
+
+    // A wall the scan split in two leaves a corner with no turn in it.
+    var changed = true
+    while changed {
+        changed = false
+        let n = corners.count
+        if n <= (closed ? 3 : 2) { break }
+        let range = closed ? Array(0..<n) : Array(1..<(n - 1))
+        for i in range {
+            let before = corners[(i - 1 + n) % n], here = corners[i], after = corners[(i + 1) % n]
+            let d1 = here - before, d2 = after - here
+            let l1 = simd_length(d1), l2 = simd_length(d2)
+            if l1 < 1 || l2 < 1 {
+                corners.remove(at: i); changed = true; break
+            }
+            let cross = (d1.x * d2.y - d1.y * d2.x) / (l1 * l2)
+            if abs(cross) < 0.14 && simd_dot(d1, d2) > 0 {  // under about 8 degrees
+                corners.remove(at: i); changed = true; break
+            }
+        }
+    }
+    return (corners, closed, walls.count - unused.count)
+}
+
+struct RawOpening {
+    var kind: KOpeningKind
+    var centre: P2
+    var width: Double
+    var sill: Double
+    var height: Double
+}
+
+struct RawObject {
+    var kind: KItemKind
+    var centre: P2
+    /// Unit vector along the object's own width.
+    var widthAxis: P2
+    var width: Double
+    var depth: Double
+    var height: Double
+    var mount: Double
+}
+
+extension KitchenPlan {
+    /// The wall nearest to a point and how far away it is.
+    func nearestWall(to p: P2) -> (wall: Int, distance: Double)? {
+        var best: (wall: Int, distance: Double)?
+        for w in 0..<wallCount {
+            let e = wallEnds(w)
+            let ab = e.b - e.a
+            let len2 = simd_length_squared(ab)
+            let t = len2 > 0 ? max(0, min(1, simd_dot(p - e.a, ab) / len2)) : 0
+            let d = simd_distance(p, e.a + ab * t)
+            if best == nil || d < best!.distance { best = (w, d) }
+        }
+        return best
+    }
+
+    /// Builds a plan from a room scan. Openings and objects go on the wall
+    /// they are nearest to; anything further than `reach` mm from every wall
+    /// is left out and counted in the result.
+    static func fromScan(name: String, walls: [RawWall], ceiling: Double, openings: [RawOpening], objects: [RawObject], reach: Double = 500) -> (plan: KitchenPlan, wallsUsed: Int, dropped: Int) {
+        let chain = chainWalls(walls)
+        var plan = KitchenPlan(name: name, corners: chain.corners, closed: chain.closed)
+        plan.source = "scan"
+        if ceiling > 1500 { plan.ceiling = ceiling }
+        var dropped = 0
+        for o in openings {
+            guard let near = plan.nearestWall(to: o.centre), near.distance <= reach else { dropped += 1; continue }
+            let f = plan.frame(near.wall)
+            var op = KOpening(kind: o.kind, wall: near.wall, offset: f.along(o.centre) - o.width / 2,
+                              width: o.width, sill: max(0, o.sill), height: o.height)
+            op.scanned = true
+            plan.openings.append(op)
+        }
+        for o in objects {
+            guard let near = plan.nearestWall(to: o.centre), near.distance <= reach + max(o.width, o.depth) / 2 else { dropped += 1; continue }
+            let f = plan.frame(near.wall)
+            // The scan does not say which side is the front; the side along the wall is the width.
+            let alongWall = abs(simd_dot(o.widthAxis, f.axis)) >= abs(simd_dot(o.widthAxis, f.normal))
+            var it = KItem(kind: o.kind, wall: near.wall)
+            it.width = alongWall ? o.width : o.depth
+            it.depth = alongWall ? o.depth : o.width
+            it.height = o.height
+            it.mount = max(0, o.mount)
+            it.offset = f.along(o.centre) - it.width / 2
+            it.gap = max(0, f.out(o.centre) - it.depth / 2)
+            it.scanned = true
+            plan.items.append(it)
+        }
+        // A toilet or a bath makes it a bathroom, and its sink a basin.
+        if plan.items.contains(where: { $0.kind == .toilet || $0.kind == .tub }) {
+            plan.roomType = .bathroom
+            for i in 0..<plan.items.count where plan.items[i].kind == .sink { plan.items[i].kind = .vanity }
+        }
+        for i in 0..<plan.items.count { plan.items[i].name = "\(plan.items[i].kind.label) (scanned)" }
+        return (plan, chain.used, dropped)
+    }
+}

@@ -14,6 +14,8 @@ struct ContentView: View {
     @State private var saveFailed = false
     @State private var showScans = false
     @State private var openScansWhenSaved = false
+    @State private var showKitchen = false
+    @State private var confirmKitchen = false
 
     var body: some View {
         ZStack {
@@ -26,14 +28,34 @@ struct ContentView: View {
             }
 
             VStack(spacing: 10) {
-                Picker("Mode", selection: $store.mode) {
-                    ForEach(MeasureMode.allCases) { Text($0.rawValue).tag($0) }
+                HStack(spacing: 8) {
+                    Picker("Mode", selection: $store.mode) {
+                        ForEach(MeasureMode.allCases) { Text($0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 300)
+                    .padding(4)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+                    .disabled(store.isSavingScan)
+
+                    // Indoors: plan a kitchen or a bathroom. It needs the camera for its own room
+                    // scan, so the outdoor session stops while it is open.
+                    Button {
+                        if store.currentPins.isEmpty && store.draftCorners.isEmpty {
+                            openKitchen()
+                        } else {
+                            confirmKitchen = true
+                        }
+                    } label: {
+                        Text("Rooms")
+                            .font(.footnote.weight(.semibold))
+                            .fixedSize()
+                    }
+                    .buttonStyle(.bordered)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+                    .disabled(store.isScanning || store.isSavingScan)
+                    .accessibilityLabel("Kitchen and bathroom planner")
                 }
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 300)
-                .padding(4)
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
-                .disabled(store.isSavingScan)
 
                 switch store.mode {
                 case .tape: readout
@@ -106,6 +128,16 @@ struct ContentView: View {
         .sheet(isPresented: $showTips) { TipsView() }
         .sheet(isPresented: $showAreas) { AreasView(store: store) }
         .sheet(isPresented: $showScans) { ScansView(store: store) }
+        .fullScreenCover(isPresented: $showKitchen, onDismiss: { store.startFresh() }) {
+            KitchensScreen()
+                .preferredColorScheme(.dark)
+        }
+        .confirmationDialog("Open the kitchen and bathroom planner?", isPresented: $confirmKitchen, titleVisibility: .visible) {
+            Button("Open Rooms") { openKitchen() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This ends the current measuring session. Saved pins and areas are kept, but new pins will not line up with them, and an unfinished area is dropped.")
+        }
         .onChange(of: store.mode) { _, mode in
             if mode != .area { store.stopTrace() }
         }
@@ -205,6 +237,13 @@ struct ContentView: View {
             .controlSize(.small)
             .background(.ultraThinMaterial, in: Capsule())
         }
+    }
+
+    private func openKitchen() {
+        store.stopTrace()
+        store.setTorch(false, byUser: false)
+        store.session?.pause()
+        showKitchen = true
     }
 
     // MARK: scan mode
