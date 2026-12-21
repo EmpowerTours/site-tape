@@ -13,6 +13,23 @@ Scans screen shows it in 3D and as a top-down picture with any pads from the sam
 exports PLY + PNG + JSON. Storage and the top-down raster are in `Sources/PointCloud.swift`
 (checked in CI); depth capture is in `Sources/ScanCapture.swift`.
 
+Kitchen and bathroom planner (the Rooms button): scan a room with RoomPlan or type its size, type each
+wall's length from a tape, then place cabinets and appliances along the walls to the centimetre.
+Plan and wall views, door, window and water/drain/gas/outlet markers, a cabinet list with worktop
+length, and PNG + CSV + JSON export. The Checks tab reports what cannot be built (overlaps, a unit
+past the end of a wall, over a window, in a doorway, through the ceiling) and compares aisles, the
+work triangle and worktop landing space with the NKBA Kitchen Planning Guidelines, and in a
+bathroom the clear floor at a toilet, basin, shower or bath with the NKBA bathroom guidelines. All of that is
+in `Sources/Kitchen.swift` (millimetres, no UIKit) and is checked in CI by `Tests/main.swift`.
+A scan is good to a few cm, so the plan warns until every wall length has been typed in.
+
+Product catalogue: `tools/hd_catalog.py` reads The Home Depot México's public product search for
+its two Acapulco stores and writes `Sources/Catalog/homedepot-acapulco.json` (bundled in the app):
+tubs, shower enclosures, toilets, vanities, sinks, stoves, cooktops, hoods, fridges and washers
+with the sizes each product page publishes, price and stock per store, and the page link. The Add
+menu places a real model at its real size; the item keeps the SKU, the link and the stores' phone
+numbers. Prices and stock are a snapshot, so re-run the script to refresh them.
+
 Built by GitHub Actions (`.github/workflows/ios.yml`): XcodeGen generates the project from
 `project.yml`, then an unsigned compile, then a signed archive uploaded to TestFlight.
 

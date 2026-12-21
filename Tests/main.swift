@@ -2,7 +2,7 @@ import Foundation
 import simd
 
 // Geometry check, run by CI:
-//   swiftc Sources/Geometry.swift Sources/PointCloud.swift Sources/Terrain.swift Tests/main.swift -o geocheck && ./geocheck
+//   swiftc Sources/Geometry.swift Sources/PointCloud.swift Sources/Terrain.swift Sources/Kitchen.swift Tests/main.swift -o geocheck && ./geocheck
 // Exits non-zero on the first wrong number.
 
 var failures = 0
@@ -288,8 +288,198 @@ expect("inserted point adds the bulge", surfaceArea(bulged), 9, tolerance: 0.001
 let probe2 = p(3.3, -1.2, 8.8)
 expect("unapply reverses apply", simd_distance(truth.unapply(truth.apply(probe2)), probe2), 0, tolerance: 0.0001)
 
+// MARK: kitchen
+
+func kp(_ x: Double, _ y: Double) -> P2 { P2(x, y) }
+func expectD(_ label: String, _ got: Double, _ want: Double, tolerance: Double = 0.01) {
+    expect(label, Float(got), Float(want), tolerance: Float(tolerance))
+}
+
+// A 3.00 x 2.40 m room. Wall 1 is the top of the plan, then clockwise.
+var kroom = KitchenPlan(name: "test", corners: [kp(0, 0), kp(3000, 0), kp(3000, 2400), kp(0, 2400)], closed: true)
+expectD("room area", kroom.floorSquareMetres, 7.2)
+expectD("wall 1 normal points in", kroom.frame(0).normal.y, 1)
+expectD("wall 2 left end x", kroom.frame(1).origin.x, 3000)
+expectD("wall 2 left end y", kroom.frame(1).origin.y, 0)
+expectD("wall 2 normal points in", kroom.frame(1).normal.x, -1)
+expectD("wall 3 left end x", kroom.frame(2).origin.x, 3000)
+expectD("wall 3 left end y", kroom.frame(2).origin.y, 2400)
+expectD("wall 4 left end y", kroom.frame(3).origin.y, 2400)
+
+func kitem(_ kind: KItemKind, wall: Int, at offset: Double, width: Double) -> KItem {
+    var it = KItem(kind: kind, wall: wall, offset: offset)
+    it.width = width
+    return it
+}
+let kSink = kitem(.sink, wall: 0, at: 1200, width: 800)
+let kCook = kitem(.cooktop, wall: 1, at: 1400, width: 600)
+let kFridge = kitem(.fridge, wall: 3, at: 0, width: 750)
+let kBaseA = kitem(.base, wall: 0, at: 600, width: 600)
+kroom.items = [
+    kBaseA, kSink,
+    kitem(.base, wall: 0, at: 2000, width: 400),
+    kitem(.filler, wall: 0, at: 2400, width: 600),
+    kitem(.base, wall: 1, at: 600, width: 800),
+    kCook,
+    kitem(.base, wall: 1, at: 2000, width: 400),
+    kFridge,
+    kitem(.base, wall: 3, at: 750, width: 450),
+]
+kroom.openings = [
+    KOpening(kind: .door, wall: 2, offset: 1000, width: 800, sill: 0, height: 2000),
+    KOpening(kind: .window, wall: 0, offset: 1200, width: 800, sill: 1000, height: 1000),
+]
+
+let kSinkPrint = kroom.footprint(kSink)
+expectD("sink back-left x", kSinkPrint[0].x, 1200)
+expectD("sink front-right x", kSinkPrint[2].x, 2000)
+expectD("sink front-right y", kSinkPrint[2].y, 600)
+let kFridgePrint = kroom.footprint(kFridge)
+expectD("fridge back-left y", kFridgePrint[0].y, 2400)
+expectD("fridge front-right x", kFridgePrint[2].x, 750)
+expectD("fridge front-right y", kFridgePrint[2].y, 1650)
+
+expect("units side by side do not overlap", outlinesOverlap(kroom.footprint(kBaseA), kSinkPrint), false)
+expect("units 10 cm into each other overlap",
+       outlinesOverlap(kroom.footprint(kBaseA), kroom.footprint(kitem(.base, wall: 0, at: 1100, width: 600))), true)
+
+expectD("clear in front of the sink", kroom.frontClearance(kSink) ?? -1, 1800)
+expectD("clear in front of the fridge", kroom.frontClearance(kFridge) ?? -1, 1650)
+expectD("clear in front of the first base unit", kroom.frontClearance(kBaseA) ?? -1, 1050)
+
+let kSinkLanding = kroom.landing(for: kSink)
+expectD("worktop left of the sink", kSinkLanding.left, 600)
+expectD("worktop right of the sink, round the corner", kSinkLanding.right, 1800)
+let kCookLanding = kroom.landing(for: kCook)
+expectD("worktop left of the cooktop, round the corner", kCookLanding.left, 1800)
+expectD("worktop right of the cooktop", kCookLanding.right, 400)
+expectD("worktop beside the fridge", kroom.landing(for: kFridge).right, 450)
+
+expectD("worktop length", kroom.counterLength, 4650)
+expectD("worktop area", kroom.counterSquareMetres, 2.79)
+
+if let tri = kroom.workTriangle {
+    expectD("triangle sink to cooking", simd_distance(tri.sink, tri.cook), 1360.15, tolerance: 0.05)
+    expectD("triangle cooking to fridge", simd_distance(tri.cook, tri.fridge), 1681.70, tolerance: 0.05)
+    expectD("triangle fridge to sink", simd_distance(tri.fridge, tri.sink), 1659.25, tolerance: 0.05)
+} else {
+    failures += 1
+    print("FAIL no work triangle found")
+}
+
+func kcount(_ plan: KitchenPlan, _ level: KIssueLevel) -> Float {
+    let found = plan.issues().filter { $0.level == level }
+    for f in found { print("     [\(level)] \(f.text)") }
+    return Float(found.count)
+}
+expect("good kitchen: no errors", kcount(kroom, .error), 0)
+expect("good kitchen: no warnings", kcount(kroom, .warning), 0)
+expect("good kitchen: notes only for unmarked water and drain", kcount(kroom, .note), 2)
+
+// Each mistake is caught.
+var kBad = kroom
+var kOverWindow = KItem(kind: .wallCabinet, wall: 0, offset: 1300)
+kBad.items.append(kOverWindow)
+expect("wall cabinet over the window is an error", kcount(kBad, .error), 1)
+kBad = kroom
+kBad.items.append(kitem(.base, wall: 0, at: 1100, width: 600))
+expect("overlapping units are errors", kcount(kBad, .error) >= 2, true)   // with the base unit and with the sink
+kBad = kroom
+kBad.items.append(kitem(.tall, wall: 2, at: 1200, width: 600))
+expect("tall unit in the doorway is an error", kcount(kBad, .error) >= 1, true)
+kBad = kroom
+kBad.items[8].width = 2000
+expect("unit past the end of its wall is an error", kcount(kBad, .error) >= 1, true)
+kBad = kroom
+var kIsland = KItem(kind: .island, wall: nil)
+kIsland.centre = kp(1500, 1500)
+kBad.items.append(kIsland)
+expectD("island leaves 45 cm at the sink", kBad.frontClearance(kSink) ?? -1, 450)
+expect("tight aisle is a warning", kcount(kBad, .warning) >= 1, true)
+kBad = kroom
+var kHood = KItem(kind: .hood, wall: 1, offset: 1400)
+kHood.width = 600
+kHood.mount = 1300
+kBad.items.append(kHood)
+expect("hood 40 cm over the cooktop is a warning", kcount(kBad, .warning), 1)
+kOverWindow.mount = 2000
+kBad = kroom
+kBad.items.append(kOverWindow)
+expect("cabinet through the ceiling is an error", kcount(kBad, .error) >= 1, true)
+
+// Typed wall lengths.
+var kScan = KitchenPlan(name: "scan", corners: [kp(0, 0), kp(2950, 0), kp(2950, 2400), kp(0, 2400)], closed: true)
+kScan.setLength(wall: 0, to: 3000)
+expectD("typed wall is the typed length", kScan.wallLength(0), 3000)
+expectD("the opposite wall follows", kScan.wallLength(2), 3000)
+expectD("side walls untouched", kScan.wallLength(1), 2400)
+expectD("room still closes", kScan.closureGap, 0)
+kScan.setLength(wall: 2, to: 2990)
+expectD("two typed lengths that disagree leave a gap", kScan.closureGap, 10)
+
+var kSkew = KitchenPlan(name: "skew", corners: [kp(0, 0), kp(3000, 0), kp(3050, 2400), kp(0, 2400)], closed: true)
+kSkew.squareUp()
+expectD("squared corner", kSkew.cornerAngle(1) ?? -1, 90)
+expectD("squared room closes", kSkew.closureGap, 0)
+expectD("squared wall splits the difference", kSkew.wallLength(0), 3025)
+
+// A room scan: walls in any order and direction, one of them split in two.
+let kWalls = [
+    RawWall(a: kp(3000, 2400), b: kp(3000, 0)),
+    RawWall(a: kp(0, 0), b: kp(1500, 0)),
+    RawWall(a: kp(1500, 0), b: kp(3000, 0)),
+    RawWall(a: kp(0, 2400), b: kp(0, 0)),
+    RawWall(a: kp(3000, 2400), b: kp(0, 2400)),
+]
+let kChain = chainWalls(kWalls)
+expect("scan: all walls joined", Float(kChain.used), 5)
+expect("scan: room closes", kChain.closed, true)
+expect("scan: the split wall is one wall", Float(kChain.corners.count), 4)
+let kFromScan = KitchenPlan.fromScan(
+    name: "scan", walls: kWalls, ceiling: 2500,
+    openings: [RawOpening(kind: .door, centre: kp(1400, 2430), width: 800, sill: 0, height: 2000)],
+    objects: [RawObject(kind: .sink, centre: kp(1600, 300), widthAxis: kp(1, 0), width: 800, depth: 600, height: 900, mount: 0)])
+expectD("scan: floor area", kFromScan.plan.floorSquareMetres, 7.2)
+expect("scan: nothing dropped", Float(kFromScan.dropped), 0)
+expect("scan: door is on the long wall it sits in", Float(kFromScan.plan.openings.first?.wall ?? -1), 0)
+expectD("scan: door offset from the left end", kFromScan.plan.openings.first?.offset ?? -1, 1200)
+expectD("scan: sink offset from the left end", kFromScan.plan.items.first?.offset ?? -1, 1200)
+expectD("scan: sink is against the wall", kFromScan.plan.items.first?.gap ?? -1, 0)
+expect("scan: scanned walls are flagged", kFromScan.plan.issues().contains { $0.text.contains("scanned length") }, true)
+
+// A 2.40 x 2.00 m bathroom.
+var kBath = KitchenPlan(name: "bath", corners: [kp(0, 0), kp(2400, 0), kp(2400, 2000), kp(0, 2000)], closed: true)
+kBath.roomType = .bathroom
+let kToilet = kitem(.toilet, wall: 0, at: 200, width: 400)
+var kShower = kitem(.shower, wall: 2, at: 0, width: 950)
+kShower.depth = 950
+kBath.items = [kToilet, kitem(.vanity, wall: 0, at: 800, width: 600), kShower]
+expectD("toilet centre to the wall and to the basin", kBath.sideClearance(kToilet) ?? -1, 400)
+expectD("clear in front of the toilet", kBath.frontClearance(kToilet) ?? -1, 1300)
+expectD("clear in front of the shower", kBath.frontClearance(kShower) ?? -1, 1050)
+expect("good bathroom: no errors", kcount(kBath, .error), 0)
+expect("good bathroom: no warnings", kcount(kBath, .warning), 0)
+expect("good bathroom: notes for 40 cm at the toilet and unmarked plumbing", kcount(kBath, .note), 7)
+var kBathBad = kBath
+kBathBad.items[0].offset = 100
+expect("toilet 30 cm from the wall is a warning", kcount(kBathBad, .warning), 1)
+kBathBad = kBath
+kBathBad.items[2].width = 700
+expect("70 cm shower is a warning", kcount(kBathBad, .warning), 1)
+kBathBad = kBath
+kBathBad.items.append(kitem(.washer, wall: 2, at: 1500, width: 600))
+expect("washer 70 cm in front of the toilet is flagged", kcount(kBathBad, .warning) >= 1, true)
+let kBathScan = KitchenPlan.fromScan(
+    name: "scan", walls: kWalls, ceiling: 2500, openings: [],
+    objects: [RawObject(kind: .toilet, centre: kp(400, 350), widthAxis: kp(1, 0), width: 400, depth: 700, height: 750, mount: 0),
+              RawObject(kind: .sink, centre: kp(1600, 300), widthAxis: kp(1, 0), width: 600, depth: 450, height: 850, mount: 0)])
+expect("scan with a toilet is a bathroom", kBathScan.plan.roomType == .bathroom, true)
+expect("its sink becomes a basin", kBathScan.plan.items.contains { $0.kind == .vanity }, true)
+expect("offered kinds: no cooktop in a bathroom", KItemKind.cooktop.offered(in: .bathroom), false)
+expect("offered kinds: toilet in a bathroom", KItemKind.toilet.offered(in: .bathroom), true)
+
 if failures > 0 {
     print("\(failures) geometry check(s) failed")
     exit(1)
 }
-print("all geometry and point cloud checks passed")
+print("all geometry, point cloud and kitchen checks passed")

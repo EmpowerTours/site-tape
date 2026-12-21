@@ -1,0 +1,82 @@
+import Foundation
+
+/// Real products with their published sizes, read from a store's website by
+/// tools/hd_catalog.py and bundled as Sources/Catalog/homedepot-acapulco.json.
+/// Price and stock are a snapshot from `readAt`; the link is what to trust.
+struct CatalogShop: Codable, Identifiable {
+    let id: String
+    let name: String
+    let address: String
+    let phone: String
+    let hours: String
+
+    /// "tel:" link for the phone number.
+    var telURL: URL? {
+        let digits = phone.filter(\.isNumber)
+        return digits.isEmpty ? nil : URL(string: "tel:\(digits)")
+    }
+}
+
+struct CatalogOffer: Codable {
+    let priceMXN: Double?
+    let stock: Int?
+}
+
+struct CatalogItem: Codable, Identifiable {
+    let id: String
+    let kind: String
+    let sku: String
+    let name: String
+    let brand: String
+    let url: String
+    let model: String?
+    let widthMM: Double?
+    let depthMM: Double?
+    let heightMM: Double?
+    let stores: [String: CatalogOffer]
+
+    var itemKind: KItemKind { KItemKind(rawValue: kind) ?? .other }
+    /// Has both sizes a plan needs.
+    var hasFootprint: Bool { (widthMM ?? 0) > 0 && (depthMM ?? 0) > 0 }
+    /// Has at least a width (a shower door has no depth of its own).
+    var canPlace: Bool { (widthMM ?? 0) > 0 }
+    var lowestPrice: Double? { stores.values.compactMap(\.priceMXN).filter { $0 > 0 }.min() }
+    var totalStock: Int { stores.values.compactMap(\.stock).reduce(0, +) }
+
+    var sizeText: String {
+        func cm(_ mm: Double) -> String {
+            let v = (mm / 10 * 10).rounded() / 10
+            return abs(v - v.rounded()) < 0.05 ? String(Int(v.rounded())) : String(format: "%.1f", v)
+        }
+        guard let w = widthMM, w > 0 else { return "no size published" }
+        guard let d = depthMM, d > 0 else { return "\(cm(w)) cm wide, depth not published" }
+        if let h = heightMM, h > 0 { return "\(cm(w)) × \(cm(d)) × \(cm(h)) cm" }
+        return "\(cm(w)) × \(cm(d)) cm"
+    }
+
+    /// The reference a placed item keeps.
+    func reference(readAt: String) -> KProductRef {
+        KProductRef(sku: sku, name: name, brand: brand, model: model ?? "", url: url,
+                    priceMXN: lowestPrice, readAt: readAt)
+    }
+}
+
+struct Catalog: Codable {
+    let source: String
+    let readAt: String
+    let note: String
+    let stores: [CatalogShop]
+    let items: [CatalogItem]
+
+    /// nil when the app was built without the catalogue file.
+    static let shared: Catalog? = {
+        guard let url = Bundle.main.url(forResource: "homedepot-acapulco", withExtension: "json"),
+              let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(Catalog.self, from: data)
+    }()
+
+    /// Kinds this catalogue has, in catalogue order, for one kind of room.
+    func kinds(for room: KRoomType) -> [KItemKind] {
+        KItemKind.allCases.filter { k in k.offered(in: room) && items.contains { $0.itemKind == k } }
+    }
+}

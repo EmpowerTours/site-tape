@@ -1,0 +1,1268 @@
+import SwiftUI
+import simd
+
+// MARK: number entry
+
+/// A number typed in centimetres (or any unit) that edits a value held in
+/// another unit. Updates as you type; a comma works as the decimal point.
+struct NumberField: View {
+    let label: String
+    @Binding var value: Double
+    var unit = "cm"
+    /// Value units per typed unit: 10 for cm over mm.
+    var factor = 10.0
+    @State private var text = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        LabeledContent(label) {
+            HStack(spacing: 4) {
+                TextField("0", text: $text)
+                    .keyboardType(.decimalPad)
+                    .multilineTextAlignment(.trailing)
+                    .focused($focused)
+                    .frame(maxWidth: 110)
+                Text(unit).foregroundStyle(.secondary)
+            }
+        }
+        .onAppear { text = Self.show(value / factor) }
+        .onChange(of: text) { _, new in
+            if let v = Self.parse(new), abs(v * factor - value) > 0.01 { value = v * factor }
+        }
+        .onChange(of: value) { _, new in
+            if !focused { text = Self.show(new / factor) }
+        }
+    }
+
+    static func show(_ v: Double) -> String {
+        let r = (v * 10).rounded() / 10
+        return abs(r - r.rounded()) < 0.05 ? String(Int(r.rounded())) : String(format: "%.1f", r)
+    }
+
+    static func parse(_ s: String) -> Double? {
+        let t = s.replacingOccurrences(of: ",", with: ".").trimmingCharacters(in: .whitespaces)
+        guard let v = Double(t), v.isFinite, v >= 0 else { return nil }
+        return v
+    }
+}
+
+// MARK: list of kitchens
+
+struct KitchensScreen: View {
+    @StateObject private var kitchens = KitchenStore()
+    @Environment(\.dismiss) private var dismiss
+    @State private var path: [UUID] = []
+    @State private var showScan = false
+    @State private var showNew = false
+    @State private var notice: String?
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            List {
+                if kitchens.plans.isEmpty {
+                    Section {
+                        Text("No rooms yet. Scan a kitchen or bathroom, or type its size, then place cabinets, appliances and fixtures to the centimetre.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Section {
+                    ForEach(kitchens.plans) { plan in
+                        NavigationLink(value: plan.id) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(plan.name).font(.headline)
+                                Text(summary(plan)).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .onDelete { offsets in
+                        for id in offsets.map({ kitchens.plans[$0].id }) { kitchens.delete(id) }
+                    }
+                }
+                Section {
+                    Button {
+                        showScan = true
+                    } label: {
+                        Label("Scan the room", systemImage: "camera.viewfinder")
+                    }
+                    .disabled(!RoomScan.isSupported)
+                    Button {
+                        showNew = true
+                    } label: {
+                        Label("Type the room's size", systemImage: "ruler")
+                    }
+                } footer: {
+                    Text(RoomScan.isSupported
+                         ? "A scan gets the shape of the room to within a few cm. Cabinets need millimetres, so type each wall's length from a tape or laser afterwards."
+                         : "Room scanning needs a phone with LiDAR. You can still type the room's size.")
+                }
+                if !kitchens.saved {
+                    Section {
+                        Text("Could not save. Free some space on the phone.")
+                            .foregroundStyle(.red)
+                    }
+                }
+            }
+            .navigationTitle("Kitchens and bathrooms")
+            .navigationDestination(for: UUID.self) { id in
+                KitchenEditor(kitchens: kitchens, planID: id)
+            }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { dismiss() }
+                }
+            }
+        }
+        .fullScreenCover(isPresented: $showScan) {
+            RoomScanScreen { result in
+                showScan = false
+                if let result { use(result) }
+            }
+        }
+        .sheet(isPresented: $showNew) {
+            NewRoomSheet { plan in
+                let id = kitchens.add(plan)
+                path = [id]
+            }
+        }
+        .alert("Room scan", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(notice ?? "")
+        }
+    }
+
+    private func summary(_ plan: KitchenPlan) -> String {
+        var parts: [String] = [plan.roomType.label]
+        if plan.closed { parts.append(String(format: "%.1f m²", plan.floorSquareMetres)) }
+        parts.append("\(plan.wallCount) wall\(plan.wallCount == 1 ? "" : "s")")
+        parts.append("\(plan.items.count) item\(plan.items.count == 1 ? "" : "s")")
+        let errors = plan.issues().filter { $0.level == .error }.count
+        if errors > 0 { parts.append("\(errors) error\(errors == 1 ? "" : "s")") }
+        return parts.joined(separator: " · ")
+    }
+
+    private func use(_ scan: RoomScanResult) {
+        var built = KitchenPlan.fromScan(name: "Kitchen", walls: scan.walls, ceiling: scan.ceiling,
+                                         openings: scan.openings, objects: scan.objects)
+        built.plan.name = built.plan.roomType.label
+        guard built.plan.wallCount >= 1 else {
+            notice = "The scan found no walls that could be joined. Scan again, or type the room's size."
+            return
+        }
+        var plan = built.plan
+        // Scans come out a degree or two off square; most rooms are meant to be square.
+        plan.squareUp(within: 6)
+        let id = kitchens.add(plan)
+        var notes: [String] = []
+        if built.wallsUsed < scan.walls.count {
+            notes.append("\(scan.walls.count - built.wallsUsed) scanned wall(s) did not join the others and were left out.")
+        }
+        if built.dropped > 0 {
+            notes.append("\(built.dropped) door, window or appliance was too far from any wall and was left out.")
+        }
+        if !plan.closed { notes.append("The walls do not close into a full room, so only the scanned run is shown.") }
+        if !notes.isEmpty { notice = notes.joined(separator: " ") }
+        path = [id]
+    }
+}
+
+/// A room from typed sizes: a rectangle, an L, or a single wall.
+struct NewRoomSheet: View {
+    enum RoomShape: String, CaseIterable, Identifiable {
+        case rectangle = "Rectangle", ell = "L shape", wall = "One wall"
+        var id: String { rawValue }
+    }
+
+    let onCreate: (KitchenPlan) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var roomType = KRoomType.kitchen
+    @State private var shape = RoomShape.rectangle
+    @State private var width = 3000.0
+    @State private var depth = 2400.0
+    @State private var notchWidth = 1200.0
+    @State private var notchDepth = 1000.0
+    @State private var ceiling = 2400.0
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Picker("Room", selection: $roomType) {
+                        ForEach(KRoomType.allCases) { Text($0.label).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    TextField(roomType.label, text: $name)
+                    Picker("Shape", selection: $shape) {
+                        ForEach(RoomShape.allCases) { Text($0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                }
+                Section {
+                    NumberField(label: shape == .wall ? "Wall length" : "Width (wall 1)", value: $width)
+                    if shape != .wall { NumberField(label: "Depth", value: $depth) }
+                    if shape == .ell {
+                        NumberField(label: "Cut-out width", value: $notchWidth)
+                        NumberField(label: "Cut-out depth", value: $notchDepth)
+                    }
+                    NumberField(label: "Ceiling height", value: $ceiling)
+                } footer: {
+                    if shape == .ell {
+                        Text("The cut-out is the corner missing from the rectangle, opposite where wall 1 starts.")
+                    }
+                }
+                Section {
+                    KitchenPlanCanvas(plan: preview, selected: nil, flagged: [], dark: true, zoom: 1, pan: .zero)
+                        .frame(height: 220)
+                }
+            }
+            .navigationTitle("New room")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Create") {
+                        onCreate(preview)
+                        dismiss()
+                    }
+                    .disabled(!valid)
+                }
+            }
+        }
+    }
+
+    private var valid: Bool {
+        if width < 300 || ceiling < 1500 { return false }
+        if shape != .wall && depth < 300 { return false }
+        if shape == .ell && (notchWidth < 10 || notchDepth < 10 || notchWidth > width - 100 || notchDepth > depth - 100) { return false }
+        return true
+    }
+
+    private var preview: KitchenPlan {
+        var corners: [P2]
+        var closed = true
+        switch shape {
+        case .rectangle:
+            corners = [P2(0, 0), P2(width, 0), P2(width, depth), P2(0, depth)]
+        case .ell:
+            corners = [P2(0, 0), P2(width, 0), P2(width, depth - notchDepth),
+                       P2(width - notchWidth, depth - notchDepth), P2(width - notchWidth, depth), P2(0, depth)]
+        case .wall:
+            corners = [P2(0, 0), P2(width, 0)]
+            closed = false
+        }
+        var plan = KitchenPlan(name: name.trimmingCharacters(in: .whitespaces).isEmpty ? roomType.label : name, corners: corners, closed: closed)
+        plan.roomType = roomType
+        plan.ceiling = ceiling
+        var lengths: [Double?] = []
+        for w in 0..<plan.wallCount { lengths.append(plan.wallLength(w)) }
+        plan.typed = lengths
+        return plan
+    }
+}
+
+// MARK: editor
+
+struct KitchenEditor: View {
+    @ObservedObject var kitchens: KitchenStore
+    let planID: UUID
+
+    var body: some View {
+        if let i = kitchens.index(of: planID) {
+            KitchenEditorBody(plan: $kitchens.plans[i])
+        } else {
+            Text("This room was deleted.").foregroundStyle(.secondary)
+        }
+    }
+}
+
+private struct KitchenEditorBody: View {
+    enum Tab: String, CaseIterable, Identifiable {
+        case plan = "Plan", wall = "Wall", space = "3D", checks = "Checks", list = "List"
+        var id: String { rawValue }
+    }
+
+    @Binding var plan: KitchenPlan
+    @State private var tab = Tab.plan
+    @State private var wall = 0
+    @State private var selection: KSelection?
+    @State private var editing: KSelection?
+    @State private var zoom = 1.0
+    @State private var zoomStart = 1.0
+    @State private var pan = CGSize.zero
+    @State private var panStart = CGSize.zero
+    @State private var dragged: KItem?
+    @State private var dragOrigin: KItem?
+    @State private var dragMode = 0          // 0 undecided, 1 pan, 2 item
+    @State private var showLength = false
+    @State private var lengthText = ""
+    @State private var showRename = false
+    @State private var nameText = ""
+    @State private var showCeiling = false
+    @State private var ceilingText = ""
+    @State private var shareItems: [URL] = []
+    @State private var showCatalog = false
+    @State private var showShare = false
+    @State private var exportError: String?
+
+    /// The plan as drawn: with the item under the finger where the finger is.
+    private var shown: KitchenPlan {
+        guard let dragged, let i = plan.items.firstIndex(where: { $0.id == dragged.id }) else { return plan }
+        var p = plan
+        p.items[i] = dragged
+        return p
+    }
+
+    private var currentWall: Int { min(max(wall, 0), max(plan.wallCount - 1, 0)) }
+
+    var body: some View {
+        let issues = shown.issues()
+        let flagged = Set(issues.filter { $0.level != .note }.flatMap(\.items))
+        VStack(spacing: 0) {
+            Picker("View", selection: $tab) {
+                ForEach(Tab.allCases) { t in
+                    Text(label(t, issues)).tag(t)
+                }
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal)
+            .padding(.vertical, 6)
+
+            switch tab {
+            case .plan: planTab(flagged)
+            case .wall: wallTab(flagged)
+            case .space: spaceTab
+            case .checks: checksTab(issues)
+            case .list: listTab
+            }
+        }
+        .navigationTitle(plan.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) { roomMenu }
+        }
+        .sheet(item: $editing) { sel in
+            switch sel {
+            case .item(let id): ItemSheet(plan: $plan, id: id)
+            case .opening(let id): OpeningSheet(plan: $plan, id: id)
+            case .service(let id): ServiceSheet(plan: $plan, id: id)
+            }
+        }
+        .sheet(isPresented: $showShare) { ShareSheet(items: shareItems) }
+        .sheet(isPresented: $showCatalog) {
+            CatalogSheet(room: plan.roomType) { product, readAt in addProduct(product, readAt) }
+        }
+        .alert("Wall \(currentWall + 1) length", isPresented: $showLength) {
+            TextField("cm", text: $lengthText).keyboardType(.decimalPad)
+            Button("Set") {
+                if let cm = NumberField.parse(lengthText), cm >= 1 { plan.setLength(wall: currentWall, to: cm * 10) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Measured along the wall, corner to corner, in cm. Other typed walls keep their lengths.")
+        }
+        .alert("Name", isPresented: $showRename) {
+            TextField(plan.roomType.label, text: $nameText)
+            Button("Save") {
+                let t = nameText.trimmingCharacters(in: .whitespaces)
+                if !t.isEmpty { plan.name = t }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+        .alert("Ceiling height", isPresented: $showCeiling) {
+            TextField("cm", text: $ceilingText).keyboardType(.decimalPad)
+            Button("Set") {
+                if let cm = NumberField.parse(ceilingText), cm >= 150 { plan.ceiling = cm * 10 }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+        .alert("Export", isPresented: Binding(get: { exportError != nil }, set: { if !$0 { exportError = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(exportError ?? "")
+        }
+    }
+
+    private func label(_ t: Tab, _ issues: [KIssue]) -> String {
+        if t == .checks {
+            let n = issues.filter { $0.level != .note }.count
+            return n > 0 ? "Checks (\(n))" : "Checks"
+        }
+        return t.rawValue
+    }
+
+    private var roomMenu: some View {
+        Menu {
+            Button { nameText = plan.name; showRename = true } label: { Label("Rename", systemImage: "pencil") }
+            Button { ceilingText = NumberField.show(plan.ceiling / 10); showCeiling = true } label: {
+                Label("Ceiling height (\(cmText(plan.ceiling)))", systemImage: "arrow.up.and.down")
+            }
+            Picker("Room", selection: $plan.roomType) {
+                ForEach(KRoomType.allCases) { Text($0.label).tag($0) }
+            }
+            if plan.roomType == .kitchen {
+                Picker("Cooks", selection: $plan.cooks) {
+                    Text("One cook (107 cm aisles)").tag(1)
+                    Text("Two cooks (122 cm aisles)").tag(2)
+                }
+            }
+            Button { plan.squareUp() } label: { Label("Square the corners", systemImage: "square.dashed") }
+            if !plan.closed {
+                Button { plan.flip.toggle() } label: { Label("Room is on the other side", systemImage: "arrow.left.arrow.right") }
+            }
+            Button { zoom = 1; pan = .zero } label: { Label("Fit the plan", systemImage: "arrow.up.left.and.arrow.down.right") }
+            Button { export() } label: { Label("Share plan and list", systemImage: "square.and.arrow.up") }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+        }
+    }
+
+    private func export() {
+        do {
+            shareItems = try KitchenStore.files(for: plan)
+            showShare = true
+        } catch {
+            exportError = error.localizedDescription
+        }
+    }
+
+    // MARK: plan tab
+
+    private func planTab(_ flagged: Set<UUID>) -> some View {
+        VStack(spacing: 0) {
+            GeometryReader { geo in
+                KitchenPlanCanvas(plan: shown, selected: selection, flagged: flagged, selectedWall: currentWall,
+                                  dark: true, zoom: zoom, pan: pan)
+                    .contentShape(Rectangle())
+                    .gesture(planDrag(size: geo.size))
+                    .simultaneousGesture(
+                        MagnificationGesture()
+                            .onChanged { zoom = min(12, max(0.5, zoomStart * Double($0))) }
+                            .onEnded { _ in zoomStart = zoom }
+                    )
+            }
+            Divider()
+            if case .item(let id) = selection, let it = shown.items.first(where: { $0.id == id }) {
+                itemBar(it)
+            } else if let selection {
+                HStack {
+                    Text(title(of: selection)).font(.subheadline.weight(.semibold))
+                    Spacer()
+                    Button("Edit") { editing = selection }.buttonStyle(.bordered)
+                }
+                .padding(.horizontal).padding(.vertical, 8)
+            } else {
+                Text("Tap a wall to choose it, then Add. Drag an item to move it; pinch to zoom.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal).padding(.vertical, 8)
+            }
+            addBar
+        }
+    }
+
+    private func title(of sel: KSelection) -> String {
+        switch sel {
+        case .item(let id): return plan.items.first { $0.id == id }?.title ?? ""
+        case .opening(let id):
+            guard let o = plan.openings.first(where: { $0.id == id }) else { return "" }
+            return "\(o.kind.label) · \(cmText(o.width)) wide · wall \(o.wall + 1)"
+        case .service(let id):
+            guard let s = plan.services.first(where: { $0.id == id }) else { return "" }
+            return "\(s.kind.label) point · wall \(s.wall + 1) · \(cmText(s.offset)) from left"
+        }
+    }
+
+    private func itemBar(_ it: KItem) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(it.title).font(.subheadline.weight(.semibold))
+                Spacer()
+                Text("\(cmText(it.width)) × \(cmText(it.depth)) × \(cmText(it.height))")
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            HStack(spacing: 8) {
+                if let w = it.wall, w < plan.wallCount {
+                    let right = plan.wallLength(w) - it.offset - it.width
+                    Text("Wall \(w + 1): \(cmText(it.offset)) from left, \(cmText(right)) from right")
+                        .font(.caption.monospacedDigit())
+                } else {
+                    Text("Free-standing").font(.caption)
+                }
+                Spacer()
+            }
+            HStack(spacing: 8) {
+                if it.wall != nil {
+                    Button { nudge(it.id, -10) } label: { Image(systemName: "arrow.left") }
+                    Button { nudge(it.id, 10) } label: { Image(systemName: "arrow.right") }
+                    Text("1 cm").font(.caption2).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Edit") { editing = .item(it.id) }
+                Button { duplicate(it.id) } label: { Image(systemName: "plus.square.on.square") }
+                Button(role: .destructive) {
+                    plan.items.removeAll { $0.id == it.id }
+                    selection = nil
+                } label: { Image(systemName: "trash") }
+            }
+            .buttonStyle(.bordered)
+        }
+        .padding(.horizontal).padding(.vertical, 8)
+    }
+
+    private var addBar: some View {
+        HStack(spacing: 8) {
+            Menu {
+                if Catalog.shared != nil {
+                    Button { showCatalog = true } label: { Label("A real model from Home Depot Acapulco…", systemImage: "cart") }
+                    Divider()
+                }
+                ForEach(KItemKind.allCases.filter { $0.offered(in: plan.roomType) }) { kind in
+                    Button(kind.label) { add(kind) }
+                }
+            } label: {
+                Label(plan.wallCount > 0 ? "Add to wall \(currentWall + 1)" : "Add", systemImage: "plus")
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.teal)
+            Spacer()
+            Button { zoom = min(12, zoom * 1.4); zoomStart = zoom } label: { Image(systemName: "plus.magnifyingglass") }
+            Button { zoom = max(0.5, zoom / 1.4); zoomStart = zoom } label: { Image(systemName: "minus.magnifyingglass") }
+        }
+        .buttonStyle(.bordered)
+        .padding(.horizontal).padding(.bottom, 8)
+    }
+
+    private func add(_ kind: KItemKind) {
+        var it = KItem(kind: kind, wall: kind == .island || plan.wallCount == 0 ? nil : currentWall)
+        if let w = it.wall {
+            it.offset = plan.nextFreeOffset(wall: w, width: it.width, mount: it.mount, height: it.height)
+        } else {
+            var c = P2(0, 0)
+            for p in plan.corners { c += p }
+            if !plan.corners.isEmpty { c /= Double(plan.corners.count) }
+            it.centre = P2((c.x / 10).rounded() * 10, (c.y / 10).rounded() * 10)
+        }
+        if it.top > plan.ceiling && it.mount == 0 { it.height = plan.ceiling }
+        plan.items.append(it)
+        selection = .item(it.id)
+    }
+
+    /// Places a catalogue product with the sizes its page publishes.
+    private func addProduct(_ p: CatalogItem, _ readAt: String) {
+        let kind = p.itemKind
+        var it = KItem(kind: kind, wall: kind == .island || plan.wallCount == 0 ? nil : currentWall)
+        if let w = p.widthMM, w > 0 { it.width = w }
+        if let d = p.depthMM, d > 0 { it.depth = d }
+        if let h = p.heightMM, h > 0 { it.height = h }
+        let model = (p.model ?? "").trimmingCharacters(in: .whitespaces)
+        it.name = model.isEmpty ? String(p.name.prefix(40)).capitalized : "\(p.brand.capitalized) \(model)"
+        it.product = p.reference(readAt: readAt)
+        if let w = it.wall {
+            it.offset = plan.nextFreeOffset(wall: w, width: it.width, mount: it.mount, height: it.height)
+        } else {
+            var c = P2(0, 0)
+            for q in plan.corners { c += q }
+            if !plan.corners.isEmpty { c /= Double(plan.corners.count) }
+            it.centre = P2((c.x / 10).rounded() * 10, (c.y / 10).rounded() * 10)
+        }
+        plan.items.append(it)
+        selection = .item(it.id)
+    }
+
+    private func duplicate(_ id: UUID) {
+        guard let src = plan.items.first(where: { $0.id == id }) else { return }
+        var copy = src
+        copy.id = UUID()
+        copy.scanned = false
+        if let w = copy.wall {
+            copy.offset = plan.nextFreeOffset(wall: w, width: copy.width, mount: copy.mount, height: copy.height)
+        } else {
+            copy.centre += P2(200, 200)
+        }
+        plan.items.append(copy)
+        selection = .item(copy.id)
+    }
+
+    private func nudge(_ id: UUID, _ by: Double) {
+        guard let i = plan.items.firstIndex(where: { $0.id == id }) else { return }
+        plan.items[i].offset = ((plan.items[i].offset + by) / 10).rounded() * 10
+    }
+
+    /// One finger: a tap picks, a drag on an item moves it, a drag on empty
+    /// floor moves the view.
+    private func planDrag(size: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { g in
+                let fit = PlanFit(plan: plan, size: size, zoom: zoom, pan: panStart)
+                if dragMode == 0 {
+                    let travelled = hypot(g.translation.width, g.translation.height)
+                    if travelled < 8 { return }
+                    if let hit = itemAt(fit.mm(g.startLocation)) {
+                        dragMode = 2
+                        dragOrigin = hit
+                        selection = .item(hit.id)
+                    } else {
+                        dragMode = 1
+                    }
+                }
+                if dragMode == 1 {
+                    pan = CGSize(width: panStart.width + g.translation.width, height: panStart.height + g.translation.height)
+                } else if dragMode == 2, let origin = dragOrigin {
+                    let delta = P2(Double(g.translation.width) / fit.scale, Double(g.translation.height) / fit.scale)
+                    dragged = moved(origin, by: delta)
+                }
+            }
+            .onEnded { g in
+                let fit = PlanFit(plan: plan, size: size, zoom: zoom, pan: panStart)
+                if dragMode == 0 {
+                    tap(fit.mm(g.startLocation), grab: 16 / fit.scale)
+                } else if dragMode == 1 {
+                    panStart = pan
+                } else if let dragged, let i = plan.items.firstIndex(where: { $0.id == dragged.id }) {
+                    plan.items[i] = dragged
+                }
+                dragged = nil
+                dragOrigin = nil
+                dragMode = 0
+            }
+    }
+
+    private func itemAt(_ p: P2) -> KItem? {
+        let hits = plan.items.filter { pointInside(p, plan.footprint($0)) }
+        if hits.isEmpty { return nil }
+        if case .item(let id) = selection, let picked = hits.first(where: { $0.id == id }) { return picked }
+        return hits.first(where: { $0.standsOnFloor }) ?? hits.first
+    }
+
+    /// The item moved by `delta` mm: along its wall, or freely for an island.
+    /// Lands on whole centimetres, or flush against a neighbour or a wall end
+    /// when it comes within 3 cm of one.
+    private func moved(_ origin: KItem, by delta: P2) -> KItem {
+        var it = origin
+        guard let w = origin.wall, w < plan.wallCount else {
+            let c = origin.centre + delta
+            it.centre = P2((c.x / 10).rounded() * 10, (c.y / 10).rounded() * 10)
+            return it
+        }
+        let f = plan.frame(w)
+        var x = origin.offset + simd_dot(delta, f.axis)
+        x = (x / 10).rounded() * 10
+        var stops: [Double] = [0, f.length - it.width]
+        for other in plan.items where other.wall == w && other.id != it.id {
+            let sameBand = other.mount < it.top - 1 && it.mount < other.top - 1
+            if sameBand {
+                stops.append(other.offset + other.width)
+                stops.append(other.offset - it.width)
+            }
+        }
+        for o in plan.openings where o.wall == w {
+            stops.append(o.offset + o.width)
+            stops.append(o.offset - it.width)
+        }
+        var best = 30.0
+        var snapped = x
+        for s in stops where abs(s - x) <= best {
+            best = abs(s - x)
+            snapped = s
+        }
+        it.offset = snapped
+        return it
+    }
+
+    private func tap(_ p: P2, grab: Double) {
+        // Service points and openings are small, so they win over what is behind them.
+        for s in plan.services {
+            if let q = plan.position(s), simd_distance(p, q) <= grab {
+                selection = .service(s.id)
+                wall = s.wall
+                return
+            }
+        }
+        let hits = plan.items.filter { pointInside(p, plan.footprint($0)) }
+        if !hits.isEmpty {
+            // Tapping again where two things are stacked picks the next one.
+            if case .item(let id) = selection, let at = hits.firstIndex(where: { $0.id == id }) {
+                selection = .item(hits[(at + 1) % hits.count].id)
+            } else {
+                selection = .item((hits.first(where: { $0.standsOnFloor }) ?? hits[0]).id)
+            }
+            return
+        }
+        if let near = plan.nearestWall(to: p), near.distance <= grab {
+            wall = near.wall
+            let f = plan.frame(near.wall)
+            let along = f.along(p)
+            if let o = plan.openings.first(where: { $0.wall == near.wall && along >= $0.offset && along <= $0.offset + $0.width }) {
+                selection = .opening(o.id)
+            } else {
+                selection = nil
+            }
+            return
+        }
+        selection = nil
+    }
+
+    // MARK: wall tab
+
+    private func wallTab(_ flagged: Set<UUID>) -> some View {
+        VStack(spacing: 0) {
+            if plan.wallCount == 0 {
+                Text("This room has no walls.").foregroundStyle(.secondary).padding()
+                Spacer()
+            } else {
+                HStack {
+                    Button { wall = (currentWall - 1 + plan.wallCount) % plan.wallCount; selection = nil } label: {
+                        Image(systemName: "chevron.left")
+                    }
+                    Spacer()
+                    VStack(spacing: 2) {
+                        Text("Wall \(currentWall + 1) of \(plan.wallCount)").font(.subheadline.weight(.semibold))
+                        Text(lengthLine).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button { wall = (currentWall + 1) % plan.wallCount; selection = nil } label: {
+                        Image(systemName: "chevron.right")
+                    }
+                }
+                .buttonStyle(.bordered)
+                .padding(.horizontal).padding(.vertical, 6)
+
+                GeometryReader { geo in
+                    WallElevationCanvas(plan: plan, wall: currentWall, selected: selection, flagged: flagged)
+                        .contentShape(Rectangle())
+                        .gesture(
+                            SpatialTapGesture().onEnded { g in
+                                tapElevation(g.location, size: geo.size)
+                            }
+                        )
+                }
+                Text("Seen from inside the room. Numbers under the floor line are cm.")
+                    .font(.caption2).foregroundStyle(.secondary)
+                    .padding(.top, 2)
+                Divider().padding(.top, 4)
+                if let selection {
+                    HStack {
+                        Text(title(of: selection)).font(.subheadline.weight(.semibold)).lineLimit(1)
+                        Spacer()
+                        Button("Edit") { editing = selection }.buttonStyle(.bordered)
+                    }
+                    .padding(.horizontal).padding(.top, 8)
+                }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        Button {
+                            lengthText = NumberField.show(plan.wallLength(currentWall) / 10)
+                            showLength = true
+                        } label: { Label("Length", systemImage: "ruler") }
+                        Menu {
+                            ForEach(KItemKind.allCases.filter { $0 != .island && $0.offered(in: plan.roomType) }) { kind in
+                                Button(kind.label) { add(kind) }
+                            }
+                        } label: { Label("Item", systemImage: "plus") }
+                        Menu {
+                            ForEach(KOpeningKind.allCases) { kind in
+                                Button(kind.label) { addOpening(kind) }
+                            }
+                        } label: { Label("Door / window", systemImage: "plus") }
+                        Menu {
+                            ForEach(KServiceKind.allCases) { kind in
+                                Button(kind.label) { addService(kind) }
+                            }
+                        } label: { Label("Water / gas / outlet", systemImage: "plus") }
+                    }
+                    .buttonStyle(.bordered)
+                    .padding(.horizontal).padding(.vertical, 8)
+                }
+            }
+        }
+    }
+
+    private var lengthLine: String {
+        let w = currentWall
+        let typed = w < plan.typed.count && plan.typed[w] != nil
+        let how = typed ? "typed" : (plan.source == "scan" ? "scanned, not yet measured" : "not typed")
+        return "\(cmText(plan.wallLength(w))) (\(how))"
+    }
+
+    private func tapElevation(_ at: CGPoint, size: CGSize) {
+        let w = currentWall
+        let fit = ElevationFit(length: plan.wallLength(w), ceiling: plan.ceiling, size: size)
+        let p = fit.mm(at)
+        let grab = 16 / fit.scale
+        for s in plan.services where s.wall == w {
+            if hypot(s.offset - p.along, s.height - p.up) <= grab { selection = .service(s.id); return }
+        }
+        // What is drawn on top (hung highest) is tried first.
+        let onWall = plan.items.filter { $0.wall == w }.sorted { $0.mount > $1.mount }
+        if let it = onWall.first(where: { p.along >= $0.offset && p.along <= $0.offset + $0.width && p.up >= $0.mount && p.up <= $0.top }) {
+            selection = .item(it.id)
+            return
+        }
+        if let o = plan.openings.first(where: { $0.wall == w && p.along >= $0.offset && p.along <= $0.offset + $0.width && p.up >= $0.sill && p.up <= $0.sill + $0.height }) {
+            selection = .opening(o.id)
+            return
+        }
+        selection = nil
+    }
+
+    private func addOpening(_ kind: KOpeningKind) {
+        let w = currentWall
+        let len = plan.wallLength(w)
+        var o: KOpening
+        switch kind {
+        case .door: o = KOpening(kind: .door, wall: w, offset: 0, width: 800, sill: 0, height: 2000)
+        case .window: o = KOpening(kind: .window, wall: w, offset: 0, width: 1000, sill: 1000, height: 1000)
+        case .passage: o = KOpening(kind: .passage, wall: w, offset: 0, width: 900, sill: 0, height: 2100)
+        }
+        o.width = min(o.width, max(100, len))
+        o.offset = (max(0, (len - o.width) / 2) / 10).rounded() * 10
+        plan.openings.append(o)
+        selection = .opening(o.id)
+        editing = .opening(o.id)
+    }
+
+    private func addService(_ kind: KServiceKind) {
+        let w = currentWall
+        let height: Double
+        switch kind {
+        case .water: height = 500
+        case .drain: height = 400
+        case .gas: height = 600
+        case .outlet: height = 1100
+        }
+        let s = KService(kind: kind, wall: w, offset: (plan.wallLength(w) / 2 / 10).rounded() * 10, height: height)
+        plan.services.append(s)
+        selection = .service(s.id)
+        editing = .service(s.id)
+    }
+
+    // MARK: 3D tab
+
+    private var spaceTab: some View {
+        VStack(spacing: 0) {
+            Room3DView(plan: plan, selected: selection.flatMap { sel -> UUID? in
+                if case .item(let id) = sel { return id }
+                return nil
+            })
+            Text("Drag to turn, pinch to zoom, two fingers to move. Boxes are the real sizes, not pictures of the products.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(8)
+        }
+    }
+
+    // MARK: checks tab
+
+    private func checksTab(_ issues: [KIssue]) -> some View {
+        List {
+            if issues.isEmpty {
+                Section {
+                    Label(plan.items.isEmpty ? "Nothing placed yet." : "No problems found.", systemImage: "checkmark.circle")
+                        .foregroundStyle(plan.items.isEmpty ? Color.secondary : Color.green)
+                }
+            }
+            ForEach([KIssueLevel.error, .warning, .note], id: \.rawValue) { level in
+                let group = issues.filter { $0.level == level }
+                if !group.isEmpty {
+                    Section(heading(level, group.count)) {
+                        ForEach(group) { issue in
+                            Button {
+                                if let first = issue.items.first {
+                                    selection = .item(first)
+                                    if let w = plan.items.first(where: { $0.id == first })?.wall { wall = w }
+                                    tab = .plan
+                                }
+                            } label: {
+                                Label {
+                                    Text(issue.text).font(.subheadline).foregroundStyle(Color.primary)
+                                } icon: {
+                                    Image(systemName: icon(level)).foregroundStyle(levelTint(level))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Section {
+                Text("Errors are things that cannot be built as drawn. Warnings and notes compare the layout with the NKBA kitchen and bathroom planning guidelines (aisles, work triangle, worktop beside the sink, cooking and fridge; clear floor at a toilet, basin, shower or bath). They are advice for a comfortable room, and the usual-code-minimum figures are the US model code's, not Mexican law. Gas, electrical and ventilation work follow the local rules and the appliance manuals, which this app does not check.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func heading(_ level: KIssueLevel, _ n: Int) -> String {
+        switch level {
+        case .error: return "Errors (\(n))"
+        case .warning: return "Warnings (\(n))"
+        case .note: return "Notes (\(n))"
+        }
+    }
+
+    private func icon(_ level: KIssueLevel) -> String {
+        switch level {
+        case .error: return "xmark.octagon.fill"
+        case .warning: return "exclamationmark.triangle.fill"
+        case .note: return "info.circle"
+        }
+    }
+
+    private func levelTint(_ level: KIssueLevel) -> Color {
+        switch level {
+        case .error: return .red
+        case .warning: return .orange
+        case .note: return .secondary
+        }
+    }
+
+    // MARK: list tab
+
+    private var listTab: some View {
+        List {
+            Section("Cabinets and appliances") {
+                let rows = plan.schedule()
+                if rows.isEmpty {
+                    Text("Nothing placed yet.").foregroundStyle(.secondary)
+                }
+                ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                    HStack {
+                        Text("\(row.count) ×").monospacedDigit().foregroundStyle(.secondary)
+                        Text(row.label)
+                        Spacer()
+                        Text("\(NumberField.show(row.width / 10)) × \(NumberField.show(row.depth / 10)) × \(NumberField.show(row.height / 10)) cm")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            Section {
+                LabeledContent("Length", value: metresText(plan.counterLength))
+                LabeledContent("Area", value: String(format: "%.2f m²", plan.counterSquareMetres))
+            } header: {
+                Text("Worktop")
+            } footer: {
+                Text("Length is measured along the walls. Area is the footprint of every unit under the worktop, with no overhang added.")
+            }
+            Section("Room") {
+                if plan.closed { LabeledContent("Floor", value: String(format: "%.2f m²", plan.floorSquareMetres)) }
+                LabeledContent("Ceiling", value: cmText(plan.ceiling))
+                ForEach(0..<plan.wallCount, id: \.self) { w in
+                    let typed = w < plan.typed.count && plan.typed[w] != nil
+                    LabeledContent("Wall \(w + 1)", value: "\(cmText(plan.wallLength(w)))\(typed ? " ✓ typed" : (plan.source == "scan" ? " (scanned)" : ""))")
+                }
+                if plan.closureGap > 2 {
+                    Text("The typed lengths miss closing the room by \(cmText(plan.closureGap)).")
+                        .font(.caption).foregroundStyle(.orange)
+                }
+            }
+            Section {
+                Button { export() } label: { Label("Share plan picture, list (CSV) and plan file", systemImage: "square.and.arrow.up") }
+            }
+        }
+    }
+}
+
+// MARK: edit sheets
+
+private struct ItemSheet: View {
+    @Binding var plan: KitchenPlan
+    let id: UUID
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            if let i = plan.items.firstIndex(where: { $0.id == id }) {
+                form($plan.items[i])
+            } else {
+                Text("Removed.").foregroundStyle(.secondary)
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func form(_ it: Binding<KItem>) -> some View {
+        Form {
+            Section {
+                TextField(it.wrappedValue.kind.label, text: it.name)
+                Picker("Kind", selection: it.kind) {
+                    ForEach(KItemKind.allCases) { Text($0.label).tag($0) }
+                }
+                Picker("Stands", selection: placement(it)) {
+                    Text("Free in the room").tag(-1)
+                    ForEach(0..<plan.wallCount, id: \.self) { Text("Against wall \($0 + 1)").tag($0) }
+                }
+            }
+            if let w = it.wrappedValue.wall, w < plan.wallCount {
+                Section {
+                    NumberField(label: "From the left corner", value: it.offset)
+                    LabeledContent("From the right corner", value: cmText(plan.wallLength(w) - it.wrappedValue.offset - it.wrappedValue.width))
+                    NumberField(label: "Gap behind", value: it.gap)
+                } header: {
+                    Text("Position on wall \(w + 1)")
+                } footer: {
+                    Text("Left and right are as you face the wall from inside the room.")
+                }
+            } else {
+                Section("Position of its centre") {
+                    NumberField(label: "Across", value: it.centre.x)
+                    NumberField(label: "Down", value: it.centre.y)
+                    NumberField(label: "Turned", value: it.angle, unit: "°", factor: 1)
+                }
+            }
+            if let p = it.wrappedValue.product {
+                Section {
+                    Text(p.name).font(.footnote)
+                    LabeledContent("SKU", value: p.sku)
+                    if !p.model.isEmpty { LabeledContent("Model", value: p.model) }
+                    if let price = p.priceMXN {
+                        LabeledContent("Price when read", value: String(format: "$%.0f MXN", price))
+                    }
+                    if let link = URL(string: p.url) {
+                        Link(destination: link) { Label("Open the product page", systemImage: "safari") }
+                    }
+                    ForEach(Catalog.shared?.stores ?? []) { shop in
+                        if let tel = shop.telURL {
+                            Link(destination: tel) { Label("Call \(shop.name) · \(shop.phone)", systemImage: "phone") }
+                        }
+                    }
+                } header: {
+                    Text("Home Depot product")
+                } footer: {
+                    Text("Price read \(p.readAt). Ask the store for SKU \(p.sku) to check it is in stock before you go.")
+                }
+            }
+            Section {
+                NumberField(label: "Width", value: it.width)
+                NumberField(label: "Depth", value: it.depth)
+                NumberField(label: "Height", value: it.height)
+                NumberField(label: "Bottom above floor", value: it.mount)
+            } header: {
+                Text("Size")
+            } footer: {
+                Text(it.wrappedValue.scanned
+                     ? "This size came from the room scan and is only good to a few cm. Measure it."
+                     : (it.wrappedValue.product != nil
+                        ? "These are the sizes the store's page publishes. Pages are sometimes wrong; check the box or the spec sheet."
+                        : "Starting sizes are common ones, not a particular product. Type the real cabinet or appliance size."))
+            }
+            Section {
+                Button("Delete", role: .destructive) {
+                    plan.items.removeAll { $0.id == id }
+                    dismiss()
+                }
+            }
+        }
+        .navigationTitle(it.wrappedValue.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+        }
+    }
+
+    /// -1 for free-standing, else the wall. Moving between the two keeps the
+    /// item where it is as nearly as it can.
+    private func placement(_ it: Binding<KItem>) -> Binding<Int> {
+        Binding(
+            get: { it.wrappedValue.wall ?? -1 },
+            set: { new in
+                var item = it.wrappedValue
+                if new < 0 {
+                    let fp = plan.footprint(item)
+                    item.centre = (fp[0] + fp[2]) / 2
+                    item.angle = 0
+                    item.wall = nil
+                } else if new < plan.wallCount {
+                    item.wall = new
+                    item.gap = 0
+                    item.offset = plan.nextFreeOffset(wall: new, width: item.width, mount: item.mount, height: item.height)
+                }
+                it.wrappedValue = item
+            }
+        )
+    }
+}
+
+private struct OpeningSheet: View {
+    @Binding var plan: KitchenPlan
+    let id: UUID
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            if let i = plan.openings.firstIndex(where: { $0.id == id }) {
+                let o = $plan.openings[i]
+                Form {
+                    Section {
+                        Picker("Kind", selection: o.kind) {
+                            ForEach(KOpeningKind.allCases) { Text($0.label).tag($0) }
+                        }
+                        Picker("Wall", selection: o.wall) {
+                            ForEach(0..<plan.wallCount, id: \.self) { Text("Wall \($0 + 1)").tag($0) }
+                        }
+                    }
+                    Section {
+                        NumberField(label: "From the left corner", value: o.offset)
+                        NumberField(label: "Width", value: o.width)
+                        NumberField(label: "Bottom above floor", value: o.sill)
+                        NumberField(label: "Height", value: o.height)
+                    } footer: {
+                        Text(o.wrappedValue.scanned
+                             ? "From the room scan, good to a few cm. Measure it: a window sill decides what fits under it."
+                             : "Left is as you face the wall from inside the room.")
+                    }
+                    Section {
+                        Button("Delete", role: .destructive) {
+                            plan.openings.removeAll { $0.id == id }
+                            dismiss()
+                        }
+                    }
+                }
+                .navigationTitle(o.wrappedValue.kind.label)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+                }
+            } else {
+                Text("Removed.").foregroundStyle(.secondary)
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
+
+private struct ServiceSheet: View {
+    @Binding var plan: KitchenPlan
+    let id: UUID
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            if let i = plan.services.firstIndex(where: { $0.id == id }) {
+                let s = $plan.services[i]
+                Form {
+                    Section {
+                        Picker("Kind", selection: s.kind) {
+                            ForEach(KServiceKind.allCases) { Text($0.label).tag($0) }
+                        }
+                        Picker("Wall", selection: s.wall) {
+                            ForEach(0..<plan.wallCount, id: \.self) { Text("Wall \($0 + 1)").tag($0) }
+                        }
+                    }
+                    Section {
+                        NumberField(label: "From the left corner", value: s.offset)
+                        NumberField(label: "Above the floor", value: s.height)
+                    } footer: {
+                        Text("Mark where the pipe, gas tap or outlet really is, measured on the wall.")
+                    }
+                    Section {
+                        Button("Delete", role: .destructive) {
+                            plan.services.removeAll { $0.id == id }
+                            dismiss()
+                        }
+                    }
+                }
+                .navigationTitle("\(s.wrappedValue.kind.label) point")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+                }
+            } else {
+                Text("Removed.").foregroundStyle(.secondary)
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
+
+// MARK: store catalogue
+
+/// Pick a real product to place. Calls back with the product and the date
+/// the catalogue was read.
+private struct CatalogSheet: View {
+    let room: KRoomType
+    let onPick: (CatalogItem, String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var kind: KItemKind?
+    @State private var search = ""
+    @State private var inStockOnly = false
+
+    var body: some View {
+        NavigationStack {
+            if let catalog = Catalog.shared {
+                let kinds = catalog.kinds(for: room)
+                let chosen = kind ?? kinds.first ?? .other
+                List {
+                    Section {
+                        Picker("Kind", selection: Binding(get: { chosen }, set: { kind = $0 })) {
+                            ForEach(kinds) { Text($0.label).tag($0) }
+                        }
+                        Toggle("Only what a store has in stock", isOn: $inStockOnly)
+                    } footer: {
+                        Text("Read \(catalog.readAt) from homedepot.com.mx for the two Acapulco stores. Prices and stock change; the link and a phone call are the check.")
+                    }
+                    Section {
+                        let rows = matches(catalog, chosen)
+                        if rows.isEmpty {
+                            Text("Nothing matches.").foregroundStyle(.secondary)
+                        }
+                        ForEach(rows) { p in
+                            Button {
+                                onPick(p, catalog.readAt)
+                                dismiss()
+                            } label: {
+                                row(p, catalog)
+                            }
+                            .disabled(!p.canPlace)
+                        }
+                    }
+                }
+                .searchable(text: $search, prompt: "Name, brand or model")
+                .navigationTitle("Home Depot Acapulco")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                }
+            } else {
+                Text("The product catalogue is not in this build.").foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func matches(_ catalog: Catalog, _ chosen: KItemKind) -> [CatalogItem] {
+        let words = search.lowercased().split(separator: " ")
+        return catalog.items.filter { p in
+            if p.itemKind != chosen { return false }
+            if inStockOnly && p.totalStock <= 0 { return false }
+            let hay = "\(p.name) \(p.brand) \(p.model ?? "") \(p.sku)".lowercased()
+            return words.allSatisfy { hay.contains($0) }
+        }
+    }
+
+    private func row(_ p: CatalogItem, _ catalog: Catalog) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(p.name.capitalized).font(.subheadline).foregroundStyle(Color.primary).lineLimit(2)
+            HStack {
+                Text(p.sizeText).font(.caption.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(p.hasFootprint ? Color.teal : Color.orange)
+                Spacer()
+                if let price = p.lowestPrice {
+                    Text(String(format: "$%.0f", price)).font(.caption.monospacedDigit()).foregroundStyle(Color.primary)
+                }
+            }
+            Text(stockLine(p, catalog)).font(.caption2).foregroundStyle(.secondary)
+        }
+    }
+
+    private func stockLine(_ p: CatalogItem, _ catalog: Catalog) -> String {
+        var parts: [String] = []
+        for shop in catalog.stores {
+            guard let offer = p.stores[shop.id] else { continue }
+            let n = offer.stock ?? 0
+            parts.append("\(shop.name): \(n > 0 ? "\(n) in stock" : "order only")")
+        }
+        return parts.isEmpty ? "Not listed at either store" : parts.joined(separator: " · ")
+    }
+}
