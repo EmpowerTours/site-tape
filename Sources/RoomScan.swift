@@ -159,6 +159,8 @@ private struct RoomCaptureContainer: UIViewRepresentable {
         }
     }
 
+    // The fixed Objective-C name is what NSCoding conformance asks of a nested class.
+    @objc(SiteTapeRoomCaptureCoordinator)
     final class Coordinator: NSObject, RoomCaptureViewDelegate {
         let onResult: (RoomScanResult?, String?) -> Void
         var stopped = false
