@@ -279,7 +279,7 @@ struct KitchenEditor: View {
 
 private struct KitchenEditorBody: View {
     enum Tab: String, CaseIterable, Identifiable {
-        case plan = "Plan", wall = "Wall", checks = "Checks", list = "List"
+        case plan = "Plan", wall = "Wall", space = "3D", checks = "Checks", list = "List"
         var id: String { rawValue }
     }
 
@@ -332,6 +332,7 @@ private struct KitchenEditorBody: View {
             switch tab {
             case .plan: planTab(flagged)
             case .wall: wallTab(flagged)
+            case .space: spaceTab
             case .checks: checksTab(issues)
             case .list: listTab
             }
@@ -837,6 +838,22 @@ private struct KitchenEditorBody: View {
         editing = .service(s.id)
     }
 
+    // MARK: 3D tab
+
+    private var spaceTab: some View {
+        VStack(spacing: 0) {
+            Room3DView(plan: plan, selected: selection.flatMap { sel -> UUID? in
+                if case .item(let id) = sel { return id }
+                return nil
+            })
+            Text("Drag to turn, pinch to zoom, two fingers to move. Boxes are the real sizes, not pictures of the products.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(8)
+        }
+    }
+
     // MARK: checks tab
 
     private func checksTab(_ issues: [KIssue]) -> some View {
@@ -870,7 +887,7 @@ private struct KitchenEditorBody: View {
                 }
             }
             Section {
-                Text("Errors are things that cannot be built as drawn. Warnings and notes compare the layout with the NKBA kitchen and bathroom planning guidelines (aisles, work triangle, worktop beside the sink, cooking and fridge; clear floor at a toilet, basin, shower or bath). They are advice for a comfortable room, and the "usual code minimum" figures are the US model code's, not Mexican law. Gas, electrical and ventilation work follow the local rules and the appliance manuals, which this app does not check.")
+                Text("Errors are things that cannot be built as drawn. Warnings and notes compare the layout with the NKBA kitchen and bathroom planning guidelines (aisles, work triangle, worktop beside the sink, cooking and fridge; clear floor at a toilet, basin, shower or bath). They are advice for a comfortable room, and the usual-code-minimum figures are the US model code's, not Mexican law. Gas, electrical and ventilation work follow the local rules and the appliance manuals, which this app does not check.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
