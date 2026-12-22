@@ -330,9 +330,6 @@ struct KitchenPlan: Identifiable, Codable, Equatable {
     /// Allowance for cuts when a tile's maker publishes none: the usual trade figure.
     static let usualTileWaste = 0.10
 
-    /// The floor, in square metres. Tile runs under furniture and fixtures, so nothing is taken off.
-    var floorSquareMetres: Double { closed ? abs(signedArea) / 1_000_000 : 0 }
-
     /// How high the wall tile goes, never above the ceiling.
     var tiledHeight: Double { min(max(wallTileHeight ?? ceiling, 0), ceiling) }
 
@@ -373,7 +370,8 @@ struct KitchenPlan: Identifiable, Codable, Equatable {
         return sum / 2
     }
 
-    /// Floor area in m², 0 for a room that is not closed.
+    /// Floor area in m², 0 for a room that is not closed. Tile is counted over
+    /// the whole of it: it runs under furniture and fixtures.
     var floorSquareMetres: Double { closed ? abs(signedArea) / 1_000_000 : 0 }
 
     func frame(_ i: Int) -> WallFrame {
