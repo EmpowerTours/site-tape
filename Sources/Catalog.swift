@@ -87,7 +87,8 @@ struct CatalogItem: Codable, Identifiable {
                     priceMXN: lowestPrice, readAt: readAt,
                     parts: (parts ?? []).isEmpty ? nil : (parts ?? []).map {
                         KProductPart(sku: $0.sku, name: $0.name, url: $0.url, priceMXN: $0.lowestPrice)
-                    })
+                    },
+                    image: image)
     }
 }
 
@@ -98,12 +99,26 @@ struct Catalog: Codable {
     let stores: [CatalogShop]
     let items: [CatalogItem]
 
-    /// nil when the app was built without the catalogue file.
+    /// The bundled store files, in the order they are offered.
+    static let files = ["homedepot-acapulco", "liverpool-guerrero"]
+
+    /// Every bundled store's products as one catalogue. nil when the app was built without any.
     static let shared: Catalog? = {
-        guard let url = Bundle.main.url(forResource: "homedepot-acapulco", withExtension: "json"),
-              let data = try? Data(contentsOf: url) else { return nil }
-        return try? JSONDecoder().decode(Catalog.self, from: data)
+        var read: [Catalog] = []
+        for name in files {
+            if let url = Bundle.main.url(forResource: name, withExtension: "json"),
+               let data = try? Data(contentsOf: url),
+               let one = try? JSONDecoder().decode(Catalog.self, from: data) {
+                read.append(one)
+            }
+        }
+        guard let first = read.first else { return nil }
+        return Catalog(source: read.map(\.source).joined(separator: "; "), readAt: first.readAt, note: first.note,
+                       stores: read.flatMap(\.stores), items: read.flatMap(\.items))
     }()
+
+    /// The shops that list this product.
+    func shops(for item: CatalogItem) -> [CatalogShop] { stores.filter { item.stores[$0.id] != nil } }
 
     /// A short list for the design server to choose from: for each kind the
     /// room uses, up to `perKind` products that have both sizes, those a store
@@ -126,4 +141,53 @@ struct Catalog: Codable {
     func kinds(for room: KRoomType) -> [KItemKind] {
         KItemKind.allCases.filter { k in k.offered(in: room) && items.contains { $0.itemKind == k } }
     }
+}
+
+// MARK: tiles
+
+/// A floor or wall tile read from its maker's site by tools/interceramic_tiles.py.
+struct CatalogTile: Codable, Identifiable {
+    let sku: String
+    let name: String
+    let url: String
+    let image: String
+    let widthMM: Double
+    let lengthMM: Double
+    let boxM2: Double
+    let waste: Double?
+    /// "Piso y pared", "Pared", "Piso".
+    let use: String
+    let look: String
+    let finish: String
+    let colour: String
+    let toOrder: Bool
+    let stores: [String: CatalogOffer]
+
+    var id: String { sku }
+    var lowestPrice: Double? { stores.values.compactMap(\.priceMXN).filter { $0 > 0 }.min() }
+    /// Boxes in stock across the areas read.
+    var totalStock: Int { stores.values.compactMap(\.stock).reduce(0, +) }
+    var forFloor: Bool { use.lowercased().contains("piso") }
+    var forWall: Bool { use.lowercased().contains("pared") || use.lowercased().contains("muro") }
+    var pricePerM2: Double? { lowestPrice.flatMap { boxM2 > 0 ? $0 / boxM2 : nil } }
+
+    func chosen(readAt: String) -> KTile {
+        KTile(sku: sku, name: name, url: url, image: image, widthMM: widthMM, lengthMM: lengthMM,
+              boxM2: boxM2, waste: waste, priceMXN: lowestPrice, readAt: readAt)
+    }
+}
+
+struct TileCatalog: Codable {
+    let source: String
+    let readAt: String
+    let note: String
+    let stores: [CatalogShop]
+    let tiles: [CatalogTile]
+
+    /// nil when the app was built without the tile file.
+    static let shared: TileCatalog? = {
+        guard let url = Bundle.main.url(forResource: "interceramic-tiles", withExtension: "json"),
+              let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(TileCatalog.self, from: data)
+    }()
 }

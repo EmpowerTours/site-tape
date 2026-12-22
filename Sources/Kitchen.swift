@@ -161,6 +161,46 @@ struct KProductRef: Codable, Equatable {
     var readAt: String
     /// Bought with it, each on its own product page.
     var parts: [KProductPart]? = nil
+    /// The product's catalogue photo, for renders.
+    var image: String? = nil
+}
+
+/// A real floor or wall tile, as its maker sells it.
+struct KTile: Codable, Equatable {
+    var sku: String
+    var name: String
+    var url: String
+    var image: String
+    /// One tile, short side then long side.
+    var widthMM: Double
+    var lengthMM: Double
+    /// Square metres one box covers.
+    var boxM2: Double
+    /// The maker's allowance for cuts, as a fraction; nil when not published.
+    var waste: Double?
+    /// Per box, when the catalogue was read.
+    var priceMXN: Double?
+    var readAt: String
+
+    var sizeText: String {
+        func cm(_ mm: Double) -> String { mm.truncatingRemainder(dividingBy: 10) == 0 ? String(Int(mm / 10)) : String(format: "%.1f", mm / 10) }
+        return "\(cm(widthMM)) × \(cm(lengthMM)) cm"
+    }
+}
+
+/// How much of one tile a surface needs.
+struct KTileNeed: Equatable {
+    /// The surface itself, in square metres.
+    var area: Double
+    /// With the allowance for cuts.
+    var areaToBuy: Double
+    /// The allowance used, as a fraction.
+    var waste: Double
+    /// Whole boxes: tile is sold by the box.
+    var boxes: Int
+    /// What those boxes cover.
+    var boxesArea: Double
+    var cost: Double?
 }
 
 struct KItem: Identifiable, Codable, Equatable {
@@ -258,6 +298,11 @@ struct KitchenPlan: Identifiable, Codable, Equatable {
     /// "scan", "typed".
     var source = "typed"
     var roomType = KRoomType.kitchen
+    /// Tile chosen for the floor and for the walls. Optional so rooms saved before tiles still load.
+    var floorTile: KTile?
+    var wallTile: KTile?
+    /// How high the wall tile goes, from the floor. nil = to the ceiling.
+    var wallTileHeight: Double?
 
     init(name: String, corners: [P2], closed: Bool) {
         self.name = name
@@ -281,6 +326,42 @@ struct KitchenPlan: Identifiable, Codable, Equatable {
         let e = wallEnds(i)
         return simd_distance(e.a, e.b)
     }
+
+    /// Allowance for cuts when a tile's maker publishes none: the usual trade figure.
+    static let usualTileWaste = 0.10
+
+    /// The floor, in square metres. Tile runs under furniture and fixtures, so nothing is taken off.
+    var floorSquareMetres: Double { closed ? abs(signedArea) / 1_000_000 : 0 }
+
+    /// How high the wall tile goes, never above the ceiling.
+    var tiledHeight: Double { min(max(wallTileHeight ?? ceiling, 0), ceiling) }
+
+    /// The walls up to the tiled height, less the part of each door and window inside it, in square metres.
+    var wallSquareMetres: Double {
+        let top = tiledHeight
+        var total = 0.0
+        for w in 0..<wallCount {
+            total += wallLength(w) * top
+            for o in openings where o.wall == w {
+                let covered = min(top, o.sill + o.height) - min(top, max(0, o.sill))
+                total -= min(o.width, wallLength(w)) * max(0, covered)
+            }
+        }
+        return max(0, total) / 1_000_000
+    }
+
+    /// Boxes of `tile` to buy for `area` square metres: the area plus the
+    /// allowance for cuts, rounded up to whole boxes.
+    static func need(of tile: KTile, for area: Double) -> KTileNeed {
+        let waste = tile.waste ?? usualTileWaste
+        let toBuy = area * (1 + waste)
+        let boxes = tile.boxM2 > 0 && area > 0 ? Int((toBuy / tile.boxM2 - 1e-9).rounded(.up)) : 0
+        return KTileNeed(area: area, areaToBuy: toBuy, waste: waste, boxes: boxes,
+                         boxesArea: Double(boxes) * tile.boxM2, cost: tile.priceMXN.map { $0 * Double(boxes) })
+    }
+
+    var floorTileNeed: KTileNeed? { floorTile.map { Self.need(of: $0, for: floorSquareMetres) } }
+    var wallTileNeed: KTileNeed? { wallTile.map { Self.need(of: $0, for: wallSquareMetres) } }
 
     var signedArea: Double {
         if corners.count < 3 { return 0 }
@@ -1080,6 +1161,17 @@ extension KitchenPlan {
                 lines.append("\(cell("+ " + part.name)),,,,,\(part.sku),\(partPrice),\(part.url)")
             }
         }
+        let tiled: [(String, KTile?, KTileNeed?)] = [("floor", floorTile, floorTileNeed), ("walls", wallTile, wallTileNeed)]
+        if tiled.contains(where: { $0.1 != nil }) {
+            lines.append("")
+            lines.append("tile,surface,tile_cm,area_m2,allowance_percent,boxes,box_m2,sku,price_per_box_mxn,total_mxn,link")
+            for (surface, tile, need) in tiled {
+                guard let tile, let need else { continue }
+                let price = tile.priceMXN.map { String(format: "%.2f", $0) } ?? ""
+                let total = need.cost.map { String(format: "%.2f", $0) } ?? ""
+                lines.append("\(cell(tile.name)),\(surface),\(cell(tile.sizeText)),\(String(format: "%.2f", need.area)),\(Int((need.waste * 100).rounded())),\(need.boxes),\(String(format: "%.2f", tile.boxM2)),\(tile.sku),\(price),\(total),\(tile.url)")
+            }
+        }
         lines.append("")
         lines.append("worktop_length_m,\(String(format: "%.2f", counterLength / 1000))")
         lines.append("worktop_area_m2,\(String(format: "%.2f", counterSquareMetres))")
@@ -1439,6 +1531,19 @@ struct BriefItem: Codable, Equatable {
     var mount: Double
     /// Sold separately and fitted to it (a bowl's tank).
     var parts: [BriefPart] = []
+    /// The product's catalogue photo.
+    var image: String = ""
+}
+
+/// A chosen tile, for the picture of the room.
+struct BriefTile: Codable, Equatable {
+    var sku: String
+    var name: String
+    var widthMM: Double
+    var lengthMM: Double
+    var image: String
+    /// Walls only: how high it goes, in millimetres.
+    var height: Double = 0
 }
 
 struct BriefPart: Codable, Equatable {
@@ -1455,6 +1560,8 @@ struct RoomBrief: Codable, Equatable {
     var openings: [BriefOpening]
     var services: [BriefService]
     var items: [BriefItem]
+    var floorTile: BriefTile? = nil
+    var wallTile: BriefTile? = nil
 }
 
 /// One item of a proposed layout. `id` names an existing item, or is empty
@@ -1496,7 +1603,11 @@ extension KitchenPlan {
             items: items.map { BriefItem(id: $0.id.uuidString, kind: $0.kind.rawValue, name: $0.title,
                                          sku: $0.product?.sku ?? "", wall: $0.wall ?? -1, offset: $0.offset.rounded(),
                                          width: $0.width, depth: $0.depth, height: $0.height, mount: $0.mount,
-                                         parts: ($0.product?.parts ?? []).map { BriefPart(sku: $0.sku, name: $0.name) }) })
+                                         parts: ($0.product?.parts ?? []).map { BriefPart(sku: $0.sku, name: $0.name) },
+                                         image: $0.product?.image ?? "") },
+            floorTile: floorTile.map { BriefTile(sku: $0.sku, name: $0.name, widthMM: $0.widthMM, lengthMM: $0.lengthMM, image: $0.image) },
+            wallTile: wallTile.map { BriefTile(sku: $0.sku, name: $0.name, widthMM: $0.widthMM, lengthMM: $0.lengthMM,
+                                               image: $0.image, height: tiledHeight) })
     }
 
     /// A copy of this room laid out as proposed. Existing items keep their

@@ -90,7 +90,7 @@ enum DesignService {
     private static func product(_ p: CatalogItem) -> [String: Any] {
         ["id": p.sku, "sku": p.sku, "kind": p.kind, "name": p.name, "width": p.widthMM ?? 0,
          "depth": p.depthMM ?? 0, "height": p.heightMM ?? 0, "price": p.fullPrice ?? 0,
-         "parts": (p.parts ?? []).map { ["sku": $0.sku, "name": $0.name] }]
+         "parts": (p.parts ?? []).map { ["sku": $0.sku, "name": $0.name] }, "image": p.image ?? ""]
     }
 
     /// A picture of the design from each image service the server has.
@@ -527,7 +527,7 @@ struct RenderScreen: View {
                             Text(p.name.capitalized).font(.subheadline.weight(.semibold))
                             Text(p.sizeText).font(.caption).foregroundStyle(.secondary)
                             if let price = p.fullPrice {
-                                Text("$\(Int(price.rounded())) MXN · \(p.fullStock > 0 ? "in stock in Acapulco" : "to order")")
+                                Text("$\(Int(price.rounded())) MXN · \(p.stores.values.contains { $0.stock == nil } ? "call the store for stock" : (p.fullStock > 0 ? "in stock in Acapulco" : "to order"))")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
