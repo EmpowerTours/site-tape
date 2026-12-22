@@ -9,6 +9,7 @@ so the file records when it was read.
 
     python3 tools/hd_catalog.py            # all categories
     python3 tools/hd_catalog.py tub toilet # only these kinds
+    python3 tools/hd_catalog.py --pair     # only re-pair toilet bowls with their tanks
 """
 from __future__ import annotations
 
@@ -176,6 +177,88 @@ def footprint(kind: str, a: dict[str, str]) -> tuple[float | None, float | None,
     return w, d, alto
 
 
+# Some toilets are sold as a bowl ("taza") and a tank ("tanque") on separate
+# pages. A bowl is paired with its tank so a design uses, prices and links both.
+TANK_WORDS_COMMON = {"TANQUE", "PARA", "SANITARIO", "BLANCO", "BLANCA", "NEGRO", "DESCARGA", "SENCILLA", "CERÁMICA", "ECOLÓGICO"}
+NEEDS_VALVE = "Para fluxómetro: necesita válvula de descarga (fluxómetro), no incluida."
+NO_TANK = "Solo la taza: pregunta en la tienda qué tanque le corresponde."
+
+
+def _own_words(name: str) -> set[str]:
+    """The words of a tank's name that say which toilet it is for."""
+    return {w for w in name.upper().split() if len(w) >= 5 and w.isalpha() and w not in TANK_WORDS_COMMON}
+
+
+def _price(part: dict) -> float:
+    prices = [o["priceMXN"] for o in part["stores"].values() if o.get("priceMXN")]
+    return min(prices) if prices else float("inf")
+
+
+def _stock(part: dict) -> int:
+    return sum(o.get("stock") or 0 for o in part["stores"].values())
+
+
+def pair_toilets(items: list[dict], tanks: list[dict]) -> int:
+    """Gives each bowl-only toilet its tank as `parts`, or a `caution` when it has none.
+
+    A tank belongs to a bowl of the same brand whose name or model carries one
+    of the tank's own words (AGUAZUL, MAGNOLIA, AUSTRAL). A brand's tank with
+    no such word is that brand's tank for bowls nothing else matched.
+    """
+    paired = 0
+    for it in items:
+        it.pop("parts", None)
+        it.pop("caution", None)
+        name = it["name"].upper()
+        if it["kind"] != "toilet" or not name.startswith("TAZA"):
+            continue
+        if "FLUX" in name:
+            it["caution"] = NEEDS_VALVE
+            continue
+        same = [t for t in tanks if t["brand"].upper() == it["brand"].upper()]
+        mine = name + " " + str(it.get("model") or "").upper()
+        fits = [t for t in same if any(w in mine for w in _own_words(t["name"]))]
+        if not fits:
+            fits = [t for t in same if not _own_words(t["name"])]
+        if not fits:
+            it["caution"] = NO_TANK
+            continue
+        best = sorted(fits, key=lambda t: (_stock(t) <= 0, _price(t), t["sku"]))[0]
+        it["parts"] = [best]
+        paired += 1
+    return paired
+
+
+def fetch_tanks() -> list[dict]:
+    tanks: dict[str, dict] = {}
+    for store in STORES:
+        for r in list_category(CATEGORIES["toilet"], store):
+            name = str(r.get("name", "")).strip()
+            upper = name.upper()
+            if not upper.startswith("TANQUE") or "OCULTO" in upper:
+                continue
+            sku = str(r.get("partNumber", ""))
+            t = tanks.setdefault(sku, dict(sku=sku, name=name, brand=str(r.get("manufacturer", "")).strip(),
+                                           url=SITE + str((r.get("seo") or {}).get("href", "")),
+                                           image="https://cdn.homedepot.com.mx/productos/{0}/{0}-z.jpg".format(sku), stores={}))
+            price = r.get(f"x_prices.{store['id']}.mxn")
+            stock = r.get(f"inventories.{store['locId']}.quantity")
+            t["stores"][store["id"]] = dict(
+                priceMXN=float(price) if price not in (None, "") else None,
+                stock=int(float(stock)) if stock not in (None, "") else None)
+        time.sleep(PAUSE)
+    return list(tanks.values())
+
+
+def pair_file(path: Path) -> int:
+    """Adds the tanks to a file already fetched."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    n = pair_toilets(data["items"], fetch_tanks())
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    print(f"paired {n} bowls with a tank")
+    return 0
+
+
 def reclean(path: Path) -> int:
     """Re-applies the name filter and size rules to a file already fetched."""
     data = json.loads(path.read_text(encoding="utf-8"))
@@ -197,6 +280,8 @@ OUT = Path(__file__).resolve().parent.parent / "Sources" / "Catalog" / "homedepo
 def main() -> int:
     if "--reclean" in sys.argv:
         return reclean(OUT)
+    if "--pair" in sys.argv:
+        return pair_file(OUT)
     wanted = [k for k in sys.argv[1:] if k in CATEGORIES] or list(CATEGORIES)
     items: dict[str, dict] = {}
     for kind in wanted:
@@ -233,6 +318,9 @@ def main() -> int:
         if n % 50 == 0:
             print(f"details {n}/{len(ids)}", flush=True)
         time.sleep(PAUSE)
+
+    if "toilet" in wanted:
+        pair_toilets(list(items.values()), fetch_tanks())
 
     out = dict(
         source="The Home Depot México (homedepot.com.mx), public product search",

@@ -89,7 +89,8 @@ enum DesignService {
 
     private static func product(_ p: CatalogItem) -> [String: Any] {
         ["id": p.sku, "sku": p.sku, "kind": p.kind, "name": p.name, "width": p.widthMM ?? 0,
-         "depth": p.depthMM ?? 0, "height": p.heightMM ?? 0, "price": p.lowestPrice ?? 0]
+         "depth": p.depthMM ?? 0, "height": p.heightMM ?? 0, "price": p.fullPrice ?? 0,
+         "parts": (p.parts ?? []).map { ["sku": $0.sku, "name": $0.name] }]
     }
 
     /// A picture of the design from each image service the server has.
@@ -525,10 +526,15 @@ struct RenderScreen: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(p.name.capitalized).font(.subheadline.weight(.semibold))
                             Text(p.sizeText).font(.caption).foregroundStyle(.secondary)
-                            if let price = p.lowestPrice {
-                                Text("$\(Int(price.rounded())) MXN · \(p.totalStock > 0 ? "in stock in Acapulco" : "to order")")
+                            if let price = p.fullPrice {
+                                Text("$\(Int(price.rounded())) MXN · \(p.fullStock > 0 ? "in stock in Acapulco" : "to order")")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
+                            }
+                            ForEach(p.parts ?? [], id: \.sku) { part in
+                                if let url = URL(string: part.url) {
+                                    Link("Includes: " + part.name.capitalized, destination: url).font(.caption)
+                                }
                             }
                         }
                     }

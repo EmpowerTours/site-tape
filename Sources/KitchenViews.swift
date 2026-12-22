@@ -1065,6 +1065,16 @@ private struct ItemSheet: View {
                     if let link = URL(string: p.url) {
                         Link(destination: link) { Label("Open the product page", systemImage: "safari") }
                     }
+                    ForEach(p.parts ?? [], id: \.sku) { part in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Bought with it: " + part.name.capitalized).font(.footnote)
+                            Text("SKU \(part.sku)" + (part.priceMXN.map { String(format: " · $%.0f MXN", $0) } ?? ""))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        if let link = URL(string: part.url) {
+                            Link(destination: link) { Label("Open its product page", systemImage: "safari") }
+                        }
+                    }
                     ForEach(Catalog.shared?.stores ?? []) { shop in
                         if let tel = shop.telURL {
                             Link(destination: tel) { Label("Call \(shop.name) · \(shop.phone)", systemImage: "phone") }
@@ -1292,9 +1302,16 @@ struct CatalogSheet: View {
                 Text(p.sizeText).font(.caption.monospacedDigit().weight(.semibold))
                     .foregroundStyle(p.hasFootprint ? Color.teal : Color.orange)
                 Spacer()
-                if let price = p.lowestPrice {
+                if let price = p.fullPrice {
                     Text(String(format: "$%.0f", price)).font(.caption.monospacedDigit()).foregroundStyle(Color.primary)
                 }
+            }
+            ForEach(p.parts ?? [], id: \.sku) { part in
+                Text("Price includes: " + part.name.capitalized + (part.totalStock > 0 ? "" : " (order only)"))
+                    .font(.caption2).foregroundStyle(Color.teal)
+            }
+            if let caution = p.caution {
+                Text(caution).font(.caption2).foregroundStyle(Color.orange)
             }
             Text(stockLine(p, catalog)).font(.caption2).foregroundStyle(.secondary)
         }

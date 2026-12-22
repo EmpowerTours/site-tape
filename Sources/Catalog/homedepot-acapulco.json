@@ -31448,7 +31448,26 @@
     "MONTAJE": "Piso",
     "MATERIAL": "Cerámica",
     "COLOR": "Blanco"
-   }
+   },
+   "parts": [
+    {
+     "sku": "190812",
+     "name": "TANQUE AGUAZUL CERÁMICA BLANCA 4.8 LTS",
+     "brand": "CATO",
+     "url": "https://www.homedepot.com.mx/p/cato-tanque-aguazul-ceramica-blanca-48-lts-aguazul-190812",
+     "image": "https://cdn.homedepot.com.mx/productos/190812/190812-z.jpg",
+     "stores": {
+      "8857": {
+       "priceMXN": 799.0,
+       "stock": 88
+      },
+      "8736": {
+       "priceMXN": 799.0,
+       "stock": 0
+      }
+     }
+    }
+   ]
   },
   {
    "id": "27565",
@@ -31481,7 +31500,26 @@
     "TIPO": "Taza",
     "MATERIAL": "Cerámica",
     "COLOR": "Blanco"
-   }
+   },
+   "parts": [
+    {
+     "sku": "215056",
+     "name": "TANQUE PARA SANITARIO BLANCO 4.8 L DESCARGA SENCILLA",
+     "brand": "DICA",
+     "url": "https://www.homedepot.com.mx/p/dica-tanque-para-sanitario-blanco-48-l-descarga-sencilla-51454022-215056",
+     "image": "https://cdn.homedepot.com.mx/productos/215056/215056-z.jpg",
+     "stores": {
+      "8857": {
+       "priceMXN": 815.0,
+       "stock": 82
+      },
+      "8736": {
+       "priceMXN": 815.0,
+       "stock": 68
+      }
+     }
+    }
+   ]
   },
   {
    "id": "766156",
@@ -31513,7 +31551,26 @@
     "TIPO": "Taza",
     "MATERIAL": "Cerámica",
     "COLOR": "Blanco"
-   }
+   },
+   "parts": [
+    {
+     "sku": "153264",
+     "name": "TANQUE PARA SANITARIO MAGNOLIA BLANCO 4.8 L",
+     "brand": "CATO",
+     "url": "https://www.homedepot.com.mx/p/cato-tanque-para-sanitario-magnolia-blanco-48-l-magnolia-153264",
+     "image": "https://cdn.homedepot.com.mx/productos/153264/153264-z.jpg",
+     "stores": {
+      "8857": {
+       "priceMXN": 829.0,
+       "stock": 510
+      },
+      "8736": {
+       "priceMXN": 829.0,
+       "stock": 103
+      }
+     }
+    }
+   ]
   },
   {
    "id": "2113283",
@@ -31545,7 +31602,8 @@
     "TIPO": "Taza",
     "MATERIAL": "Cerámica",
     "COLOR": "Blanco"
-   }
+   },
+   "caution": "Para fluxómetro: necesita válvula de descarga (fluxómetro), no incluida."
   },
   {
    "id": "1551653",
@@ -31576,7 +31634,8 @@
     "MONTAJE": "Piso",
     "MATERIAL": "Cerámica",
     "COLOR": "Blanco"
-   }
+   },
+   "caution": "Para fluxómetro: necesita válvula de descarga (fluxómetro), no incluida."
   },
   {
    "id": "1552153",
@@ -31607,7 +31666,8 @@
     "MONTAJE": "Muro",
     "MATERIAL": "Cerámica",
     "COLOR": "Blanco"
-   }
+   },
+   "caution": "Para fluxómetro: necesita válvula de descarga (fluxómetro), no incluida."
   },
   {
    "id": "1552152",
@@ -31639,7 +31699,8 @@
     "MONTAJE": "Piso",
     "MATERIAL": "Cerámica",
     "COLOR": "Blanco"
-   }
+   },
+   "caution": "Solo la taza: pregunta en la tienda qué tanque le corresponde."
   },
   {
    "id": "642152",
@@ -31672,7 +31733,26 @@
     "TIPO": "Taza",
     "MATERIAL": "Cerámica",
     "COLOR": "Blanco"
-   }
+   },
+   "parts": [
+    {
+     "sku": "215056",
+     "name": "TANQUE PARA SANITARIO BLANCO 4.8 L DESCARGA SENCILLA",
+     "brand": "DICA",
+     "url": "https://www.homedepot.com.mx/p/dica-tanque-para-sanitario-blanco-48-l-descarga-sencilla-51454022-215056",
+     "image": "https://cdn.homedepot.com.mx/productos/215056/215056-z.jpg",
+     "stores": {
+      "8857": {
+       "priceMXN": 815.0,
+       "stock": 82
+      },
+      "8736": {
+       "priceMXN": 815.0,
+       "stock": 68
+      }
+     }
+    }
+   ]
   },
   {
    "id": "731250",
@@ -31705,7 +31785,26 @@
     "TIPO": "Dos piezas",
     "MATERIAL": "Cerámica",
     "COLOR": "Blanco"
-   }
+   },
+   "parts": [
+    {
+     "sku": "152332",
+     "name": "TANQUE ECOLÓGICO DRAKAR BLANCO 3.8 L DESCARGA SENCILLA",
+     "brand": "HELVEX",
+     "url": "https://www.homedepot.com.mx/p/helvex-tanque-ecologico-drakar-blanco-38-l-descarga-sencilla-drakar16-152332",
+     "image": "https://cdn.homedepot.com.mx/productos/152332/152332-z.jpg",
+     "stores": {
+      "8857": {
+       "priceMXN": 1090.0,
+       "stock": 0
+      },
+      "8736": {
+       "priceMXN": 1090.0,
+       "stock": 0
+      }
+     }
+    }
+   ]
   },
   {
    "id": "2684154",
@@ -31736,7 +31835,8 @@
     "PROFUNDIDAD": "37.100",
     "MATERIAL": "Cerámica",
     "COLOR": "Blanco"
-   }
+   },
+   "caution": "Solo la taza: pregunta en la tienda qué tanque le corresponde."
   },
   {
    "id": "766160",
@@ -31769,7 +31869,26 @@
     "TIPO": "Taza",
     "MATERIAL": "Cerámica",
     "COLOR": "Blanco"
-   }
+   },
+   "parts": [
+    {
+     "sku": "153264",
+     "name": "TANQUE PARA SANITARIO MAGNOLIA BLANCO 4.8 L",
+     "brand": "CATO",
+     "url": "https://www.homedepot.com.mx/p/cato-tanque-para-sanitario-magnolia-blanco-48-l-magnolia-153264",
+     "image": "https://cdn.homedepot.com.mx/productos/153264/153264-z.jpg",
+     "stores": {
+      "8857": {
+       "priceMXN": 829.0,
+       "stock": 510
+      },
+      "8736": {
+       "priceMXN": 829.0,
+       "stock": 103
+      }
+     }
+    }
+   ]
   },
   {
    "id": "602155",
@@ -31802,7 +31921,26 @@
     "TIPO": "Dos piezas",
     "MATERIAL": "Cerámica",
     "COLOR": "Blanco"
-   }
+   },
+   "parts": [
+    {
+     "sku": "149073",
+     "name": "TANQUE PARA WC AUSTRAL BLANCO 3.8 L DESCARGA SENCILLA",
+     "brand": "HELVEX",
+     "url": "https://www.homedepot.com.mx/p/helvex-tanque-para-wc-austral-blanco-38-l-descarga-sencilla-austral-149073",
+     "image": "https://cdn.homedepot.com.mx/productos/149073/149073-z.jpg",
+     "stores": {
+      "8857": {
+       "priceMXN": 1102.0,
+       "stock": 0
+      },
+      "8736": {
+       "priceMXN": 1102.0,
+       "stock": 0
+      }
+     }
+    }
+   ]
   },
   {
    "id": "676188",
