@@ -55,6 +55,7 @@ struct KitchensScreen: View {
     @State private var showScan = false
     @State private var showNew = false
     @State private var showSketch = false
+    @State private var showPhotoDesign = false
     @State private var notice: String?
 
     var body: some View {
@@ -97,6 +98,11 @@ struct KitchensScreen: View {
                     } label: {
                         Label("Photo of a drawing", systemImage: "doc.viewfinder")
                     }
+                    Button {
+                        showPhotoDesign = true
+                    } label: {
+                        Label("Design on a photo of the room", systemImage: "photo.artframe")
+                    }
                 } footer: {
                     Text(RoomScan.isSupported
                          ? "A scan gets the shape of the room to within a few cm. Cabinets need millimetres, so type each wall's length from a tape or laser afterwards."
@@ -131,6 +137,7 @@ struct KitchensScreen: View {
                 path = [id]
             }
         }
+        .sheet(isPresented: $showPhotoDesign) { RenderScreen(plan: nil) }
         .sheet(isPresented: $showSketch) {
             SketchImportScreen { plan in
                 showSketch = false
@@ -285,7 +292,7 @@ struct KitchenEditor: View {
 
     var body: some View {
         if let i = kitchens.index(of: planID) {
-            KitchenEditorBody(plan: $kitchens.plans[i])
+            KitchenEditorBody(plan: $kitchens.plans[i], addPlan: { _ = kitchens.add($0) })
         } else {
             Text("This room was deleted.").foregroundStyle(.secondary)
         }
@@ -299,6 +306,11 @@ private struct KitchenEditorBody: View {
     }
 
     @Binding var plan: KitchenPlan
+    /// Saves a proposed layout as a room of its own.
+    let addPlan: (KitchenPlan) -> Void
+    @State private var showArrange = false
+    @State private var showRender = false
+    @State private var savedNote: String?
     @State private var tab = Tab.plan
     @State private var wall = 0
     @State private var selection: KSelection?
@@ -365,6 +377,18 @@ private struct KitchenEditorBody: View {
             }
         }
         .sheet(isPresented: $showShare) { ShareSheet(items: shareItems) }
+        .sheet(isPresented: $showArrange) {
+            ArrangeScreen(plan: plan) { chosen in
+                addPlan(chosen)
+                savedNote = "Saved as a new room, \"\(chosen.name)\". This room is unchanged. Go back to the list to open the new one."
+            }
+        }
+        .sheet(isPresented: $showRender) { RenderScreen(plan: plan) }
+        .alert("Layout saved", isPresented: Binding(get: { savedNote != nil }, set: { if !$0 { savedNote = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(savedNote ?? "")
+        }
         .sheet(isPresented: $showCatalog) {
             CatalogSheet(room: plan.roomType) { product, readAt in addProduct(product, readAt) }
         }
@@ -428,6 +452,9 @@ private struct KitchenEditorBody: View {
             }
             Button { zoom = 1; pan = .zero } label: { Label("Fit the plan", systemImage: "arrow.up.left.and.arrow.down.right") }
             Button { export() } label: { Label("Share plan and list", systemImage: "square.and.arrow.up") }
+            Divider()
+            Button { showArrange = true } label: { Label("Generate a design for me", systemImage: "wand.and.stars") }
+            Button { showRender = true } label: { Label("Render this room to scale", systemImage: "photo.artframe") }
         } label: {
             Image(systemName: "ellipsis.circle")
         }
@@ -1196,8 +1223,10 @@ private struct ServiceSheet: View {
 
 /// Pick a real product to place. Calls back with the product and the date
 /// the catalogue was read.
-private struct CatalogSheet: View {
+struct CatalogSheet: View {
     let room: KRoomType
+    /// The kind shown first, when the picker is opened to replace something.
+    var startKind: KItemKind? = nil
     let onPick: (CatalogItem, String) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var kind: KItemKind?
@@ -1208,7 +1237,7 @@ private struct CatalogSheet: View {
         NavigationStack {
             if let catalog = Catalog.shared {
                 let kinds = catalog.kinds(for: room)
-                let chosen = kind ?? kinds.first ?? .other
+                let chosen = kind ?? startKind.flatMap { kinds.contains($0) ? $0 : nil } ?? kinds.first ?? .other
                 List {
                     Section {
                         Picker("Kind", selection: Binding(get: { chosen }, set: { kind = $0 })) {

@@ -29,6 +29,8 @@ struct CatalogItem: Codable, Identifiable {
     let name: String
     let brand: String
     let url: String
+    /// The product's large catalogue photo.
+    let image: String?
     let model: String?
     let widthMM: Double?
     let depthMM: Double?
@@ -74,6 +76,22 @@ struct Catalog: Codable {
               let data = try? Data(contentsOf: url) else { return nil }
         return try? JSONDecoder().decode(Catalog.self, from: data)
     }()
+
+    /// A short list for the design server to choose from: for each kind the
+    /// room uses, up to `perKind` products that have both sizes, those a store
+    /// has in stock first and then the least expensive.
+    func candidates(for room: KRoomType, perKind: Int = 6) -> [CatalogItem] {
+        var out: [CatalogItem] = []
+        for kind in kinds(for: room) where kind != .other {
+            let fit = items.filter { $0.itemKind == kind && $0.hasFootprint && $0.lowestPrice != nil }
+            let ranked = fit.sorted { a, b in
+                if (a.totalStock > 0) != (b.totalStock > 0) { return a.totalStock > 0 }
+                return (a.lowestPrice ?? 0) < (b.lowestPrice ?? 0)
+            }
+            out.append(contentsOf: ranked.prefix(perKind))
+        }
+        return out
+    }
 
     /// Kinds this catalogue has, in catalogue order, for one kind of room.
     func kinds(for room: KRoomType) -> [KItemKind] {

@@ -559,6 +559,68 @@ if let data = #"{"roomType":"bathroom","walls":[{"direction":"right","length":24
     expect("sketch: the server's JSON decodes", false, true)
 }
 
+// What is sent to the design server, and a proposed layout applied to a room.
+// A 3.00 x 2.40 m room, walls clockwise from the top: 0 top, 1 right, 2 bottom, 3 left.
+var kArr = KitchenPlan(name: "Bath", corners: [kp(0, 0), kp(3000, 0), kp(3000, 2400), kp(0, 2400)], closed: true)
+kArr.roomType = .bathroom
+var kArrToilet = KItem(kind: .toilet, wall: 0, offset: 300)
+kArrToilet.width = 400
+var kArrBasin = KItem(kind: .vanity, wall: 1, offset: 0)
+kArrBasin.product = KProductRef(sku: "474547", name: "LAVABO", brand: "DICA", model: "", url: "", priceMXN: 749, readAt: "")
+kArr.items = [kArrToilet, kArrBasin]
+kArr.openings = [KOpening(kind: .door, wall: 2, offset: 200, width: 800, sill: 0, height: 2000)]
+let kBrief = kArr.brief
+expect("brief: four walls", Float(kBrief.walls.count), 4)
+expectD("brief: top wall 3000", kBrief.walls[0].length, 3000)
+expect("brief: the top wall's left end meets wall 3 (the left side)", kBrief.walls[0].leftNeighbour == 3, true)
+expect("brief: and its right end meets wall 1", kBrief.walls[0].rightNeighbour == 1, true)
+expect("brief: item ids are sent", kBrief.items[0].id == kArrToilet.id.uuidString, true)
+expect("brief: a product's SKU is sent", kBrief.items[1].sku == "474547", true)
+expect("brief: the door is sent", kBrief.openings[0].kind == "door" && kBrief.openings[0].wall == 2, true)
+let kLayout = ArrangedLayout(
+    title: "A", why: "",
+    items: [ArrangedItem(id: kArrToilet.id.uuidString, kind: "tub", wall: 1, offset: 5000, width: 999, label: ""),
+            ArrangedItem(id: "", kind: "shower", wall: 3, offset: 100, width: 900, label: "regadera"),
+            ArrangedItem(id: "not-an-id", kind: "tub", wall: 0, offset: 0, width: 0, label: "")],
+    remove: [kArrBasin.id.uuidString])
+let kApplied = kArr.applying(kLayout, name: "Bath · A")
+expect("arrange: the copy is a different room", kApplied.id != kArr.id, true)
+expect("arrange: the original keeps its two items", Float(kArr.items.count), 2)
+expect("arrange: toilet moved, basin removed, shower added", Float(kApplied.items.count), 2)
+expect("arrange: the toilet is still a toilet, 400 wide", kApplied.items[0].kind == .toilet && kApplied.items[0].width == 400, true)
+expect("arrange: on the right wall", kApplied.items[0].wall == 1, true)
+// The right wall is 2400 long, so a 400-wide item can start at 2000 at most.
+expectD("arrange: an offset past the wall's end is pulled back to 2000", kApplied.items[0].offset, 2000)
+expect("arrange: new shower on the left wall", kApplied.items[1].kind == .shower && kApplied.items[1].wall == 3, true)
+expectD("arrange: 900 wide as asked", kApplied.items[1].width, 900)
+expectD("arrange: 100 from the wall's left end", kApplied.items[1].offset, 100)
+expect("arrange: the door is untouched", kApplied.openings == kArr.openings, true)
+// A new item that names a store product takes that product's real size and reference.
+var kArrTub = KItem(kind: .tub, wall: nil)
+kArrTub.width = 1524
+kArrTub.depth = 768
+kArrTub.name = "Kohler Elmbrook"
+kArrTub.product = KProductRef(sku: "151797", name: "TINA", brand: "KOHLER", model: "", url: "", priceMXN: 11199, readAt: "")
+let kWithTub = kArr.applying(
+    ArrangedLayout(title: "B", why: "", items: [ArrangedItem(id: "", kind: "tub", wall: 2, offset: 2000, width: 100, label: "tina", sku: "151797")],
+                   remove: [], lighting: ["2 plafones 4000 K"]),
+    name: "B", products: ["151797": kArrTub])
+if let tub = kWithTub.items.last {
+    expect("arrange: the product's own width is used, not the one suggested", tub.width == 1524 && tub.depth == 768, true)
+    expect("arrange: it keeps its store reference", tub.product?.sku == "151797", true)
+    expect("arrange: it is a new item on the bottom wall", tub.id != kArrTub.id && tub.wall == 2, true)
+    // The bottom wall is 3000 long: a 1524 tub can start at 1476 at most.
+    expectD("arrange: pulled back to fit, 3000 - 1524", tub.offset, 1476)
+}
+if let data = #"{"layouts":[{"title":"Uno","why":"x","items":[{"id":"","kind":"toilet","wall":0,"offset":300,"width":0,"label":"taza","sku":""}],"remove":[],"lighting":["luz general 3000 K"]}]}"#.data(using: .utf8),
+   let top = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+   let inner = try? JSONSerialization.data(withJSONObject: top["layouts"] ?? []),
+   let read = try? JSONDecoder().decode([ArrangedLayout].self, from: inner) {
+    expect("arrange: the server's JSON decodes", read[0].items[0].label == "taza" && read[0].lighting.count == 1, true)
+} else {
+    expect("arrange: the server's JSON decodes", false, true)
+}
+
 if failures > 0 {
     print("\(failures) geometry check(s) failed")
     exit(1)
