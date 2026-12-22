@@ -20,7 +20,7 @@ targets:
         CFBundleDisplayName: Site Tape
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        NSCameraUsageDescription: Site Tape uses the camera to measure distances on the ground around you and to scan rooms.
+        NSCameraUsageDescription: Site Tape uses the camera to measure distances on the ground around you, to scan rooms and to photograph a drawing of a room.
         ITSAppUsesNonExemptEncryption: false
         UIRequiredDeviceCapabilities: [arkit]
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]

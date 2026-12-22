@@ -23,6 +23,12 @@ bathroom the clear floor at a toilet, basin, shower or bath with the NKBA bathro
 in `Sources/Kitchen.swift` (millimetres, no UIKit) and is checked in CI by `Tests/main.swift`.
 A scan is good to a few cm, so the plan warns until every wall length has been typed in.
 
+Photo of a drawing: sketch the room on paper with its measurements, photograph it and describe what
+goes where. The photo goes to the asbuilt server's `/room-sketch`, which has Claude read it and returns
+walls, openings and fixtures in millimetres, each marked as written on the drawing or estimated. The app
+shows every number for you to confirm or correct before it creates the room (`Sources/SketchImport.swift`,
+`KitchenPlan.fromSketch` in `Sources/Kitchen.swift`). Square-cornered rooms only.
+
 Product catalogue: `tools/hd_catalog.py` reads The Home Depot México's public product search for
 its two Acapulco stores and writes `Sources/Catalog/homedepot-acapulco.json` (bundled in the app):
 tubs, shower enclosures, toilets, vanities, sinks, stoves, cooktops, hoods, fridges and washers
