@@ -22,6 +22,18 @@ struct CatalogOffer: Codable {
     let stock: Int?
 }
 
+/// Sold on its own page and needed with a product: the tank of a toilet bowl.
+struct CatalogPart: Codable {
+    let sku: String
+    let name: String
+    let url: String
+    let image: String?
+    let stores: [String: CatalogOffer]
+
+    var lowestPrice: Double? { stores.values.compactMap(\.priceMXN).filter { $0 > 0 }.min() }
+    var totalStock: Int { stores.values.compactMap(\.stock).reduce(0, +) }
+}
+
 struct CatalogItem: Codable, Identifiable {
     let id: String
     let kind: String
@@ -36,6 +48,19 @@ struct CatalogItem: Codable, Identifiable {
     let depthMM: Double?
     let heightMM: Double?
     let stores: [String: CatalogOffer]
+    /// What has to be bought with it (a bowl's tank). Paired by tools/hd_catalog.py.
+    let parts: [CatalogPart]?
+    /// Why this product alone is not a working fixture, when nothing in the catalogue completes it.
+    let caution: String?
+
+    /// Its own price plus the parts it needs.
+    var fullPrice: Double? {
+        guard var total = lowestPrice else { return nil }
+        for part in parts ?? [] { total += part.lowestPrice ?? 0 }
+        return total
+    }
+    /// In stock only when every part is too.
+    var fullStock: Int { ([totalStock] + (parts ?? []).map(\.totalStock)).min() ?? 0 }
 
     var itemKind: KItemKind { KItemKind(rawValue: kind) ?? .other }
     /// Has both sizes a plan needs.
@@ -59,7 +84,10 @@ struct CatalogItem: Codable, Identifiable {
     /// The reference a placed item keeps.
     func reference(readAt: String) -> KProductRef {
         KProductRef(sku: sku, name: name, brand: brand, model: model ?? "", url: url,
-                    priceMXN: lowestPrice, readAt: readAt)
+                    priceMXN: lowestPrice, readAt: readAt,
+                    parts: (parts ?? []).isEmpty ? nil : (parts ?? []).map {
+                        KProductPart(sku: $0.sku, name: $0.name, url: $0.url, priceMXN: $0.lowestPrice)
+                    })
     }
 }
 
@@ -83,10 +111,11 @@ struct Catalog: Codable {
     func candidates(for room: KRoomType, perKind: Int = 6) -> [CatalogItem] {
         var out: [CatalogItem] = []
         for kind in kinds(for: room) where kind != .other {
-            let fit = items.filter { $0.itemKind == kind && $0.hasFootprint && $0.lowestPrice != nil }
+            // A product that is not a working fixture on its own (a bowl for a flush valve) is never offered.
+            let fit = items.filter { $0.itemKind == kind && $0.hasFootprint && $0.lowestPrice != nil && $0.caution == nil }
             let ranked = fit.sorted { a, b in
-                if (a.totalStock > 0) != (b.totalStock > 0) { return a.totalStock > 0 }
-                return (a.lowestPrice ?? 0) < (b.lowestPrice ?? 0)
+                if (a.fullStock > 0) != (b.fullStock > 0) { return a.fullStock > 0 }
+                return (a.fullPrice ?? 0) < (b.fullPrice ?? 0)
             }
             out.append(contentsOf: ranked.prefix(perKind))
         }

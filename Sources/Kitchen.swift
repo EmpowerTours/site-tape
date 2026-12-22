@@ -142,6 +142,14 @@ enum KServiceKind: String, Codable, CaseIterable, Identifiable {
 // MARK: model
 
 /// The real product an item stands for: enough to find it again and buy it.
+/// Something sold separately that a product needs to be whole: a toilet bowl's tank.
+struct KProductPart: Codable, Equatable {
+    var sku: String
+    var name: String
+    var url: String
+    var priceMXN: Double?
+}
+
 struct KProductRef: Codable, Equatable {
     var sku: String
     var name: String
@@ -151,6 +159,8 @@ struct KProductRef: Codable, Equatable {
     /// Lowest price seen at the nearby stores when the catalogue was read.
     var priceMXN: Double?
     var readAt: String
+    /// Bought with it, each on its own product page.
+    var parts: [KProductPart]? = nil
 }
 
 struct KItem: Identifiable, Codable, Equatable {
@@ -1064,6 +1074,11 @@ extension KitchenPlan {
             let wall = it.wall.map { String($0 + 1) } ?? "free"
             let price = it.product?.priceMXN.map { String(format: "%.0f", $0) } ?? ""
             lines.append("\(cell(it.title)),\(wall),\(cm(it.offset)),\(cm(it.width)),\(cm(it.mount)),\(it.product?.sku ?? ""),\(price),\(it.product?.url ?? "")")
+            // What is bought with it gets a line of its own, so the shopping list is complete.
+            for part in it.product?.parts ?? [] {
+                let partPrice = part.priceMXN.map { String(format: "%.0f", $0) } ?? ""
+                lines.append("\(cell("+ " + part.name)),,,,,\(part.sku),\(partPrice),\(part.url)")
+            }
         }
         lines.append("")
         lines.append("worktop_length_m,\(String(format: "%.2f", counterLength / 1000))")
@@ -1422,6 +1437,13 @@ struct BriefItem: Codable, Equatable {
     var depth: Double
     var height: Double
     var mount: Double
+    /// Sold separately and fitted to it (a bowl's tank).
+    var parts: [BriefPart] = []
+}
+
+struct BriefPart: Codable, Equatable {
+    var sku: String
+    var name: String
 }
 
 /// Everything about a room that a layout depends on, in millimetres.
@@ -1473,7 +1495,8 @@ extension KitchenPlan {
             services: services.map { BriefService(kind: $0.kind.rawValue, wall: $0.wall, offset: $0.offset.rounded()) },
             items: items.map { BriefItem(id: $0.id.uuidString, kind: $0.kind.rawValue, name: $0.title,
                                          sku: $0.product?.sku ?? "", wall: $0.wall ?? -1, offset: $0.offset.rounded(),
-                                         width: $0.width, depth: $0.depth, height: $0.height, mount: $0.mount) })
+                                         width: $0.width, depth: $0.depth, height: $0.height, mount: $0.mount,
+                                         parts: ($0.product?.parts ?? []).map { BriefPart(sku: $0.sku, name: $0.name) }) })
     }
 
     /// A copy of this room laid out as proposed. Existing items keep their

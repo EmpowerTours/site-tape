@@ -595,6 +595,19 @@ expect("arrange: new shower on the left wall", kApplied.items[1].kind == .shower
 expectD("arrange: 900 wide as asked", kApplied.items[1].width, 900)
 expectD("arrange: 100 from the wall's left end", kApplied.items[1].offset, 100)
 expect("arrange: the door is untouched", kApplied.openings == kArr.openings, true)
+// A bowl sold without its tank carries the tank along: into the brief for the server and into the shopping list.
+var kBowlPlan = kArr
+kBowlPlan.items[0].product = KProductRef(sku: "190813", name: "TAZA AGUAZUL", brand: "CATO", model: "", url: "https://x/taza", priceMXN: 799, readAt: "",
+                                         parts: [KProductPart(sku: "190812", name: "TANQUE AGUAZUL", url: "https://x/tanque", priceMXN: 799)])
+expect("parts: the tank goes to the server with its bowl", kBowlPlan.brief.items[0].parts == [BriefPart(sku: "190812", name: "TANQUE AGUAZUL")], true)
+expect("parts: an item without parts sends none", kArr.brief.items[0].parts.isEmpty, true)
+expect("parts: the tank has its own line in the list", kBowlPlan.csv().contains("\"+ TANQUE AGUAZUL\",,,,,190812,799,https://x/tanque"), true)
+let kOldProduct = #"{"sku":"1","name":"n","brand":"b","model":"","url":"","readAt":""}"#
+if let back = try? JSONDecoder().decode(KProductRef.self, from: Data(kOldProduct.utf8)) {
+    expect("parts: a product saved before parts existed still reads", back.sku == "1" && back.parts == nil, true)
+} else {
+    expect("parts: a product saved before parts existed still reads", false, true)
+}
 // A new item that names a store product takes that product's real size and reference.
 var kArrTub = KItem(kind: .tub, wall: nil)
 kArrTub.width = 1524
