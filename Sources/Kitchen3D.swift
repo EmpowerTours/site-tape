@@ -1,6 +1,49 @@
+import Metal
 import SceneKit
 import SwiftUI
 import simd
+
+/// A spot inside the room to draw it from: where the eye is and what it looks at, in plan millimetres.
+struct GuideView: Identifiable, Equatable {
+    let id: Int
+    let label: String
+    /// The same thing in English, for the server that describes the picture.
+    let said: String
+    let eye: P2
+    let target: P2
+
+    /// Standing just inside each door, then just inside each corner, looking at the middle of the room.
+    static func all(for plan: KitchenPlan) -> [GuideView] {
+        guard plan.wallCount >= 1, !plan.corners.isEmpty else { return [] }
+        var middle = P2(0, 0)
+        for c in plan.corners { middle += c }
+        middle /= Double(plan.corners.count)
+        var views: [GuideView] = []
+        for o in plan.openings where o.kind != .window && o.wall >= 0 && o.wall < plan.wallCount {
+            let f = plan.frame(o.wall)
+            views.append(GuideView(id: views.count, label: "From the \(o.kind == .door ? "door" : "passage") in wall \(o.wall + 1)",
+                                   said: "standing in the \(o.kind.rawValue) in wall index \(o.wall), looking into the room",
+                                   eye: f.point(o.offset + o.width / 2, 250), target: middle))
+        }
+        if plan.closed {
+            for (i, c) in plan.corners.enumerated() {
+                let into = middle - c
+                let far = simd_length(into)
+                if far < 600 { continue }
+                let before = (i + plan.corners.count - 1) % plan.corners.count
+                views.append(GuideView(id: views.count, label: "From the corner of walls \(before + 1) and \(i + 1)",
+                                       said: "standing in the corner where wall index \(before) meets wall index \(i), looking at the middle of the room",
+                                       eye: c + into / far * 350, target: middle))
+            }
+        }
+        if views.isEmpty {
+            let f = plan.frame(0)
+            views.append(GuideView(id: 0, label: "Facing wall 1", said: "standing back from wall index 0, facing it",
+                                   eye: f.point(f.length / 2, max(2500, f.length)), target: f.point(f.length / 2, 0)))
+        }
+        return views
+    }
+}
 
 /// The room in 3D: floor, walls with their door and window openings cut out,
 /// and every item as a box at its real size and height. Drag to orbit, pinch
@@ -101,7 +144,33 @@ struct Room3DView: UIViewRepresentable {
         }
     }
 
-    private static func rebuild(_ c: Coordinator, _ plan: KitchenPlan, _ selected: UUID?) {
+    /// The room as a still picture from inside, at eye height: solid walls with
+    /// their openings and every item as a box at its true size. This is the
+    /// to-scale guide an image model turns into a realistic picture.
+    static func guide(plan: KitchenPlan, from view: GuideView, size: CGSize = CGSize(width: 1280, height: 960)) -> UIImage? {
+        guard let device = MTLCreateSystemDefaultDevice() else { return nil }
+        let holder = Coordinator()
+        rebuild(holder, plan, nil, solid: true)
+        let scene = SCNScene()
+        scene.background.contents = UIColor(white: 0.93, alpha: 1)
+        scene.rootNode.addChildNode(holder.world)
+        let camera = SCNCamera()
+        camera.zNear = 0.05
+        camera.zFar = 100
+        camera.fieldOfView = 68
+        let eye = SCNNode()
+        eye.camera = camera
+        eye.position = SCNVector3(Float(view.eye.x / 1000), 1.5, Float(view.eye.y / 1000))
+        eye.look(at: SCNVector3(Float(view.target.x / 1000), 1.0, Float(view.target.y / 1000)))
+        scene.rootNode.addChildNode(eye)
+        let renderer = SCNRenderer(device: device, options: nil)
+        renderer.scene = scene
+        renderer.pointOfView = eye
+        renderer.autoenablesDefaultLighting = true
+        return renderer.snapshot(atTime: 0, with: size, antialiasingMode: .multisampling4X)
+    }
+
+    private static func rebuild(_ c: Coordinator, _ plan: KitchenPlan, _ selected: UUID?, solid: Bool = false) {
         c.shown = plan
         c.picked = selected
         for child in c.world.childNodes { child.removeFromParentNode() }
@@ -116,7 +185,7 @@ struct Room3DView: UIViewRepresentable {
         c.world.addChildNode(floorNode)
 
         // Walls, built from pieces so doors, passages and windows are real holes.
-        let wallMat = material(UIColor(white: 0.86, alpha: 1), alpha: 0.55)
+        let wallMat = material(UIColor(white: 0.86, alpha: 1), alpha: solid ? 1 : 0.55)
         let glass = material(UIColor(red: 0.55, green: 0.80, blue: 0.95, alpha: 1), alpha: 0.35)
         let thick = 100.0
         for w in 0..<plan.wallCount {

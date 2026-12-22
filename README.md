@@ -29,6 +29,18 @@ walls, openings and fixtures in millimetres, each marked as written on the drawi
 shows every number for you to confirm or correct before it creates the room (`Sources/SketchImport.swift`,
 `KitchenPlan.fromSketch` in `Sources/Kitchen.swift`). Square-cornered rooms only.
 
+AI designs and renders (`Sources/RoomDesign.swift`, server routes `/room-arrange` and `/room-render`):
+- "Generate a design for me" (a room's menu) sends the room and your wishes and gets up to three layouts.
+  New fixtures and appliances are real Home Depot Acapulco models at their real sizes, each layout comes
+  with a lighting recommendation, and each is run through the Checks tab's rules before it is shown. The
+  one you choose is saved as a new room.
+- "Render this room to scale": the phone draws the measured room as plain boxes from a spot you pick
+  (`Room3DView.guide`), and the image services turn that drawing into a realistic picture, so positions
+  and sizes follow the plan. Each product's own catalogue photo is sent as the reference to copy. Google's
+  and OpenAI's image models both answer when the server has both keys, to compare.
+- "Design on a photo of the room" needs no plan: the server picks the models from a shortlist and edits
+  the photo. Any model used can be swapped and the picture made again with the same layout. Not to scale.
+
 Product catalogue: `tools/hd_catalog.py` reads The Home Depot México's public product search for
 its two Acapulco stores and writes `Sources/Catalog/homedepot-acapulco.json` (bundled in the app):
 tubs, shower enclosures, toilets, vanities, sinks, stoves, cooktops, hoods, fridges and washers

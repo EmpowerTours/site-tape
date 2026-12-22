@@ -1385,3 +1385,141 @@ extension KitchenPlan {
         return plan
     }
 }
+
+// MARK: the room as sent to the design server, and layouts that come back
+
+struct BriefWall: Codable, Equatable {
+    var length: Double
+    /// The walls that meet this one at its left and right ends, seen from inside.
+    var leftNeighbour: Int?
+    var rightNeighbour: Int?
+}
+
+struct BriefOpening: Codable, Equatable {
+    var kind: String
+    var wall: Int
+    var offset: Double
+    var width: Double
+    var sill: Double
+    var height: Double
+}
+
+struct BriefService: Codable, Equatable {
+    var kind: String
+    var wall: Int
+    var offset: Double
+}
+
+/// An item with its real size. `wall` is -1 when it stands free.
+struct BriefItem: Codable, Equatable {
+    var id: String
+    var kind: String
+    var name: String
+    var sku: String
+    var wall: Int
+    var offset: Double
+    var width: Double
+    var depth: Double
+    var height: Double
+    var mount: Double
+}
+
+/// Everything about a room that a layout depends on, in millimetres.
+struct RoomBrief: Codable, Equatable {
+    var roomType: String
+    var ceiling: Double
+    var cooks: Int
+    var walls: [BriefWall]
+    var openings: [BriefOpening]
+    var services: [BriefService]
+    var items: [BriefItem]
+}
+
+/// One item of a proposed layout. `id` names an existing item, or is empty
+/// for a new one; `width` 0 means the kind's usual width.
+struct ArrangedItem: Codable, Equatable {
+    var id: String
+    var kind: String
+    var wall: Int
+    var offset: Double
+    var width: Double
+    var label: String
+    /// A store product chosen for a new item, or empty.
+    var sku: String = ""
+}
+
+struct ArrangedLayout: Codable, Equatable {
+    var title: String
+    var why: String
+    var items: [ArrangedItem]
+    /// Ids of existing items the layout leaves out.
+    var remove: [String]
+    /// Lighting recommended for this layout, one line each.
+    var lighting: [String] = []
+}
+
+extension KitchenPlan {
+    var brief: RoomBrief {
+        var walls: [BriefWall] = []
+        for w in 0..<wallCount {
+            walls.append(BriefWall(length: wallLength(w).rounded(),
+                                   leftNeighbour: neighbour(of: w, atLeft: true)?.wall,
+                                   rightNeighbour: neighbour(of: w, atLeft: false)?.wall))
+        }
+        return RoomBrief(
+            roomType: roomType.rawValue, ceiling: ceiling, cooks: cooks, walls: walls,
+            openings: openings.map { BriefOpening(kind: $0.kind.rawValue, wall: $0.wall, offset: $0.offset.rounded(),
+                                                  width: $0.width.rounded(), sill: $0.sill, height: $0.height) },
+            services: services.map { BriefService(kind: $0.kind.rawValue, wall: $0.wall, offset: $0.offset.rounded()) },
+            items: items.map { BriefItem(id: $0.id.uuidString, kind: $0.kind.rawValue, name: $0.title,
+                                         sku: $0.product?.sku ?? "", wall: $0.wall ?? -1, offset: $0.offset.rounded(),
+                                         width: $0.width, depth: $0.depth, height: $0.height, mount: $0.mount) })
+    }
+
+    /// A copy of this room laid out as proposed. Existing items keep their
+    /// sizes and products and only move; an offset that would run past the
+    /// wall's end is pulled back to fit. The copy is a new room: this one is
+    /// left as it was. `products` gives, by SKU, an item of the right size
+    /// and name for each store product a new item may be.
+    func applying(_ layout: ArrangedLayout, name: String, products: [String: KItem] = [:]) -> KitchenPlan {
+        var p = self
+        p.id = UUID()
+        p.name = name
+        p.createdAt = Date()
+        let gone = Set(layout.remove)
+        p.items.removeAll { gone.contains($0.id.uuidString) }
+        var middle = P2(0, 0)
+        for c in corners { middle += c }
+        if !corners.isEmpty { middle /= Double(corners.count) }
+
+        func fitted(_ wall: Int, _ offset: Double, _ width: Double) -> Double {
+            max(0, min(offset, wallLength(wall) - width))
+        }
+        for a in layout.items {
+            let onWall = a.wall >= 0 && a.wall < wallCount
+            if let i = p.items.firstIndex(where: { $0.id.uuidString == a.id }) {
+                if onWall {
+                    p.items[i].wall = a.wall
+                    p.items[i].offset = fitted(a.wall, a.offset, p.items[i].width)
+                } else if p.items[i].wall != nil {
+                    p.items[i].wall = nil
+                    p.items[i].centre = middle
+                }
+            } else if a.id.isEmpty {
+                var it = KItem(kind: KItemKind(rawValue: a.kind) ?? .other, wall: onWall ? a.wall : nil)
+                if let real = products[a.sku] {
+                    // A real product: its own size, name and store reference.
+                    it = real
+                    it.id = UUID()
+                    it.wall = onWall ? a.wall : nil
+                } else {
+                    if a.width > 0 { it.width = a.width }
+                    it.name = a.label
+                }
+                if onWall { it.offset = fitted(a.wall, a.offset, it.width) } else { it.centre = middle }
+                p.items.append(it)
+            }
+        }
+        return p
+    }
+}

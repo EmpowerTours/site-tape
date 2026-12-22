@@ -209,7 +209,8 @@ def main() -> int:
                 it = items.setdefault(iid, dict(id=iid, kind=kind, sku=str(r.get("partNumber", "")),
                                                 name=str(r.get("name", "")).strip(), brand=str(r.get("manufacturer", "")).strip(),
                                                 url=SITE + str((r.get("seo") or {}).get("href", "")),
-                                                image=(SITE + str(r["thumbnail"])) if r.get("thumbnail") else None, stores={}))
+                                                # The path the API gives 404s; this is where the product page loads its large photo from.
+                                                image="https://cdn.homedepot.com.mx/productos/{0}/{0}-z.jpg".format(r.get("partNumber", "")), stores={}))
                 price = r.get(f"x_prices.{store['id']}.mxn")
                 stock = r.get(f"inventories.{store['locId']}.quantity")
                 it["stores"][store["id"]] = dict(
