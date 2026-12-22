@@ -41,6 +41,16 @@ AI designs and renders (`Sources/RoomDesign.swift`, server routes `/room-arrange
 - "Design on a photo of the room" needs no plan: the server picks the models from a shortlist and edits
   the photo. Any model used can be swapped and the picture made again with the same layout. Not to scale.
 
+Tiles (`Sources/Tiles.swift`, room menu "Floor and wall tiles"): optional for each surface. Pick a real
+Interceramic tile for the floor, the walls, both or neither; the app works out the square metres (walls less
+doors and windows, up to the height you set), adds the maker's allowance for cuts, rounds up to whole boxes
+and prices them. A chosen tile goes into the exported list and into the to-scale render at its true size.
+
+More stores: `tools/liverpool_catalog.py` (appliances, national price, no per-store stock) and
+`tools/interceramic_tiles.py` (tiles, priced and stocked for the Chilpancingo and Acapulco areas) write
+`Sources/Catalog/liverpool-guerrero.json` and `interceramic-tiles.json`. Interceramic's fixtures are not read:
+their sizes are published only inside PDF sheets.
+
 Product catalogue: `tools/hd_catalog.py` reads The Home Depot México's public product search for
 its two Acapulco stores and writes `Sources/Catalog/homedepot-acapulco.json` (bundled in the app):
 tubs, shower enclosures, toilets, vanities, sinks, stoves, cooktops, hoods, fridges and washers

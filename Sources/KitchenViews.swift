@@ -310,6 +310,7 @@ private struct KitchenEditorBody: View {
     let addPlan: (KitchenPlan) -> Void
     @State private var showArrange = false
     @State private var showRender = false
+    @State private var showTiles = false
     @State private var savedNote: String?
     @State private var tab = Tab.plan
     @State private var wall = 0
@@ -384,6 +385,7 @@ private struct KitchenEditorBody: View {
             }
         }
         .sheet(isPresented: $showRender) { RenderScreen(plan: plan) }
+        .sheet(isPresented: $showTiles) { TilesScreen(plan: $plan) }
         .alert("Layout saved", isPresented: Binding(get: { savedNote != nil }, set: { if !$0 { savedNote = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {
@@ -455,6 +457,7 @@ private struct KitchenEditorBody: View {
             Divider()
             Button { showArrange = true } label: { Label("Generate a design for me", systemImage: "wand.and.stars") }
             Button { showRender = true } label: { Label("Render this room to scale", systemImage: "photo.artframe") }
+            Button { showTiles = true } label: { Label("Floor and wall tiles", systemImage: "square.grid.3x3") }
         } label: {
             Image(systemName: "ellipsis.circle")
         }
@@ -1075,7 +1078,7 @@ private struct ItemSheet: View {
                             Link(destination: link) { Label("Open its product page", systemImage: "safari") }
                         }
                     }
-                    ForEach(Catalog.shared?.stores ?? []) { shop in
+                    ForEach(Catalog.shared.map { c in c.items.first { $0.sku == p.sku }.map(c.shops(for:)) ?? c.stores } ?? []) { shop in
                         if let tel = shop.telURL {
                             Link(destination: tel) { Label("Call \(shop.name) · \(shop.phone)", systemImage: "phone") }
                         }
@@ -1321,7 +1324,10 @@ struct CatalogSheet: View {
         var parts: [String] = []
         for shop in catalog.stores {
             guard let offer = p.stores[shop.id] else { continue }
-            let n = offer.stock ?? 0
+            guard let n = offer.stock else {
+                parts.append("\(shop.name): stock not published, call first")
+                continue
+            }
             parts.append("\(shop.name): \(n > 0 ? "\(n) in stock" : "order only")")
         }
         return parts.isEmpty ? "Not listed at either store" : parts.joined(separator: " · ")

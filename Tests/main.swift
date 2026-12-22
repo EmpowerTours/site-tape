@@ -608,6 +608,39 @@ if let back = try? JSONDecoder().decode(KProductRef.self, from: Data(kOldProduct
 } else {
     expect("parts: a product saved before parts existed still reads", false, true)
 }
+// Tiles. The room is 3.00 x 2.40 m, ceiling 2400, with one door 800 wide and 2000 high.
+var kTiled = kArr
+expectD("tiles: floor area, 3.0 x 2.4", kTiled.floorSquareMetres, 7.2)
+// Walls: perimeter 10.8 m x 2.4 m = 25.92, less the door 0.8 x 2.0 = 1.6.
+expectD("tiles: wall area to the ceiling, less the door", kTiled.wallSquareMetres, 24.32)
+kTiled.wallTileHeight = 1200
+// To 1.2 m: 10.8 x 1.2 = 12.96, less the door's lower 1.2 m, 0.8 x 1.2 = 0.96.
+expectD("tiles: wall area to 1.2 m", kTiled.wallSquareMetres, 12.0)
+kTiled.openings.append(KOpening(kind: .window, wall: 0, offset: 500, width: 1000, sill: 1000, height: 1000))
+// A window 1000 wide from 1000 to 2000 high: only its lowest 200 falls inside the tiled 1.2 m, 1.0 x 0.2.
+expectD("tiles: only the part of a window inside the tiled band comes off", kTiled.wallSquareMetres, 11.8)
+let kTile = KTile(sku: "8545", name: "Revival Ivory", url: "u", image: "", widthMM: 900, lengthMM: 1800, boxM2: 1.62, waste: 0.05, priceMXN: 2104.38, readAt: "")
+// 7.2 m² + 5 % = 7.56 m²; 7.56 / 1.62 = 4.67, so 5 boxes covering 8.1 m², 5 x 2104.38 = 10521.90.
+let kNeed = KitchenPlan.need(of: kTile, for: 7.2)
+expect("tiles: boxes are rounded up", kNeed.boxes == 5, true)
+expectD("tiles: area with the allowance", kNeed.areaToBuy, 7.56)
+expectD("tiles: what the boxes cover", kNeed.boxesArea, 8.1)
+expectD("tiles: cost", kNeed.cost ?? 0, 10521.9)
+// Exactly two boxes' worth needs two boxes, not three: 3.24 m² at no allowance.
+var kExact = kTile
+kExact.waste = 0
+expect("tiles: an exact fit is not rounded up again", KitchenPlan.need(of: kExact, for: 3.24).boxes == 2, true)
+// No published allowance: the usual 10 %. 7.2 x 1.1 = 7.92 / 1.62 = 4.89, 5 boxes.
+kExact.waste = nil
+expect("tiles: the usual allowance when the maker gives none", KitchenPlan.need(of: kExact, for: 7.2).waste == 0.10, true)
+expect("tiles: none chosen means none to buy", kArr.floorTileNeed == nil && kArr.brief.floorTile == nil, true)
+kTiled.floorTile = kTile
+expect("tiles: the floor tile is in the list with its boxes", kTiled.csv().contains("\"Revival Ivory\",floor,\"90 × 180 cm\",7.20,5,5,1.62,8545,2104.38,10521.90,u"), true)
+expect("tiles: and goes to the server", kTiled.brief.floorTile?.sku == "8545" && kTiled.brief.wallTile == nil, true)
+if let stored = try? JSONEncoder().encode(kArr), var text = String(data: stored, encoding: .utf8) {
+    text = text.replacingOccurrences(of: "\"floorTile\"", with: "\"x\"")
+    expect("tiles: a room saved before tiles still loads", (try? JSONDecoder().decode(KitchenPlan.self, from: Data(text.utf8))) != nil, true)
+}
 // A new item that names a store product takes that product's real size and reference.
 var kArrTub = KItem(kind: .tub, wall: nil)
 kArrTub.width = 1524
