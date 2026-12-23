@@ -292,7 +292,12 @@ struct KitchenEditor: View {
 
     var body: some View {
         if let i = kitchens.index(of: planID) {
-            KitchenEditorBody(plan: $kitchens.plans[i], addPlan: { _ = kitchens.add($0) })
+            KitchenEditorBody(plan: $kitchens.plans[i], addPlan: { _ = kitchens.add($0) },
+                              addPicture: { id, picture in
+                                  if let j = kitchens.index(of: id) {
+                                      kitchens.plans[j].pictures = (kitchens.plans[j].pictures ?? []) + [picture]
+                                  }
+                              })
         } else {
             Text("This room was deleted.").foregroundStyle(.secondary)
         }
@@ -308,6 +313,8 @@ private struct KitchenEditorBody: View {
     @Binding var plan: KitchenPlan
     /// Saves a proposed layout as a room of its own.
     let addPlan: (KitchenPlan) -> Void
+    /// Adds a kept picture to a room saved earlier.
+    let addPicture: (UUID, KPicture) -> Void
     @State private var showArrange = false
     @State private var showRender = false
     @State private var showTiles = false
@@ -369,7 +376,13 @@ private struct KitchenEditorBody: View {
                     Button { showArrange = true } label: {
                         Label("Generate a design", systemImage: "wand.and.stars").frame(maxWidth: .infinity)
                     }
+                    if Catalog.shared != nil {
+                        Button { showCatalog = true } label: {
+                            Label("Store products", systemImage: "cart").frame(maxWidth: .infinity)
+                        }
+                    }
                 }
+                .labelStyle(.titleOnly)
                 .buttonStyle(.bordered)
                 .font(.footnote)
                 .padding(.horizontal)
@@ -398,12 +411,11 @@ private struct KitchenEditorBody: View {
         }
         .sheet(isPresented: $showShare) { ShareSheet(items: shareItems) }
         .sheet(isPresented: $showArrange) {
-            ArrangeScreen(plan: plan) { chosen in
-                addPlan(chosen)
-                savedNote = "Saved as a new room, \"\(chosen.name)\". This room is unchanged. Go back to the list to open the new one."
-            }
+            ArrangeScreen(plan: plan, onUse: { addPlan($0) }, onPicture: addPicture)
         }
-        .sheet(isPresented: $showRender) { RenderScreen(plan: plan) }
+        .sheet(isPresented: $showRender) {
+            RenderScreen(plan: plan) { picture in plan.pictures = (plan.pictures ?? []) + [picture] }
+        }
         .sheet(isPresented: $showTiles) { TilesScreen(plan: $plan) }
         .sheet(isPresented: $showDrawing) {
             SketchImportScreen(onto: plan) { merged in
@@ -1043,6 +1055,42 @@ private struct KitchenEditorBody: View {
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
+                }
+            }
+            if plan.items.contains(where: { $0.product != nil }) {
+                Section {
+                    PlanProductRows(items: plan.items.filter { $0.product != nil })
+                }
+            }
+            if let pictures = plan.pictures, !pictures.isEmpty {
+                Section {
+                    ForEach(pictures) { picture in
+                        if let image = RoomPictures.image(picture) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Image(uiImage: image)
+                                    .resizable()
+                                    .scaledToFit()
+                                    .frame(maxWidth: .infinity)
+                                Text("Made by \(picture.by), \(picture.madeAt.formatted(date: .abbreviated, time: .shortened))")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                HStack(spacing: 18) {
+                                    ShareLink(item: Image(uiImage: image),
+                                              preview: SharePreview("Room design", image: Image(uiImage: image))) {
+                                        Text("Share")
+                                    }
+                                    Button("Delete", role: .destructive) {
+                                        RoomPictures.delete(picture)
+                                        plan.pictures?.removeAll { $0.id == picture.id }
+                                    }
+                                }
+                                .font(.subheadline)
+                                .buttonStyle(.borderless)
+                            }
+                        }
+                    }
+                } header: {
+                    Text("Pictures of this design")
                 }
             }
             Section {

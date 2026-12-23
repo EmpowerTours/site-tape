@@ -165,6 +165,15 @@ struct KProductRef: Codable, Equatable {
     var image: String? = nil
 }
 
+/// A rendered picture kept with a room: a file in the app's pictures folder.
+struct KPicture: Codable, Equatable, Identifiable {
+    var file: String
+    /// The image service that made it.
+    var by: String
+    var madeAt = Date()
+    var id: String { file }
+}
+
 /// A real floor or wall tile, as its maker sells it.
 struct KTile: Codable, Equatable {
     var sku: String
@@ -317,6 +326,8 @@ struct KitchenPlan: Identifiable, Codable, Equatable {
     var wallTile: KTile?
     /// How high the wall tile goes, from the floor. nil = to the ceiling.
     var wallTileHeight: Double?
+    /// Rendered pictures kept with this room. Optional so rooms saved before this still load.
+    var pictures: [KPicture]?
 
     init(name: String, corners: [P2], closed: Bool) {
         self.name = name
@@ -1737,6 +1748,7 @@ extension KitchenPlan {
         p.id = UUID()
         p.name = name
         p.createdAt = Date()
+        p.pictures = nil
         let gone = Set(layout.remove)
         p.items.removeAll { gone.contains($0.id.uuidString) }
         var middle = P2(0, 0)

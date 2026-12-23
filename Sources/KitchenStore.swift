@@ -28,7 +28,15 @@ final class KitchenStore: ObservableObject {
         return p.id
     }
 
+    /// Where rendered pictures kept with rooms are stored.
+    static let picturesDirectory: URL = FileManager.default
+        .urls(for: .documentDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("room-pictures", isDirectory: true)
+
     func delete(_ id: UUID) {
+        for picture in plans.first(where: { $0.id == id })?.pictures ?? [] {
+            try? FileManager.default.removeItem(at: Self.picturesDirectory.appendingPathComponent(picture.file))
+        }
         plans.removeAll { $0.id == id }
     }
 

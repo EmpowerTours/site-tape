@@ -199,20 +199,42 @@ struct PhotoSource: View {
 /// started from is not changed.
 struct ArrangeScreen: View {
     let plan: KitchenPlan
+    /// Saves a design as a room of its own.
     let onUse: (KitchenPlan) -> Void
+    /// Adds a picture to a design that was already saved as a room.
+    var onPicture: (UUID, KPicture) -> Void = { _, _ in }
     @Environment(\.dismiss) private var dismiss
-    @State private var wishes = ""
-    @State private var layouts: [ArrangedLayout] = []
-    @State private var busy = false
-    @State private var problem: String?
-    /// The suggested layout being looked at in 3D.
-    @State private var viewing: KitchenPlan?
 
-    /// Store products the server may use for new fixtures and appliances.
-    private var offered: [CatalogItem] { Catalog.shared?.candidates(for: plan.roomType) ?? [] }
+    /// One suggestion, as the room it would be.
+    struct Design: Identifiable {
+        let id = UUID()
+        let layout: ArrangedLayout
+        var plan: KitchenPlan
+        var saved = false
+    }
+
+    @State private var wishes = ""
+    @State private var designs: [Design] = []
+    @State private var busy = false
+    @State private var stage = ""
+    @State private var problem: String?
+    /// The design being looked at in 3D.
+    @State private var viewing: KitchenPlan?
+    /// The design being rendered to scale.
+    @State private var rendering: UUID?
+
+    /// Store products the server may use: only those that can physically go
+    /// in this room, in several sizes of each kind.
+    private var offered: [CatalogItem] {
+        var longest = 0.0
+        for w in 0..<plan.wallCount { longest = max(longest, plan.wallLength(w)) }
+        let box = plan.extent
+        let shorter = plan.closed ? min(box.hi.x - box.lo.x, box.hi.y - box.lo.y) : 0
+        return Catalog.shared?.candidates(for: plan.roomType, maxWidth: longest, maxDepth: shorter) ?? []
+    }
 
     /// Those products as items at their real sizes, by SKU.
-    private var products: [String: KItem] {
+    private func sized(_ offered: [CatalogItem]) -> [String: KItem] {
         var out: [String: KItem] = [:]
         let readAt = Catalog.shared?.readAt ?? ""
         for p in offered {
@@ -228,6 +250,10 @@ struct ArrangeScreen: View {
         return out
     }
 
+    private static func errors(_ plan: KitchenPlan) -> [String] {
+        plan.issues().filter { $0.level == .error }.map(\.text)
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -237,7 +263,7 @@ struct ArrangeScreen: View {
                 } header: {
                     Text("What you want")
                 } footer: {
-                    Text("Optional. For example: \"regadera en lugar de la tina, lavabo doble, que la taza no se vea desde la puerta\". Doors, windows and walls stay where they are. What is already in the room keeps its size; what is added comes from Home Depot Acapulco at its real size, and you can swap any of it afterwards.")
+                    Text("Optional. For example: \"regadera en lugar de la tina, lavabo doble, que la taza no se vea desde la puerta\". Doors, windows and walls stay where they are, at the room's measured sizes. What you placed or drew keeps its place unless you ask otherwise; fixtures and appliances become real store models chosen to fit where they go, and you can swap any of them afterwards.")
                 }
                 Section {
                     Button {
@@ -246,10 +272,10 @@ struct ArrangeScreen: View {
                         if busy {
                             HStack(spacing: 10) {
                                 ProgressView()
-                                Text("Working out layouts. This can take a minute.")
+                                Text(stage)
                             }
                         } else {
-                            Label(layouts.isEmpty ? "Generate a design for me" : "Generate again", systemImage: "wand.and.stars")
+                            Label(designs.isEmpty ? "Generate a design for me" : "Generate again", systemImage: "wand.and.stars")
                         }
                     }
                     .disabled(busy || plan.wallCount == 0)
@@ -257,10 +283,10 @@ struct ArrangeScreen: View {
                         Text(problem).foregroundStyle(.red)
                     }
                 } footer: {
-                    Text("The room and your words are sent to the EmpowerTours server and to Anthropic's Claude. Every suggestion is then checked here against the same rules as the Checks tab.")
+                    Text("The room and your words are sent to the EmpowerTours server and to Anthropic's Claude. Every suggestion is then checked here against the same rules as the Checks tab; if something does not fit, the designs are corrected once before you see them. Each design you save becomes a room of its own in the rooms list, with its product list and any picture you keep.")
                 }
-                ForEach(Array(layouts.enumerated()), id: \.offset) { _, layout in
-                    option(layout)
+                ForEach(designs) { design in
+                    option(design)
                 }
             }
             .navigationTitle("Design this room")
@@ -274,7 +300,7 @@ struct ArrangeScreen: View {
                         if let viewing {
                             Room3DView(plan: viewing, selected: nil)
                         }
-                        Text("Drag to turn, pinch to zoom, two fingers to move. Boxes are the real sizes, not pictures of the products.")
+                        Text("Drag to turn, pinch to zoom, two fingers to move. Everything is at its real size.")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
@@ -287,11 +313,16 @@ struct ArrangeScreen: View {
                     }
                 }
             }
+            .sheet(isPresented: Binding(get: { rendering != nil }, set: { if !$0 { rendering = nil } })) {
+                if let design = designs.first(where: { $0.id == rendering }) {
+                    RenderScreen(plan: design.plan) { picture in keep(picture, in: design.id) }
+                }
+            }
         }
     }
 
-    @ViewBuilder private func option(_ layout: ArrangedLayout) -> some View {
-        let candidate = plan.applying(layout, name: "\(plan.name) · \(layout.title)", products: products)
+    @ViewBuilder private func option(_ design: Design) -> some View {
+        let candidate = design.plan
         let found = candidate.issues()
         let errors = found.filter { $0.level == .error }
         let warnings = found.filter { $0.level == .warning }
@@ -301,24 +332,11 @@ struct ArrangeScreen: View {
                               dark: true, zoom: 1, pan: .zero)
                 .frame(height: 220)
                 .allowsHitTesting(false)
-            if !layout.why.isEmpty {
-                Text(layout.why).font(.subheadline)
-            }
-            let real = candidate.items.filter { item in item.product != nil && !plan.items.contains { $0.id == item.id } }
-            if !real.isEmpty {
-                Text("Home Depot models: " + real.map(\.title).joined(separator: ", "))
-                    .font(.footnote)
-            }
-            if !layout.lighting.isEmpty {
-                VStack(alignment: .leading, spacing: 3) {
-                    Label("Lighting", systemImage: "lightbulb").font(.footnote.weight(.semibold))
-                    ForEach(Array(layout.lighting.enumerated()), id: \.offset) { _, line in
-                        Text("• " + line).font(.footnote).foregroundStyle(.secondary)
-                    }
-                }
+            if !design.layout.why.isEmpty {
+                Text(design.layout.why).font(.subheadline)
             }
             if errors.isEmpty && warnings.isEmpty {
-                Label("Passes every check", systemImage: "checkmark.circle")
+                Label("Everything fits and passes every check", systemImage: "checkmark.circle")
                     .foregroundStyle(.green)
             } else {
                 Label("\(errors.count) error\(errors.count == 1 ? "" : "s"), \(warnings.count) warning\(warnings.count == 1 ? "" : "s")",
@@ -328,42 +346,167 @@ struct ArrangeScreen: View {
                     Text(issue.text).font(.footnote).foregroundStyle(.secondary)
                 }
             }
+            PlanProductRows(items: candidate.items.filter { $0.product != nil })
+            if !design.layout.lighting.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    Label("Lighting", systemImage: "lightbulb").font(.footnote.weight(.semibold))
+                    ForEach(Array(design.layout.lighting.enumerated()), id: \.offset) { _, line in
+                        Text("• " + line).font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+            }
             Button {
                 viewing = candidate
             } label: {
                 Label("View in 3D", systemImage: "cube")
             }
             Button {
-                onUse(candidate)
-                dismiss()
+                rendering = design.id
             } label: {
-                Label("Save as a new room", systemImage: "plus.square.on.square")
+                Label("Render this design to scale", systemImage: "photo.artframe")
             }
+            Button {
+                save(design.id)
+            } label: {
+                Label(design.saved ? "Saved as a room" : "Save this design as a room",
+                      systemImage: design.saved ? "checkmark.circle" : "plus.square.on.square")
+            }
+            .disabled(design.saved)
         } header: {
-            Text(layout.title)
+            Text(design.layout.title)
+        }
+    }
+
+    private func save(_ id: UUID) {
+        guard let i = designs.firstIndex(where: { $0.id == id }), !designs[i].saved else { return }
+        onUse(designs[i].plan)
+        designs[i].saved = true
+    }
+
+    /// A rendered picture kept: it goes with the design, which is saved as a room if it was not yet.
+    private func keep(_ picture: KPicture, in id: UUID) {
+        guard let i = designs.firstIndex(where: { $0.id == id }) else { return }
+        designs[i].plan.pictures = (designs[i].plan.pictures ?? []) + [picture]
+        if designs[i].saved {
+            onPicture(designs[i].plan.id, picture)
+        } else {
+            onUse(designs[i].plan)
+            designs[i].saved = true
         }
     }
 
     private func ask() {
         busy = true
         problem = nil
+        stage = "Working out layouts. This can take a minute."
         // What the checks found wrong with the last suggestions goes back with the request.
         var avoid: [String] = []
-        for layout in layouts {
-            for issue in plan.applying(layout, name: "", products: products).issues() where issue.level == .error && !avoid.contains(issue.text) {
-                avoid.append(issue.text)
-            }
+        for design in designs {
+            for text in Self.errors(design.plan) where !avoid.contains(text) { avoid.append(text) }
         }
         let said = wishes
-        let known = Array(avoid.prefix(10))
+        let room = plan
+        let items = offered
+        let real = sized(items)
         Task { @MainActor in
             do {
-                layouts = try await DesignService.arrange(plan, wishes: said, avoid: known, candidates: offered)
+                var made: [Design] = []
+                let first = try await DesignService.arrange(room, wishes: said, avoid: Array(avoid.prefix(10)), candidates: items)
+                for layout in first {
+                    made.append(Design(layout: layout, plan: room.applying(layout, name: "\(room.name) · \(layout.title)", products: real)))
+                }
+                // Anything that does not fit goes back once, so the designs shown are the corrected ones.
+                var wrong: [String] = []
+                for design in made {
+                    for text in Self.errors(design.plan) where !wrong.contains(text) { wrong.append(text) }
+                }
+                if !wrong.isEmpty {
+                    stage = "Some things did not fit. Correcting the designs."
+                    if let second = try? await DesignService.arrange(room, wishes: said, avoid: Array(wrong.prefix(12)), candidates: items) {
+                        for layout in second {
+                            made.append(Design(layout: layout, plan: room.applying(layout, name: "\(room.name) · \(layout.title)", products: real)))
+                        }
+                    }
+                }
+                var ranked: [(count: Int, design: Design)] = []
+                for design in made { ranked.append((Self.errors(design.plan).count, design)) }
+                ranked.sort { $0.count < $1.count }
+                designs = ranked.prefix(3).map { $0.design }
             } catch {
                 problem = error.localizedDescription
             }
             busy = false
         }
+    }
+}
+
+/// The store products in a room: size, price and a link to each product page, with the total.
+struct PlanProductRows: View {
+    let items: [KItem]
+
+    private func cm(_ mm: Double) -> String {
+        let v = (mm / 10 * 10).rounded() / 10
+        return abs(v - v.rounded()) < 0.05 ? String(Int(v.rounded())) : String(format: "%.1f", v)
+    }
+
+    private func facts(_ item: KItem) -> String {
+        var text = "\(cm(item.width)) × \(cm(item.depth)) × \(cm(item.height)) cm"
+        if let price = item.product?.priceMXN {
+            text += " · $\(Int(price.rounded())) MXN"
+        }
+        if let sku = item.product?.sku {
+            text += " · SKU \(sku)"
+        }
+        return text
+    }
+
+    var body: some View {
+        if !items.isEmpty {
+            Label("Store products", systemImage: "cart").font(.footnote.weight(.semibold))
+            ForEach(items) { item in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.product?.name.capitalized ?? item.title).font(.footnote.weight(.semibold))
+                    Text(facts(item))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    if let link = item.product?.url, let url = URL(string: link) {
+                        Link("Product page", destination: url)
+                            .font(.caption)
+                            .buttonStyle(.borderless)
+                    }
+                }
+            }
+            let total = items.compactMap { $0.product?.priceMXN }.reduce(0, +)
+            if total > 0 {
+                Text("Products total: $\(Int(total.rounded())) MXN at the prices last read. Call the store to confirm price and stock.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+/// Rendered pictures kept with rooms, as files in the app's documents.
+enum RoomPictures {
+    static func save(_ image: UIImage, by: String) -> KPicture? {
+        guard let data = image.jpegData(compressionQuality: 0.9) else { return nil }
+        let folder = KitchenStore.picturesDirectory
+        let file = UUID().uuidString + ".jpg"
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try data.write(to: folder.appendingPathComponent(file), options: .atomic)
+        } catch {
+            return nil
+        }
+        return KPicture(file: file, by: by)
+    }
+
+    static func image(_ picture: KPicture) -> UIImage? {
+        UIImage(contentsOfFile: KitchenStore.picturesDirectory.appendingPathComponent(picture.file).path)
+    }
+
+    static func delete(_ picture: KPicture) {
+        try? FileManager.default.removeItem(at: KitchenStore.picturesDirectory.appendingPathComponent(picture.file))
     }
 }
 
@@ -375,7 +518,11 @@ struct ArrangeScreen: View {
 /// swapped for another and the picture made again with the same layout.
 struct RenderScreen: View {
     let plan: KitchenPlan?
+    /// Keeps a picture with the room it shows. nil when there is no room to keep it with.
+    var onKeep: ((KPicture) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
+    /// The services whose picture of the current result was kept.
+    @State private var kept: Set<String> = []
     @State private var photo: UIImage?
     @State private var viewID = 0
     /// The to-scale drawing for the chosen spot, kept so typing does not redraw it.
@@ -403,6 +550,20 @@ struct RenderScreen: View {
                                       preview: SharePreview("Room design", image: Image(uiImage: picture.image))) {
                                 Label("Save or share this picture", systemImage: "square.and.arrow.up")
                             }
+                            if let onKeep {
+                                Button {
+                                    if let saved = RoomPictures.save(picture.image, by: picture.by) {
+                                        onKeep(saved)
+                                        kept.insert(picture.by)
+                                    } else {
+                                        problem = "The picture could not be saved on this phone."
+                                    }
+                                } label: {
+                                    Label(kept.contains(picture.by) ? "Kept with this room" : "Keep this picture with the room",
+                                          systemImage: kept.contains(picture.by) ? "checkmark.circle" : "tray.and.arrow.down")
+                                }
+                                .disabled(kept.contains(picture.by))
+                            }
                         } header: {
                             Text("Made by \(picture.by)")
                         }
@@ -425,6 +586,13 @@ struct RenderScreen: View {
                         }
                     }
                     if plan == nil { products }
+                    if let plan, plan.items.contains(where: { $0.product != nil }) {
+                        Section {
+                            PlanProductRows(items: plan.items.filter { $0.product != nil })
+                        } header: {
+                            Text("In this picture")
+                        }
+                    }
                     if !result.notes.isEmpty {
                         Section("Notes") {
                             ForEach(Array(result.notes.enumerated()), id: \.offset) { _, note in
@@ -607,13 +775,14 @@ struct RenderScreen: View {
         let shot = photo
         let chosen = keepLayout ? used : []
         let keep = keepLayout ? (result?.instruction ?? "") : ""
-        let offered = plan == nil && !keepLayout ? (Catalog.shared?.candidates(for: room) ?? []) : []
+        let offered = plan == nil && !keepLayout ? (Catalog.shared?.candidates(for: room, perKind: 6) ?? []) : []
         Task { @MainActor in
             do {
                 let made = try await DesignService.render(photo: shot, plan: plan, guide: guide, view: seen,
                                                           room: room, wishes: said,
                                                           chosen: chosen, candidates: offered, keep: keep)
                 result = made
+                kept = []
                 let items = Catalog.shared?.items ?? []
                 used = made.used.compactMap { u in items.first { $0.sku == u.sku } }
                 changed = false
