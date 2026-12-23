@@ -77,8 +77,14 @@ struct SketchCamera: UIViewControllerRepresentable {
 /// shown number by number before anything is created: the person confirms
 /// or corrects what was read.
 struct SketchImportScreen: View {
+    /// A room already measured (scanned or typed). When set, the drawing's
+    /// fixtures are laid onto it and its walls are kept.
+    var onto: KitchenPlan? = nil
     /// Called with the finished plan, or nil when cancelled.
     let done: (KitchenPlan?) -> Void
+
+    @State private var drawn: KitchenPlan?
+    @State private var turn = 0
 
     @State private var image: UIImage?
     @State private var picked: PhotosPickerItem?
@@ -91,19 +97,33 @@ struct SketchImportScreen: View {
     var body: some View {
         NavigationStack {
             Form {
-                if reading != nil {
+                if let drawn, let onto {
+                    LaidOntoRoom(room: onto, drawing: drawn, turn: $turn)
+                } else if reading != nil {
                     SketchReview(reading: Binding(get: { reading ?? .empty }, set: { reading = $0 }))
                 } else {
                     capture
                 }
             }
-            .navigationTitle(reading == nil ? "Photo of a drawing" : "Check what was read")
+            .navigationTitle(drawn != nil ? "On the measured room" : reading == nil ? "Photo of a drawing" : "Check what was read")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { done(nil) }
                 }
-                if let reading {
+                if let drawn, let onto {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Add to room") { done(LaidOntoRoom.result(room: onto, drawing: drawn, turn: turn)) }
+                    }
+                } else if let reading, onto != nil {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Lay onto room") {
+                            turn = 0
+                            drawn = KitchenPlan.fromSketch(reading, name: "")
+                        }
+                        .disabled(KitchenPlan.fromSketch(reading, name: "") == nil)
+                    }
+                } else if let reading {
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Create room") {
                             let type = KRoomType(rawValue: reading.roomType) ?? .kitchen
@@ -155,7 +175,9 @@ struct SketchImportScreen: View {
         } header: {
             Text("The drawing")
         } footer: {
-            Text("Draw the room from above. Write each wall's length beside it, mark doors and windows, and write how far they are from a corner if you know. Photograph it straight on, in good light.")
+            Text(onto == nil
+                 ? "Draw the room from above. Write each wall's length beside it, mark doors and windows, and write how far they are from a corner if you know. Photograph it straight on, in good light."
+                 : "Draw this room from above with what you want in it, and mark its doors and windows so the drawing can be lined up with the measured room. The room keeps its measured walls; the drawing only says what goes where.")
         }
         Section {
             TextEditor(text: $words)
@@ -191,7 +213,7 @@ struct SketchImportScreen: View {
         guard let image else { return }
         busy = true
         problem = nil
-        let said = words
+        let said = onto.map { words + "\n\n" + $0.measuredHint } ?? words
         Task { @MainActor in
             do {
                 reading = try await SketchService.read(image: image, description: said)
@@ -199,6 +221,66 @@ struct SketchImportScreen: View {
                 problem = error.localizedDescription
             }
             busy = false
+        }
+    }
+}
+
+/// A drawing's fixtures shown on a measured room, with a button to turn the
+/// drawing when it was lined up the wrong way round.
+struct LaidOntoRoom: View {
+    let room: KitchenPlan
+    let drawing: KitchenPlan
+    /// How many times "turn" was tapped: steps through the four ways, best fit first.
+    @Binding var turn: Int
+
+    static func result(room: KitchenPlan, drawing: KitchenPlan, turn: Int) -> KitchenPlan {
+        let order = room.turnsByFit(for: drawing)
+        return room.taking(itemsOf: drawing, turns: order[((turn % 4) + 4) % 4])
+    }
+
+    var body: some View {
+        let merged = LaidOntoRoom.result(room: room, drawing: drawing, turn: turn)
+        let errors = merged.issues().filter { $0.level == .error }.count
+        Section {
+            KitchenPlanCanvas(plan: merged, selected: nil, flagged: [], dark: true, zoom: 1, pan: .zero)
+                .frame(height: 280)
+                .allowsHitTesting(false)
+            Button {
+                turn += 1
+            } label: {
+                Label("Turn the drawing a quarter turn", systemImage: "rotate.right")
+            }
+        } header: {
+            Text("\(drawing.items.count) from the drawing, on the measured walls")
+        } footer: {
+            Text("The walls, doors and windows are the measured room's. Each thing from the drawing keeps its size and goes to the nearest measured wall, at the same share of the way along. The drawing was lined up by its shape and its doors and windows: if it is the wrong way round, turn it."
+                 + (room.items.isEmpty ? "" : " What was already in the room is kept: delete what the new design replaces.")
+                 + (errors > 0 ? " \(errors) thing\(errors == 1 ? "" : "s") overlap or do not fit: move them on the plan afterwards." : ""))
+        }
+    }
+}
+
+/// A new scan of a room that so far only existed as a drawing: the drawing's
+/// fixtures on the scan's walls.
+struct ScanOntoDrawingSheet: View {
+    let scan: KitchenPlan
+    let drawing: KitchenPlan
+    let done: (KitchenPlan?) -> Void
+    @State private var turn = 0
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                LaidOntoRoom(room: scan, drawing: drawing, turn: $turn)
+            }
+            .navigationTitle("On the scanned room")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { done(nil) } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save as new room") { done(LaidOntoRoom.result(room: scan, drawing: drawing, turn: turn)) }
+                }
+            }
         }
     }
 }

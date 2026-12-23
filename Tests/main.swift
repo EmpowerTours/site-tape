@@ -559,6 +559,45 @@ if let data = #"{"roomType":"bathroom","walls":[{"direction":"right","length":24
     expect("sketch: the server's JSON decodes", false, true)
 }
 
+// A drawing laid onto a scanned room. The drawing: 3.00 x 2.40, a toilet on the
+// top wall, a free-standing table, a door in the bottom wall. The scan: 4.00 x 3.00.
+var kDrawn = KitchenPlan(name: "D", corners: [kp(0, 0), kp(3000, 0), kp(3000, 2400), kp(0, 2400)], closed: true)
+var kDrawnToilet = KItem(kind: .toilet, wall: 0, offset: 300)
+kDrawnToilet.width = 400
+var kDrawnTable = KItem(kind: .other, wall: nil)
+kDrawnTable.centre = kp(1500, 1200)
+kDrawn.items = [kDrawnToilet, kDrawnTable]
+kDrawn.openings = [KOpening(kind: .door, wall: 2, offset: 200, width: 800, sill: 0, height: 2000)]
+var kScanned = KitchenPlan(name: "S", corners: [kp(0, 0), kp(4000, 0), kp(4000, 3000), kp(0, 3000)], closed: true)
+kScanned.openings = [KOpening(kind: .door, wall: 2, offset: 267, width: 800, sill: 0, height: 2000)]
+var kScannedSink = KItem(kind: .vanity, wall: 1, offset: 0)
+kScannedSink.scanned = true
+kScanned.items = [kScannedSink]
+expect("lay: the drawing fits best unturned, its door near the scanned door", kScanned.turnsByFit(for: kDrawn).first == 0, true)
+do {
+    let laid = kScanned.taking(itemsOf: kDrawn, turns: 0)
+    expect("lay: the scanned walls and door are kept", laid.corners == kScanned.corners && laid.openings == kScanned.openings, true)
+    expect("lay: the scan's own item stays, two are added", Float(laid.items.count), 3)
+    let toilet = laid.items[1]
+    expect("lay: the toilet is a new item on the top wall", toilet.id != kDrawnToilet.id && toilet.wall == 0, true)
+    // Its middle was 500 of 3000 along; on 4000 that is 666.67, less half its width.
+    expectD("lay: at the same share of the longer wall", toilet.offset, 466.67)
+    expectD("lay: its size is kept", toilet.width, 400)
+    expect("lay: the table stays free, in the middle", laid.items[2].wall == nil && laid.items[2].centre == kp(2000, 1500), true)
+    // A quarter turn clockwise takes the top wall to the right-hand wall.
+    let turned = kScanned.taking(itemsOf: kDrawn, turns: 1)
+    expect("lay: turned, the toilet is on the right-hand wall", turned.items[1].wall == 1, true)
+    expectD("lay: 500 from that wall's start, less half its width", turned.items[1].offset, 300)
+}
+var kScannedSide = kScanned
+kScannedSide.openings = [KOpening(kind: .door, wall: 3, offset: 200, width: 800, sill: 0, height: 2000)]
+expect("lay: a door in the left wall turns the drawing a quarter", kScannedSide.turnsByFit(for: kDrawn).first == 1, true)
+var kWide = kDrawnToilet
+kWide.width = 9000
+kDrawn.items = [kWide]
+expectD("lay: an item wider than its wall starts at the wall's end", kScanned.taking(itemsOf: kDrawn, turns: 0).items[1].offset, 0)
+expect("lay: the hint lists the scanned walls", kScanned.measuredHint.contains("4000, 3000, 4000, 3000"), true)
+
 // What is sent to the design server, and a proposed layout applied to a room.
 // A 3.00 x 2.40 m room, walls clockwise from the top: 0 top, 1 right, 2 bottom, 3 left.
 var kArr = KitchenPlan(name: "Bath", corners: [kp(0, 0), kp(3000, 0), kp(3000, 2400), kp(0, 2400)], closed: true)

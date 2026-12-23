@@ -1491,6 +1491,108 @@ extension KitchenPlan {
     }
 }
 
+// MARK: a drawing laid onto a measured room
+
+extension KitchenPlan {
+    /// The lowest and highest corner.
+    var extent: (lo: P2, hi: P2) {
+        guard var lo = corners.first else { return (P2(0, 0), P2(0, 0)) }
+        var hi = lo
+        for c in corners {
+            lo = P2(min(lo.x, c.x), min(lo.y, c.y))
+            hi = P2(max(hi.x, c.x), max(hi.y, c.y))
+        }
+        return (lo, hi)
+    }
+
+    /// A point of `drawing` on this room's plan: the drawing is turned by
+    /// quarter turns clockwise, then stretched so its outline covers this
+    /// room's. A drawing is rarely to scale, so each direction is stretched
+    /// on its own.
+    func placed(_ p: P2, from drawing: KitchenPlan, turns: Int) -> P2 {
+        let d = drawing.extent, r = extent
+        var v = p - (d.lo + d.hi) / 2
+        var size = d.hi - d.lo
+        for _ in 0..<(((turns % 4) + 4) % 4) {
+            v = P2(-v.y, v.x)
+            size = P2(size.y, size.x)
+        }
+        let mine = r.hi - r.lo
+        let scale = P2(size.x > 1e-6 ? mine.x / size.x : 1, size.y > 1e-6 ? mine.y / size.y : 1)
+        return (r.lo + r.hi) / 2 + v * scale
+    }
+
+    /// The wall of this room nearest to a point, and how far along it.
+    func nearestWall(to p: P2) -> (wall: Int, along: Double)? {
+        var best: (wall: Int, along: Double, distance: Double)?
+        for i in 0..<wallCount {
+            let f = frame(i)
+            let t = max(0, min(f.along(p), f.length))
+            let distance = simd_length(p - f.point(t, 0))
+            if best == nil || distance < best!.distance { best = (i, t, distance) }
+        }
+        return best.map { ($0.wall, $0.along) }
+    }
+
+    /// This room with the drawing's fixtures and furniture added. The walls,
+    /// doors and windows stay this room's: they were measured. Each item
+    /// keeps its size and goes to the measured wall nearest to where the
+    /// drawing had it.
+    func taking(itemsOf drawing: KitchenPlan, turns: Int) -> KitchenPlan {
+        var out = self
+        for source in drawing.items {
+            var item = source
+            item.id = UUID()
+            item.scanned = false
+            if let w = source.wall, w < drawing.wallCount {
+                let at = placed(drawing.frame(w).point(source.offset + source.width / 2, 0), from: drawing, turns: turns)
+                guard let hit = nearestWall(to: at) else { continue }
+                let length = frame(hit.wall).length
+                item.wall = hit.wall
+                item.offset = max(0, min(hit.along - item.width / 2, length - item.width))
+            } else {
+                item.wall = nil
+                item.centre = placed(source.centre, from: drawing, turns: turns)
+            }
+            out.items.append(item)
+        }
+        return out
+    }
+
+    /// How badly the drawing, turned that way, disagrees with this room:
+    /// its proportions, and how far its doors and windows land from this
+    /// room's. Lower is better.
+    func mismatch(of drawing: KitchenPlan, turns: Int) -> Double {
+        let d = drawing.extent, r = extent
+        var size = d.hi - d.lo
+        if turns % 2 != 0 { size = P2(size.y, size.x) }
+        let mine = r.hi - r.lo
+        var total = 0.0
+        if size.x > 1, size.y > 1, mine.x > 1, mine.y > 1 {
+            total += abs(log((size.x / size.y) / (mine.x / mine.y))) * 1000
+        }
+        for o in drawing.openings {
+            guard let ends = drawing.footprintOf(o) else { continue }
+            let at = placed((ends.a + ends.b) / 2, from: drawing, turns: turns)
+            let same = openings.filter { $0.kind == o.kind }.compactMap { footprintOf($0) }
+            total += same.map { simd_length(($0.a + $0.b) / 2 - at) }.min() ?? 1000
+        }
+        return total
+    }
+
+    /// The four ways to turn the drawing, the best fit first.
+    func turnsByFit(for drawing: KitchenPlan) -> [Int] {
+        [0, 1, 2, 3].map { ($0, mismatch(of: drawing, turns: $0)) }.sorted { $0.1 < $1.1 }.map(\.0)
+    }
+
+    /// One line for the drawing reader: what the scan measured.
+    var measuredHint: String {
+        let lengths = (0..<wallCount).map { String(Int(frame($0).length.rounded())) }.joined(separator: ", ")
+        return "This room has also been measured by a scan. Its walls in order are, in millimetres: \(lengths). "
+            + "Where a number on the drawing is unclear, prefer a length from this list."
+    }
+}
+
 // MARK: the room as sent to the design server, and layouts that come back
 
 struct BriefWall: Codable, Equatable {
