@@ -360,6 +360,22 @@ private struct KitchenEditorBody: View {
             .padding(.horizontal)
             .padding(.vertical, 6)
 
+            // The two things most often wanted next, in plain sight instead of only in the menu.
+            if tab == .plan {
+                HStack(spacing: 8) {
+                    Button { showDrawing = true } label: {
+                        Label("Add a drawing", systemImage: "doc.viewfinder").frame(maxWidth: .infinity)
+                    }
+                    Button { showArrange = true } label: {
+                        Label("Generate a design", systemImage: "wand.and.stars").frame(maxWidth: .infinity)
+                    }
+                }
+                .buttonStyle(.bordered)
+                .font(.footnote)
+                .padding(.horizontal)
+                .padding(.bottom, 6)
+            }
+
             switch tab {
             case .plan: planTab(flagged)
             case .wall: wallTab(flagged)
