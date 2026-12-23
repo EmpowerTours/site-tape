@@ -252,6 +252,20 @@ struct KOpening: Identifiable, Codable, Equatable {
     var sill: Double
     var height: Double
     var scanned = false
+    /// For an arched door or window: how far below the top the curve starts.
+    /// nil or 0 is a square top. A room scan cannot see arches, so this is set by hand.
+    var arch: Double? = nil
+
+    /// The rise that is drawn: never more than half the width (a half circle) nor the height.
+    var archRise: Double { max(0, min(arch ?? 0, width / 2, height)) }
+
+    /// How high the opening is clear, above its own bottom, at `x` from its left edge.
+    func clearHeight(at x: Double) -> Double {
+        let rise = archRise, half = width / 2
+        guard rise > 0, half > 0 else { return height }
+        let t = min(1, abs(x - half) / half)
+        return height - rise + rise * (1 - t * t).squareRoot()
+    }
 }
 
 struct KService: Identifiable, Codable, Equatable {
@@ -1609,6 +1623,8 @@ struct BriefOpening: Codable, Equatable {
     var width: Double
     var sill: Double
     var height: Double
+    /// Its top is an arch, not square.
+    var arched = false
 }
 
 struct BriefService: Codable, Equatable {
@@ -1698,7 +1714,8 @@ extension KitchenPlan {
         return RoomBrief(
             roomType: roomType.rawValue, ceiling: ceiling, cooks: cooks, walls: walls,
             openings: openings.map { BriefOpening(kind: $0.kind.rawValue, wall: $0.wall, offset: $0.offset.rounded(),
-                                                  width: $0.width.rounded(), sill: $0.sill, height: $0.height) },
+                                                  width: $0.width.rounded(), sill: $0.sill, height: $0.height,
+                                                  arched: $0.archRise > 0) },
             services: services.map { BriefService(kind: $0.kind.rawValue, wall: $0.wall, offset: $0.offset.rounded()) },
             items: items.map { BriefItem(id: $0.id.uuidString, kind: $0.kind.rawValue, name: $0.title,
                                          sku: $0.product?.sku ?? "", wall: $0.wall ?? -1, offset: $0.offset.rounded(),

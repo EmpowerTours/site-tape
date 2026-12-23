@@ -1231,6 +1231,25 @@ private struct OpeningSheet: View {
                              : "Left is as you face the wall from inside the room.")
                     }
                     Section {
+                        Toggle("Arched top", isOn: Binding(
+                            get: { o.wrappedValue.archRise > 0 },
+                            set: { o.wrappedValue.arch = $0 ? o.wrappedValue.width / 2 : nil }))
+                        if o.wrappedValue.archRise > 0 {
+                            NumberField(label: "Curve starts below the top by", value: Binding(
+                                get: { o.wrappedValue.archRise },
+                                set: { o.wrappedValue.arch = max(0, $0) }))
+                            Button("Same arch for every door and window in this room") {
+                                let rise = o.wrappedValue.archRise, width = o.wrappedValue.width
+                                for j in plan.openings.indices where width > 0 {
+                                    // The same shape on each: the rise in proportion to its own width.
+                                    plan.openings[j].arch = plan.openings[j].width * rise / width
+                                }
+                            }
+                        }
+                    } footer: {
+                        Text("A room scan cannot see an arch: it reports every door and window as a rectangle, so mark arched ones here. Height is to the very top of the arch. A half circle starts half the width below the top; a flatter arch starts less.")
+                    }
+                    Section {
                         Button("Delete", role: .destructive) {
                             plan.openings.removeAll { $0.id == id }
                             dismiss()

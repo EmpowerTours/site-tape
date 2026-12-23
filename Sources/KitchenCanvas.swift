@@ -293,7 +293,17 @@ struct WallElevationCanvas: View {
             ctx.stroke(face, with: .color(ink.opacity(0.8)), lineWidth: 1.5)
 
             for o in plan.openings where o.wall == wall {
-                let r = Path(fit.rect(o.offset, o.sill, o.width, o.height))
+                var r = Path(fit.rect(o.offset, o.sill, o.width, o.height))
+                if o.archRise > 0 {
+                    r = Path()
+                    r.move(to: fit.pt(o.offset, o.sill))
+                    for k in 0...24 {
+                        let x = o.width * Double(k) / 24
+                        r.addLine(to: fit.pt(o.offset + x, o.sill + o.clearHeight(at: x)))
+                    }
+                    r.addLine(to: fit.pt(o.offset + o.width, o.sill))
+                    r.closeSubpath()
+                }
                 let picked = selected == .opening(o.id)
                 let colour: Color = o.kind == .window ? .cyan : (o.kind == .door ? .orange : ink.opacity(0.6))
                 ctx.fill(r, with: .color(colour.opacity(0.18)))
