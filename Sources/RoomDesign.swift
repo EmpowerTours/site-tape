@@ -205,6 +205,8 @@ struct ArrangeScreen: View {
     @State private var layouts: [ArrangedLayout] = []
     @State private var busy = false
     @State private var problem: String?
+    /// The suggested layout being looked at in 3D.
+    @State private var viewing: KitchenPlan?
 
     /// Store products the server may use for new fixtures and appliances.
     private var offered: [CatalogItem] { Catalog.shared?.candidates(for: plan.roomType) ?? [] }
@@ -266,6 +268,25 @@ struct ArrangeScreen: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
             }
+            .sheet(isPresented: Binding(get: { viewing != nil }, set: { if !$0 { viewing = nil } })) {
+                NavigationStack {
+                    VStack(spacing: 0) {
+                        if let viewing {
+                            Room3DView(plan: viewing, selected: nil)
+                        }
+                        Text("Drag to turn, pinch to zoom, two fingers to move. Boxes are the real sizes, not pictures of the products.")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(8)
+                    }
+                    .navigationTitle(viewing?.name ?? "3D")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) { Button("Done") { viewing = nil } }
+                    }
+                }
+            }
         }
     }
 
@@ -306,6 +327,11 @@ struct ArrangeScreen: View {
                 ForEach(Array((errors + warnings).prefix(4).enumerated()), id: \.offset) { _, issue in
                     Text(issue.text).font(.footnote).foregroundStyle(.secondary)
                 }
+            }
+            Button {
+                viewing = candidate
+            } label: {
+                Label("View in 3D", systemImage: "cube")
             }
             Button {
                 onUse(candidate)
