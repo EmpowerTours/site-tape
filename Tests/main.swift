@@ -723,6 +723,21 @@ if let data = #"{"layouts":[{"title":"Uno","why":"x","items":[{"id":"","kind":"t
     expect("arrange: the server's JSON decodes", false, true)
 }
 
+// A design made from a room starts with no kept pictures, and rooms saved before pictures still load.
+var kPictured = kArr
+kPictured.pictures = [KPicture(file: "a.jpg", by: "Google")]
+expect("pictures: a new design does not inherit the room's pictures",
+       kPictured.applying(kLayout, name: "Bath · B").pictures == nil, true)
+if let whole = try? JSONEncoder().encode(kArr),
+   var fields = (try? JSONSerialization.jsonObject(with: whole)) as? [String: Any] {
+    fields.removeValue(forKey: "pictures")
+    let old = (try? JSONSerialization.data(withJSONObject: fields)) ?? Data()
+    expect("pictures: a room saved before pictures still loads",
+           (try? JSONDecoder().decode(KitchenPlan.self, from: old)) != nil, true)
+} else {
+    expect("pictures: a room saved before pictures still loads", false, true)
+}
+
 if failures > 0 {
     print("\(failures) geometry check(s) failed")
     exit(1)

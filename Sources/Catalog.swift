@@ -121,18 +121,33 @@ struct Catalog: Codable {
     func shops(for item: CatalogItem) -> [CatalogShop] { stores.filter { item.stores[$0.id] != nil } }
 
     /// A short list for the design server to choose from: for each kind the
-    /// room uses, up to `perKind` products that have both sizes, those a store
-    /// has in stock first and then the least expensive.
-    func candidates(for room: KRoomType, perKind: Int = 6) -> [CatalogItem] {
+    /// room uses, up to `perKind` products that have both sizes and are no
+    /// wider than `maxWidth` nor deeper than `maxDepth` (0 = no limit). Those a
+    /// store has in stock come first, then the least expensive; after the
+    /// first three, only products of a width not yet in the list are added,
+    /// so the server has different sizes to fit into the room.
+    func candidates(for room: KRoomType, maxWidth: Double = 0, maxDepth: Double = 0, perKind: Int = 8) -> [CatalogItem] {
         var out: [CatalogItem] = []
         for kind in kinds(for: room) where kind != .other {
             // A product that is not a working fixture on its own (a bowl for a flush valve) is never offered.
-            let fit = items.filter { $0.itemKind == kind && $0.hasFootprint && $0.lowestPrice != nil && $0.caution == nil }
+            let fit = items.filter { p in
+                guard p.itemKind == kind, p.hasFootprint, p.lowestPrice != nil, p.caution == nil else { return false }
+                if maxWidth > 0, (p.widthMM ?? 0) > maxWidth { return false }
+                if maxDepth > 0, (p.depthMM ?? 0) > maxDepth { return false }
+                return true
+            }
             let ranked = fit.sorted { a, b in
                 if (a.fullStock > 0) != (b.fullStock > 0) { return a.fullStock > 0 }
                 return (a.fullPrice ?? 0) < (b.fullPrice ?? 0)
             }
-            out.append(contentsOf: ranked.prefix(perKind))
+            var picked: [CatalogItem] = []
+            for p in ranked where picked.count < perKind {
+                let w = p.widthMM ?? 0
+                if picked.count < 3 || !picked.contains(where: { abs(($0.widthMM ?? 0) - w) < 50 }) {
+                    picked.append(p)
+                }
+            }
+            out.append(contentsOf: picked)
         }
         return out
     }
