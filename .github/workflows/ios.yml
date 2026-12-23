@@ -1,8 +1,11 @@
 # Builds Site Tape on GitHub's macOS runners (no local Xcode exists).
 # Pattern copied from empowertours-hunt/.github/workflows/ios.yml:
-#   compile  - unsigned device build, no secrets; proves the Swift compiles.
-#   archive  - signs with the distribution cert + "Site Tape App Store CI"
-#              profile and uploads to TestFlight. Skipped until secrets exist.
+#   compile  - pull requests: unsigned device build, no secrets; proves the
+#              Swift compiles.
+#   archive  - main: runs the same checks, signs with the distribution cert +
+#              "Site Tape App Store CI" profile and uploads to TestFlight.
+# Each run uses ONE job, so it waits for one macOS runner, not two: the queue
+# for a runner is far longer than the build.
 name: iOS
 
 on:
@@ -20,6 +23,7 @@ jobs:
     name: Compile (unsigned)
     runs-on: macos-26
     timeout-minutes: 30
+    if: github.event_name == 'pull_request' || github.ref != 'refs/heads/main'
     steps:
       - uses: actions/checkout@v5
 
@@ -63,7 +67,6 @@ jobs:
 
   archive:
     name: Archive and upload to TestFlight
-    needs: compile
     runs-on: macos-26
     timeout-minutes: 45
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
@@ -75,6 +78,18 @@ jobs:
           NEWEST=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -1)
           sudo xcode-select -s "$NEWEST/Contents/Developer"
           xcodebuild -version
+          SDK=$(xcrun --sdk iphoneos --show-sdk-version)
+          echo "iphoneos SDK: $SDK"
+          if [ "${SDK%%.*}" -lt 26 ]; then
+            echo "::error::iOS SDK $SDK is below 26; App Store Connect rejects uploads built with it."
+            exit 1
+          fi
+
+      # Same check as the pull request job: nothing is uploaded if it fails.
+      - name: Geometry and point cloud check
+        run: |
+          swiftc Sources/Geometry.swift Sources/PointCloud.swift Sources/Terrain.swift Sources/Kitchen.swift Tests/main.swift -o "$RUNNER_TEMP/geocheck"
+          "$RUNNER_TEMP/geocheck"
 
       - name: Check for App Store Connect credentials
         id: creds

@@ -46,6 +46,11 @@ Interceramic tile for the floor, the walls, both or neither; the app works out t
 doors and windows, up to the height you set), adds the maker's allowance for cuts, rounds up to whole boxes
 and prices them. A chosen tile goes into the exported list and into the to-scale render at its true size.
 
+A scan and a drawing together: in a room's menu, "Add what is on a drawing" reads a photo of a drawing and lays
+its fixtures onto the room's measured walls (the walls, doors and windows stay the measured ones), and "Scan this
+room for its true size" does the reverse for a room that began as a drawing, saving the result as a new room. The
+drawing is lined up by its shape and its doors and windows; a button turns it if that guess is wrong.
+
 More stores: `tools/liverpool_catalog.py` (appliances, national price, no per-store stock) and
 `tools/interceramic_tiles.py` (tiles, priced and stocked for the Chilpancingo and Acapulco areas) write
 `Sources/Catalog/liverpool-guerrero.json` and `interceramic-tiles.json`. Interceramic's fixtures are not read:

@@ -311,6 +311,9 @@ private struct KitchenEditorBody: View {
     @State private var showArrange = false
     @State private var showRender = false
     @State private var showTiles = false
+    @State private var showDrawing = false
+    @State private var showRescan = false
+    @State private var rescanned: KitchenPlan?
     @State private var savedNote: String?
     @State private var tab = Tab.plan
     @State private var wall = 0
@@ -386,7 +389,42 @@ private struct KitchenEditorBody: View {
         }
         .sheet(isPresented: $showRender) { RenderScreen(plan: plan) }
         .sheet(isPresented: $showTiles) { TilesScreen(plan: $plan) }
-        .alert("Layout saved", isPresented: Binding(get: { savedNote != nil }, set: { if !$0 { savedNote = nil } })) {
+        .sheet(isPresented: $showDrawing) {
+            SketchImportScreen(onto: plan) { merged in
+                showDrawing = false
+                if let merged { plan = merged }
+            }
+        }
+        .fullScreenCover(isPresented: $showRescan) {
+            RoomScanScreen { result in
+                showRescan = false
+                guard let result else { return }
+                var built = KitchenPlan.fromScan(name: plan.name + " (scanned)", walls: result.walls, ceiling: result.ceiling,
+                                                 openings: result.openings, objects: result.objects).plan
+                guard built.wallCount >= 1 else {
+                    savedNote = "The scan found no walls that could be joined. Nothing was changed. Scan again."
+                    return
+                }
+                built.squareUp(within: 6)
+                built.roomType = plan.roomType
+                built.cooks = plan.cooks
+                built.floorTile = plan.floorTile
+                built.wallTile = plan.wallTile
+                built.wallTileHeight = plan.wallTileHeight
+                // Give the scan's cover time to close before the next sheet opens.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { rescanned = built }
+            }
+        }
+        .sheet(item: $rescanned) { scan in
+            ScanOntoDrawingSheet(scan: scan, drawing: plan) { merged in
+                rescanned = nil
+                if let merged {
+                    addPlan(merged)
+                    savedNote = "Saved as a new room, \"\(merged.name)\", with the scan's walls and this room's fixtures. This room is unchanged. Go back to the list to open the new one."
+                }
+            }
+        }
+        .alert("Room", isPresented: Binding(get: { savedNote != nil }, set: { if !$0 { savedNote = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {
             Text(savedNote ?? "")
@@ -458,6 +496,11 @@ private struct KitchenEditorBody: View {
             Button { showArrange = true } label: { Label("Generate a design for me", systemImage: "wand.and.stars") }
             Button { showRender = true } label: { Label("Render this room to scale", systemImage: "photo.artframe") }
             Button { showTiles = true } label: { Label("Floor and wall tiles", systemImage: "square.grid.3x3") }
+            Divider()
+            Button { showDrawing = true } label: { Label("Add what is on a drawing", systemImage: "doc.viewfinder") }
+            if RoomScan.isSupported {
+                Button { showRescan = true } label: { Label("Scan this room for its true size", systemImage: "viewfinder") }
+            }
         } label: {
             Image(systemName: "ellipsis.circle")
         }
