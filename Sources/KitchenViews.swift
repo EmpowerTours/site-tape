@@ -949,8 +949,11 @@ private struct KitchenEditorBody: View {
             Room3DView(plan: plan, selected: selection.flatMap { sel -> UUID? in
                 if case .item(let id) = sel { return id }
                 return nil
+            }, onTap: { id in
+                selection = .item(id)
+                editing = .item(id)
             })
-            Text("Drag to turn, pinch to zoom, two fingers to move. Boxes are the real sizes, not pictures of the products.")
+            Text("Drag to turn, pinch to zoom, two fingers to move. Tap an item for its store page, price and the shop's phone. Sizes are real; store products show their catalogue photo.")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
