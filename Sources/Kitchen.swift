@@ -1523,7 +1523,7 @@ extension KitchenPlan {
     }
 
     /// The wall of this room nearest to a point, and how far along it.
-    func nearestWall(to p: P2) -> (wall: Int, along: Double)? {
+    func wallPoint(nearest p: P2) -> (wall: Int, along: Double)? {
         var best: (wall: Int, along: Double, distance: Double)?
         for i in 0..<wallCount {
             let f = frame(i)
@@ -1546,7 +1546,7 @@ extension KitchenPlan {
             item.scanned = false
             if let w = source.wall, w < drawing.wallCount {
                 let at = placed(drawing.frame(w).point(source.offset + source.width / 2, 0), from: drawing, turns: turns)
-                guard let hit = nearestWall(to: at) else { continue }
+                guard let hit = wallPoint(nearest: at) else { continue }
                 let length = frame(hit.wall).length
                 item.wall = hit.wall
                 item.offset = max(0, min(hit.along - item.width / 2, length - item.width))
