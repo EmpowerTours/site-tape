@@ -46,20 +46,122 @@ struct GuideView: Identifiable, Equatable {
 }
 
 /// The room in 3D: floor, walls with their door and window openings cut out,
-/// and every item as a box at its real size and height. Drag to orbit, pinch
-/// to zoom, two fingers to pan. Boxes show where things go and how big they
-/// are; they are not pictures of the products.
+/// and every item at its real size and height. A store product carries its
+/// catalogue photo on its front; toilets, tubs and showers are built in their
+/// own shape. Drag to orbit, pinch to zoom, two fingers to pan, tap an item
+/// to open it. These are stand-ins at true size, not models of the products.
 struct Room3DView: UIViewRepresentable {
     let plan: KitchenPlan
     let selected: UUID?
+    /// Called with the item that was tapped.
+    var onTap: ((UUID) -> Void)? = nil
 
-    final class Coordinator {
+    final class Coordinator: NSObject {
         var shown: KitchenPlan?
         var picked: UUID?
         var world = SCNNode()
+        var onTap: ((UUID) -> Void)?
+
+        @objc func tapped(_ gesture: UITapGestureRecognizer) {
+            guard let view = gesture.view as? SCNView else { return }
+            for hit in view.hitTest(gesture.location(in: view), options: [.searchMode: SCNHitTestSearchMode.all.rawValue]) {
+                var node: SCNNode? = hit.node
+                while let n = node {
+                    if let name = n.name, let id = UUID(uuidString: name) {
+                        onTap?(id)
+                        return
+                    }
+                    node = n.parent
+                }
+            }
+        }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
+
+    /// Catalogue photos already fetched, by address, and the ones on their way.
+    private static var photos: [String: UIImage] = [:]
+    private static var fetching: Set<String> = []
+
+    /// The catalogue photo for an item, if it is a store product that has one.
+    private static func photoAddress(_ it: KItem) -> String? {
+        guard let product = it.product else { return nil }
+        if let image = product.image, !image.isEmpty { return image }
+        return Catalog.shared?.items.first { $0.sku == product.sku }?.image
+    }
+
+    /// Fetches a photo once, then redraws the room if it is still the one shown.
+    private static func fetch(_ address: String, for c: Coordinator) {
+        guard photos[address] == nil, !fetching.contains(address), let url = URL(string: address), url.scheme == "https" else { return }
+        fetching.insert(address)
+        URLSession.shared.dataTask(with: url) { data, _, _ in
+            let image = data.flatMap { UIImage(data: $0) }
+            DispatchQueue.main.async {
+                fetching.remove(address)
+                guard let image else { return }
+                photos[address] = image
+                if let plan = c.shown { rebuild(c, plan, c.picked) }
+            }
+        }.resume()
+    }
+
+    /// The photo fitted whole onto a white face of the given proportions, so it is not stretched.
+    private static func fitted(_ photo: UIImage, width: Double, height: Double) -> UIImage {
+        let longest = 512.0
+        let size = width >= height ? CGSize(width: longest, height: max(8, longest * height / width))
+                                   : CGSize(width: max(8, longest * width / height), height: longest)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+            UIColor.white.setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+            let scale = min(size.width / max(photo.size.width, 1), size.height / max(photo.size.height, 1))
+            let w = photo.size.width * scale, h = photo.size.height * scale
+            photo.draw(in: CGRect(x: (size.width - w) / 2, y: (size.height - h) / 2, width: w, height: h))
+        }
+    }
+
+    /// A toilet, tub or shower built from simple solids inside the item's own
+    /// width, depth and height (metres). Local x runs along the item's width,
+    /// z out from the wall, y up. nil for kinds that stay a box.
+    private static func shape(_ kind: KItemKind, w: Double, d: Double, h: Double, mat: SCNMaterial) -> [SCNNode]? {
+        func solid(_ geometry: SCNGeometry, _ x: Double, _ y: Double, _ z: Double, _ m: SCNMaterial? = nil) -> SCNNode {
+            geometry.materials = [m ?? mat]
+            let node = SCNNode(geometry: geometry)
+            node.position = SCNVector3(Float(x), Float(y), Float(z))
+            return node
+        }
+        func box(_ bw: Double, _ bh: Double, _ bd: Double, round: Double = 0.01) -> SCNBox {
+            SCNBox(width: CGFloat(bw), height: CGFloat(bh), length: CGFloat(bd), chamferRadius: CGFloat(min(round, bw / 2, bh / 2, bd / 2)))
+        }
+        switch kind {
+        case .toilet:
+            let tankDepth = d * 0.28, seatTop = h * 0.55
+            let tank = solid(box(w * 0.92, h * 0.48, tankDepth, round: 0.02), w / 2, h * 0.74, tankDepth / 2)
+            let foot = solid(box(w * 0.55, seatTop * 0.9, d * 0.5, round: 0.04), w / 2, seatTop * 0.45, tankDepth + d * 0.3)
+            let bowl = solid(SCNCylinder(radius: CGFloat(w * 0.46), height: CGFloat(seatTop * 0.35)), w / 2, seatTop * 0.82, tankDepth + d * 0.36)
+            bowl.scale = SCNVector3(1, 1, Float((d * 0.72) / max(w * 0.92, 0.01)))
+            return [tank, foot, bowl]
+        case .tub:
+            let water = material(UIColor(red: 0.72, green: 0.84, blue: 0.90, alpha: 1))
+            let rim = min(0.08, w * 0.1, d * 0.2)
+            return [solid(box(w, h, d, round: 0.05), w / 2, h / 2, d / 2),
+                    solid(box(w - 2 * rim, 0.01, d - 2 * rim, round: 0.004), w / 2, h + 0.003, d / 2, water)]
+        case .shower:
+            let glass = material(UIColor(red: 0.70, green: 0.88, blue: 0.96, alpha: 1), alpha: 0.28)
+            let white = material(UIColor(white: 0.95, alpha: 1))
+            let chrome = material(UIColor(white: 0.75, alpha: 1))
+            let tray = 0.06
+            return [solid(box(w, tray, d, round: 0.01), w / 2, tray / 2, d / 2, white),
+                    solid(box(w, h - tray, 0.012, round: 0), w / 2, tray + (h - tray) / 2, d - 0.006, glass),
+                    solid(box(0.012, h - tray, d, round: 0), w - 0.006, tray + (h - tray) / 2, d / 2, glass),
+                    solid(SCNCylinder(radius: 0.012, height: CGFloat(max(h - 0.3, 0.1))), 0.08, tray + max(h - 0.3, 0.1) / 2, 0.05, chrome),
+                    solid(SCNCylinder(radius: 0.09, height: 0.015), 0.16, max(h - 0.28, 0.2), 0.16, chrome)]
+        default:
+            return nil
+        }
+    }
 
     func makeUIView(context: Context) -> SCNView {
         let view = SCNView()
@@ -86,11 +188,14 @@ struct Room3DView: UIViewRepresentable {
         view.pointOfView = eye
         view.defaultCameraController.target = centre
         view.scene = scene
+        context.coordinator.onTap = onTap
+        view.addGestureRecognizer(UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped(_:))))
         Self.rebuild(context.coordinator, plan, selected)
         return view
     }
 
     func updateUIView(_ view: SCNView, context: Context) {
+        context.coordinator.onTap = onTap
         if context.coordinator.shown != plan || context.coordinator.picked != selected {
             Self.rebuild(context.coordinator, plan, selected)
         }
@@ -222,11 +327,44 @@ struct Room3DView: UIViewRepresentable {
             let axis = across / wLen, normal = outward / dLen
             let carries = it.kind.hasCounter && it.standsOnFloor && it.height > 60
             let bodyHeight = carries ? it.height - 40 : it.height
-            c.world.addChildNode(slab(start: fp[0], axis: axis, normal: normal, along: wLen, thick: dLen,
-                                      up: bodyHeight, out: 0, bottom: it.mount, mat))
+
+            // Toilets, tubs and showers in their own shape. The to-scale guide keeps plain boxes.
+            let fixture = material(isPicked ? UIColor.systemTeal : UIColor(white: 0.96, alpha: 1))
+            if !solid, let parts = shape(it.kind, w: wLen / 1000, d: dLen / 1000, h: it.height / 1000, mat: fixture) {
+                let group = SCNNode()
+                group.name = it.id.uuidString
+                group.position = SCNVector3(Float(fp[0].x / 1000), Float(it.mount / 1000), Float(fp[0].y / 1000))
+                group.eulerAngles = SCNVector3(0, Float(-atan2(axis.y, axis.x)), 0)
+                // Local z runs out from the wall only when "out" is a quarter turn clockwise from "along".
+                let side: Float = simd_dot(normal, P2(-axis.y, axis.x)) >= 0 ? 1 : -1
+                for part in parts {
+                    part.position.z *= side
+                    group.addChildNode(part)
+                }
+                c.world.addChildNode(group)
+                continue
+            }
+
+            let body = slab(start: fp[0], axis: axis, normal: normal, along: wLen, thick: dLen,
+                            up: bodyHeight, out: 0, bottom: it.mount, mat)
+            body.name = it.id.uuidString
+            // A store product shows its catalogue photo on the faces along the wall.
+            if !solid, !isPicked, let address = photoAddress(it) {
+                if let photo = photos[address] {
+                    let face = SCNMaterial()
+                    face.diffuse.contents = fitted(photo, width: wLen, height: bodyHeight)
+                    let side = material(UIColor(white: 0.96, alpha: 1))
+                    body.geometry?.materials = [face, side, face, side, side, side]
+                } else {
+                    fetch(address, for: c)
+                }
+            }
+            c.world.addChildNode(body)
             if carries {
-                c.world.addChildNode(slab(start: fp[0], axis: axis, normal: normal, along: wLen, thick: dLen + 20,
-                                          up: 40, out: 0, bottom: it.mount + bodyHeight, isPicked ? mat : top))
+                let counter = slab(start: fp[0], axis: axis, normal: normal, along: wLen, thick: dLen + 20,
+                                   up: 40, out: 0, bottom: it.mount + bodyHeight, isPicked ? mat : top)
+                counter.name = it.id.uuidString
+                c.world.addChildNode(counter)
             }
         }
     }
