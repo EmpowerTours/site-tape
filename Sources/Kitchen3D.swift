@@ -310,6 +310,16 @@ struct Room3DView: UIViewRepresentable {
                 piece(from, to, 0, o.sill, wallMat)                                  // under a window
                 piece(from, to, min(plan.ceiling, o.sill + o.height), plan.ceiling, wallMat)   // over the opening
                 if o.kind == .window { piece(from, to, o.sill, min(plan.ceiling, o.sill + o.height), glass) }
+                // An arched top: wall fills the corners above the curve, in narrow strips.
+                if o.archRise > 0 {
+                    let steps = 18
+                    let step = o.width / Double(steps)
+                    for k in 0..<steps {
+                        let left = o.offset + step * Double(k)
+                        let clear = o.sill + o.clearHeight(at: step * (Double(k) + 0.5))
+                        piece(left, left + step, clear, min(plan.ceiling, o.sill + o.height), wallMat)
+                    }
+                }
                 x = to
             }
             piece(x, f.length, 0, plan.ceiling, wallMat)

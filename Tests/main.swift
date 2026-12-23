@@ -598,6 +598,23 @@ kDrawn.items = [kWide]
 expectD("lay: an item wider than its wall starts at the wall's end", kScanned.taking(itemsOf: kDrawn, turns: 0).items[1].offset, 0)
 expect("lay: the hint lists the scanned walls", kScanned.measuredHint.contains("4000, 3000, 4000, 3000"), true)
 
+// An arched door: 1000 wide, 2200 to the top, a half circle.
+var kArch = KOpening(kind: .door, wall: 0, offset: 0, width: 1000, sill: 0, height: 2200)
+expectD("arch: a square top is full height everywhere", kArch.clearHeight(at: 0), 2200)
+kArch.arch = 500
+expectD("arch: full height in the middle", kArch.clearHeight(at: 500), 2200)
+expectD("arch: the curve starts 500 below the top at each side", kArch.clearHeight(at: 0), 1700)
+expectD("arch: and at the other side", kArch.clearHeight(at: 1000), 1700)
+expectD("arch: a half circle, a quarter of the way across", kArch.clearHeight(at: 250), 1700 + 500 * (0.75).squareRoot(), tolerance: 0.5)
+kArch.arch = 5000
+expectD("arch: the rise is never more than half the width", kArch.archRise, 500)
+if let old = #"{"id":"00000000-0000-0000-0000-000000000001","kind":"door","wall":0,"offset":0,"width":800,"sill":0,"height":2000,"scanned":true}"#.data(using: .utf8),
+   let read = try? JSONDecoder().decode(KOpening.self, from: old) {
+    expect("arch: a door saved before arches still loads, square", read.archRise == 0, true)
+} else {
+    expect("arch: a door saved before arches still loads, square", false, true)
+}
+
 // What is sent to the design server, and a proposed layout applied to a room.
 // A 3.00 x 2.40 m room, walls clockwise from the top: 0 top, 1 right, 2 bottom, 3 left.
 var kArr = KitchenPlan(name: "Bath", corners: [kp(0, 0), kp(3000, 0), kp(3000, 2400), kp(0, 2400)], closed: true)
