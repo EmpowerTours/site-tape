@@ -757,6 +757,42 @@ kPinned.heading = 90
 expect("pictures: where a picture was taken from survives saving",
        (try? JSONDecoder().decode(KPicture.self, from: (try? JSONEncoder().encode(kPinned)) ?? Data()))?.at == kp(1000, 1200), true)
 
+// A box reading: a sink goes in as the cabinet that carries it.
+let kBox = BoxReading(kind: "sink", name: "Tarja doble", brand: "Teka", model: "DM 33.22", width: 840, depth: 560,
+                      height: 228, minBase: 900, mounting: "empotrar", notes: ["Tina grande 43.5 x 47.9 cm"])
+let kBoxItem = KItem(box: kBox, wall: 0)
+expectD("box: the sink's cabinet is as wide as its maker asks", kBoxItem.width, 900)
+expectD("box: a sink that fits the usual depth keeps it", kBoxItem.depth, 600)
+expect("box: it is named from what was read", kBoxItem.name == "Tarja doble Teka DM 33.22", true)
+expectD("box: the piece keeps its own width", kBoxItem.own?.widthMM ?? 0, 840)
+var kBoxWide = kBox
+kBoxWide.minBase = 0
+expectD("box: with no minimum the cabinet clears the sink", KItem(box: kBoxWide, wall: 0).width, 900)
+var kBoxFridge = kBox
+kBoxFridge.kind = "fridge"
+expectD("box: an appliance takes its printed width", KItem(box: kBoxFridge, wall: 0).width, 840)
+expect("box: a bought piece survives saving",
+       (try? JSONDecoder().decode(KItem.self, from: (try? JSONEncoder().encode(kBoxItem)) ?? Data()))?.own?.minBaseMM == 900, true)
+
+// The workshop's list: cabinets only, in order along the walls.
+var kShop = kroom
+kShop.items = []
+var kShopWall = KItem(kind: .wallCabinet, wall: 0, offset: 0)
+kShopWall.name = "2 puertas"
+var kShopBase = KItem(kind: .base, wall: 0, offset: 900)
+kShopBase.width = 455
+var kShopSink = kBoxItem
+kShopSink.offset = 0
+kShop.items = [kShopWall, KItem(kind: .fridge, wall: 0, offset: 2000), kShopBase, kShopSink]
+let kPieces = kShop.workshopPieces
+expect("workshop: appliances are not on the list", kPieces.count == 3, true)
+expect("workshop: floor units come first, left to right", kPieces.map { $0.item.id } == [kShopSink.id, kShopBase.id, kShopWall.id], true)
+expect("workshop: sizes are in centimetres", kPieces[1].size == "45.5 × 60 × 90 cm", true)
+expect("workshop: a bought piece is named with its minimum base",
+       kPieces[0].notes.contains("Base mínima según el fabricante: 90 cm") && kPieces[0].notes[0].hasPrefix("Lleva pieza ya comprada: Teka DM 33.22, 84 × 56 cm"), true)
+expect("workshop: a hung cabinet says how high", kPieces[2].notes.first?.hasPrefix("Colgado a") == true && kPieces[2].what == "Gabinete de pared: 2 puertas", true)
+expect("brief: a bought piece is marked for the layout", kShop.brief.items.last?.own == true && kShop.brief.items.last?.minBase == 900, true)
+
 if failures > 0 {
     print("\(failures) geometry check(s) failed")
     exit(1)
