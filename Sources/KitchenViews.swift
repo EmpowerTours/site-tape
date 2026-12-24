@@ -990,7 +990,7 @@ private struct KitchenEditorBody: View {
             .font(.footnote)
             .padding(.horizontal)
             .padding(.top, 8)
-            Text("Drag to turn the view, pinch to zoom, two fingers to move. Tap an item to pick it: the arrows turn it, and Details has its store page, price and the shop's phone. Sizes are real; store products show their catalogue photo.")
+            Text("Drag to turn the view, pinch to zoom, two fingers to move. Tap an item to pick it: the arrows turn it, and Details has its store page, price and the shop's phone. Sizes are real; a store product with a 3D model is shown as that model.")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

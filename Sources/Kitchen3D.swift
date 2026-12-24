@@ -96,9 +96,8 @@ extension KitchenPlan {
 }
 
 /// The room in 3D: floor, walls with their door and window openings cut out,
-/// and every item at its real size and height. A store product carries its
-/// catalogue photo on its front; toilets, tubs and showers are built in their
-/// own shape, and a product whose 3D model has been made is shown as that
+/// and every item at its real size and height. Toilets, tubs and showers are
+/// built in their own shape, and a product whose 3D model has been made is shown as that
 /// model. Drag to orbit, pinch to zoom, two fingers to pan, tap an item to open it.
 struct Room3DView: UIViewRepresentable {
     let plan: KitchenPlan
@@ -131,16 +130,9 @@ struct Room3DView: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    /// Catalogue photos already fetched, by address, and the ones on their way.
+    /// Tile photos already fetched, by address, and the ones on their way.
     private static var photos: [String: UIImage] = [:]
     private static var fetching: Set<String> = []
-
-    /// The catalogue photo for an item, if it is a store product that has one.
-    private static func photoAddress(_ it: KItem) -> String? {
-        guard let product = it.product else { return nil }
-        if let image = product.image, !image.isEmpty { return image }
-        return Catalog.shared?.items.first { $0.sku == product.sku }?.image
-    }
 
     /// Fetches a photo once, then redraws the room if it is still the one shown.
     private static func fetch(_ address: String, for c: Coordinator) {
@@ -155,23 +147,6 @@ struct Room3DView: UIViewRepresentable {
                 if let plan = c.shown { rebuild(c, plan, c.picked, finished: c.finished) }
             }
         }.resume()
-    }
-
-    /// The photo fitted whole onto a white face of the given proportions, so it is not stretched.
-    private static func fitted(_ photo: UIImage, width: Double, height: Double) -> UIImage {
-        let longest = 512.0
-        let size = width >= height ? CGSize(width: longest, height: max(8, longest * height / width))
-                                   : CGSize(width: max(8, longest * width / height), height: longest)
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        format.opaque = true
-        return UIGraphicsImageRenderer(size: size, format: format).image { ctx in
-            UIColor.white.setFill()
-            ctx.fill(CGRect(origin: .zero, size: size))
-            let scale = min(size.width / max(photo.size.width, 1), size.height / max(photo.size.height, 1))
-            let w = photo.size.width * scale, h = photo.size.height * scale
-            photo.draw(in: CGRect(x: (size.width - w) / 2, y: (size.height - h) / 2, width: w, height: h))
-        }
     }
 
     /// One tile's photo with a thin joint round it, ready to repeat across a surface.
@@ -505,17 +480,6 @@ struct Room3DView: UIViewRepresentable {
             let body = slab(start: fp[0], axis: axis, normal: normal, along: wLen, thick: dLen,
                             up: bodyHeight, out: 0, bottom: it.mount, mat)
             body.name = it.id.uuidString
-            // A store product shows its catalogue photo on the faces along the wall.
-            if !solid, !isPicked, let address = photoAddress(it) {
-                if let photo = photos[address] {
-                    let face = SCNMaterial()
-                    face.diffuse.contents = fitted(photo, width: wLen, height: bodyHeight)
-                    let side = material(UIColor(white: 0.96, alpha: 1))
-                    body.geometry?.materials = [face, side, face, side, side, side]
-                } else {
-                    fetch(address, for: c)
-                }
-            }
             c.world.addChildNode(body)
             if carries {
                 let counter = slab(start: fp[0], axis: axis, normal: normal, along: wLen, thick: dLen + 20,
