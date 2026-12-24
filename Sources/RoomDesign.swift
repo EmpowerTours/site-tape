@@ -102,7 +102,7 @@ enum DesignService {
     static func render(photo: UIImage?, plan: KitchenPlan?, guide: UIImage? = nil, view: String = "",
                        room: KRoomType, wishes: String,
                        chosen: [CatalogItem] = [], candidates: [CatalogItem] = [],
-                       keep: String = "") async throws -> Render {
+                       keep: String = "", floorTile: KTile? = nil, wallTile: KTile? = nil) async throws -> Render {
         var body: [String: Any] = [:]
         if let plan {
             body = try fields(plan.brief)
@@ -115,6 +115,13 @@ enum DesignService {
             body["items"] = chosen.map(product)
             body["candidates"] = candidates.map(product)
             if !keep.isEmpty { body["keep"] = keep }
+            // Tiles picked for a photo design, sent the way a room sends its own.
+            for (key, tile) in [("floorTile", floorTile), ("wallTile", wallTile)] {
+                if let tile {
+                    body[key] = ["sku": tile.sku, "name": tile.name, "widthMM": tile.widthMM,
+                                 "lengthMM": tile.lengthMM, "image": tile.image] as [String: Any]
+                }
+            }
         }
         if let photo {
             guard let photoURL = SketchService.dataURL(photo) else {
@@ -431,7 +438,7 @@ struct ArrangeScreen: View {
                 var ranked: [(count: Int, design: Design)] = []
                 for design in made { ranked.append((Self.errors(design.plan).count, design)) }
                 ranked.sort { $0.count < $1.count }
-                designs = ranked.prefix(3).map { $0.design }
+                designs = ranked.prefix(4).map { $0.design }
             } catch {
                 problem = error.localizedDescription
             }
@@ -537,6 +544,48 @@ struct PlanProductRows: View {
     }
 }
 
+/// The tiles laid in a picture, each with its size and a link to its page.
+struct TileRows: View {
+    let floor: KTile?
+    let wall: KTile?
+
+    @ViewBuilder private func row(_ where_: String, _ tile: KTile) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            AsyncImage(url: URL(string: tile.image)) { shown in
+                shown.resizable().scaledToFill()
+            } placeholder: {
+                Color.gray.opacity(0.2)
+            }
+            .frame(width: 64, height: 64)
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+            VStack(alignment: .leading, spacing: 3) {
+                Text("\(where_): \(tile.name.capitalized)").font(.footnote.weight(.semibold))
+                Text("\(cmText(tile.widthMM)) × \(cmText(tile.lengthMM)) · SKU \(tile.sku)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 16) {
+                    CopySKUButton(sku: tile.sku).labelStyle(.titleOnly)
+                    if let url = URL(string: tile.url) {
+                        Link("Tile page", destination: url)
+                    }
+                }
+                .font(.caption)
+                .buttonStyle(.borderless)
+            }
+        }
+    }
+
+    var body: some View {
+        if let floor { row("Floor", floor) }
+        if let wall { row("Walls", wall) }
+        if floor == nil && wall == nil {
+            Text("No tile was chosen, so the floor and walls keep their finish. Choose real tiles first and render again to see them laid.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
 /// Rendered pictures kept with rooms, as files in the app's documents.
 enum RoomPictures {
     static func save(_ image: UIImage, by: String) -> KPicture? {
@@ -574,6 +623,11 @@ struct RenderScreen: View {
     @Environment(\.dismiss) private var dismiss
     /// The services whose picture of the current result was kept.
     @State private var kept: Set<String> = []
+    /// Tiles picked for a design made from a photo alone. A room carries its own.
+    @State private var floorTile: KTile?
+    @State private var wallTile: KTile?
+    /// Which surface a tile is being picked for: true the floor, false the walls.
+    @State private var pickingFloor: Bool?
     @State private var photo: UIImage?
     @State private var viewID = 0
     /// The to-scale drawing for the chosen spot, kept so typing does not redraw it.
@@ -644,6 +698,11 @@ struct RenderScreen: View {
                             Text("In this picture")
                         }
                     }
+                    Section {
+                        TileRows(floor: plan?.floorTile ?? floorTile, wall: plan?.wallTile ?? wallTile)
+                    } header: {
+                        Text("Tiles in this picture")
+                    }
                     if !result.notes.isEmpty {
                         Section("Notes") {
                             ForEach(Array(result.notes.enumerated()), id: \.offset) { _, note in
@@ -686,13 +745,35 @@ struct RenderScreen: View {
                         }
                     }
                 }
+                if plan == nil {
+                    Section {
+                        Button { pickingFloor = true } label: {
+                            LabeledContent("Floor tile", value: floorTile?.name.capitalized ?? "Choose")
+                        }
+                        Button { pickingFloor = false } label: {
+                            LabeledContent("Wall tile", value: wallTile?.name.capitalized ?? "Choose")
+                        }
+                        if floorTile != nil || wallTile != nil {
+                            Button("Clear the tiles", role: .destructive) {
+                                floorTile = nil
+                                wallTile = nil
+                            }
+                        }
+                    } header: {
+                        Text("Tiles (optional)")
+                    } footer: {
+                        Text("Real Interceramic tiles. The one you choose is laid in the picture from its own photo; a surface with none chosen keeps the finish it has.")
+                    }
+                }
                 Section {
                     TextEditor(text: $wishes)
                         .frame(minHeight: 80)
                 } header: {
                     Text("How you want it")
                 } footer: {
-                    Text("Optional. For example: \"moderno, azulejo blanco, cocina en L con estufa junto a la ventana\".")
+                    Text(plan == nil
+                         ? "Optional. For example: \"moderno, regadera sin tina, cocina en L con estufa junto a la ventana\". Say what you do not want too."
+                         : "Optional, for the look: \"moderno, luz cálida\". The picture shows what is in this room's plan; to change a fixture, change it in the plan or generate another design. Tiles come from the room's Tiles button.")
                 }
                 Section {
                     Button {
@@ -728,6 +809,13 @@ struct RenderScreen: View {
                         changed = true
                     }
                     swapping = nil
+                }
+            }
+            .sheet(isPresented: Binding(get: { pickingFloor != nil }, set: { if !$0 { pickingFloor = nil } })) {
+                let floor = pickingFloor ?? true
+                TilePicker(forFloor: floor) { tile in
+                    if floor { floorTile = tile } else { wallTile = tile }
+                    pickingFloor = nil
                 }
             }
             .onAppear {
@@ -831,7 +919,8 @@ struct RenderScreen: View {
             do {
                 let made = try await DesignService.render(photo: shot, plan: plan, guide: guide, view: seen,
                                                           room: room, wishes: said,
-                                                          chosen: chosen, candidates: offered, keep: keep)
+                                                          chosen: chosen, candidates: offered, keep: keep,
+                                                          floorTile: floorTile, wallTile: wallTile)
                 result = made
                 kept = []
                 let items = Catalog.shared?.items ?? []

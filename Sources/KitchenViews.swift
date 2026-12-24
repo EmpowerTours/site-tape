@@ -369,23 +369,20 @@ private struct KitchenEditorBody: View {
 
             // The two things most often wanted next, in plain sight instead of only in the menu.
             if tab == .plan {
-                HStack(spacing: 8) {
-                    Button { showDrawing = true } label: {
-                        Label("Add a drawing", systemImage: "doc.viewfinder").frame(maxWidth: .infinity)
-                    }
-                    Button { showArrange = true } label: {
-                        Label("Generate a design", systemImage: "wand.and.stars").frame(maxWidth: .infinity)
-                    }
-                    if Catalog.shared != nil {
-                        Button { showCatalog = true } label: {
-                            Label("Store products", systemImage: "cart").frame(maxWidth: .infinity)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        Button { showDrawing = true } label: { Label("Add a drawing", systemImage: "doc.viewfinder") }
+                        Button { showArrange = true } label: { Label("Generate a design", systemImage: "wand.and.stars") }
+                        if Catalog.shared != nil {
+                            Button { showCatalog = true } label: { Label("Store products", systemImage: "cart") }
                         }
+                        Button { showTiles = true } label: { Label("Tiles", systemImage: "square.grid.3x3") }
+                        Button { showRender = true } label: { Label("Render to scale", systemImage: "photo.artframe") }
                     }
+                    .padding(.horizontal)
                 }
-                .labelStyle(.titleOnly)
                 .buttonStyle(.bordered)
                 .font(.footnote)
-                .padding(.horizontal)
                 .padding(.bottom, 6)
             }
 
