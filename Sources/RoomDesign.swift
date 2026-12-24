@@ -229,6 +229,8 @@ struct ArrangeScreen: View {
     @State private var viewing: KitchenPlan?
     /// The design being rendered to scale.
     @State private var rendering: UUID?
+    /// The design being walked through.
+    @State private var walking: UUID?
 
     /// Store products the server may use: only those that can physically go
     /// in this room, in several sizes of each kind.
@@ -325,6 +327,11 @@ struct ArrangeScreen: View {
                     RenderScreen(plan: design.plan) { picture in keep(picture, in: design.id) }
                 }
             }
+            .fullScreenCover(isPresented: Binding(get: { walking != nil }, set: { if !$0 { walking = nil } })) {
+                if let design = designs.first(where: { $0.id == walking }) {
+                    WalkScreen(plan: design.plan) { picture in keep(picture, in: design.id) }
+                }
+            }
         }
     }
 
@@ -366,6 +373,11 @@ struct ArrangeScreen: View {
                 viewing = candidate
             } label: {
                 Label("View in 3D", systemImage: "cube")
+            }
+            Button {
+                walking = design.id
+            } label: {
+                Label("Walk through it", systemImage: "figure.walk")
             }
             Button {
                 rendering = design.id
@@ -618,6 +630,8 @@ enum RoomPictures {
 /// swapped for another and the picture made again with the same layout.
 struct RenderScreen: View {
     let plan: KitchenPlan?
+    /// A spot already chosen, on a walk through the room.
+    var start: GuideView? = nil
     /// Keeps a picture with the room it shows. nil when there is no room to keep it with.
     var onKeep: ((KPicture) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
@@ -630,6 +644,12 @@ struct RenderScreen: View {
     @State private var pickingFloor: Bool?
     @State private var photo: UIImage?
     @State private var viewID = 0
+    /// The spot and the way looked when "Where I choose on the plan" is picked.
+    @State private var spot = P2(0, 0)
+    @State private var heading = 0.0
+    @State private var began = false
+    /// Where the pictures now shown were made from.
+    @State private var madeFrom: GuideView?
     /// The to-scale drawing for the chosen spot, kept so typing does not redraw it.
     @State private var preview: UIImage?
     @State private var room = KRoomType.kitchen
@@ -657,7 +677,12 @@ struct RenderScreen: View {
                             }
                             if let onKeep {
                                 Button {
-                                    if let saved = RoomPictures.save(picture.image, by: picture.by) {
+                                    if var saved = RoomPictures.save(picture.image, by: picture.by) {
+                                        if let from = madeFrom {
+                                            let way = from.target - from.eye
+                                            saved.at = from.eye
+                                            saved.heading = atan2(way.y, way.x) * 180 / Double.pi
+                                        }
                                         onKeep(saved)
                                         kept.insert(picture.by)
                                     } else {
@@ -712,10 +737,18 @@ struct RenderScreen: View {
                     }
                 }
                 if let plan {
-                    let views = GuideView.all(for: plan)
                     Section {
                         Picker("Seen", selection: $viewID) {
                             ForEach(views) { Text($0.label).tag($0.id) }
+                        }
+                        if viewID == -1 {
+                            StandMap(plan: plan, spot: $spot, heading: $heading)
+                                .frame(height: 220)
+                                .background(Color.black.opacity(0.75))
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                            Text("Tap the plan where you stand, then drag from there the way you look.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
                         if let drawn = preview {
                             Image(uiImage: drawn)
@@ -726,7 +759,7 @@ struct RenderScreen: View {
                     } header: {
                         Text("To scale, from this spot")
                     } footer: {
-                        Text("This is the room as measured, drawn by the phone. The picture is made over it, so everything stays where the plan puts it.")
+                        Text("This is the room as measured, drawn by the phone. The picture is made over it, so everything stays where the plan puts it. Choose any door or corner, or \"Where I choose on the plan\" to stand anywhere and look any way.")
                     }
                 }
                 Section {
@@ -820,15 +853,33 @@ struct RenderScreen: View {
             }
             .onAppear {
                 if let plan { room = plan.roomType }
+                if !began {
+                    began = true
+                    if let start {
+                        let way = start.target - start.eye
+                        spot = start.eye
+                        heading = atan2(way.y, way.x) * 180 / Double.pi
+                        viewID = -1
+                    } else if let plan {
+                        spot = GuideView.middle(of: plan)
+                    }
+                }
                 drawPreview()
             }
             .onChange(of: viewID) { _, _ in drawPreview() }
+            .onChange(of: spot) { _, _ in drawPreview() }
+            .onChange(of: heading) { _, _ in drawPreview() }
         }
+    }
+
+    /// Every spot the room can be drawn from: each door and corner, then the one chosen on the plan.
+    private var views: [GuideView] {
+        guard let plan else { return [] }
+        return GuideView.all(for: plan) + [GuideView.at(spot, heading: heading, in: plan)]
     }
 
     private func drawPreview() {
         guard let plan else { return }
-        let views = GuideView.all(for: plan)
         guard let view = views.first(where: { $0.id == viewID }) ?? views.first else { return }
         preview = Room3DView.guide(plan: plan, from: view, size: CGSize(width: 640, height: 480))
     }
@@ -904,14 +955,14 @@ struct RenderScreen: View {
         let said = wishes
         var guide: UIImage?
         var seen = ""
-        if let plan {
-            let views = GuideView.all(for: plan)
-            if let view = views.first(where: { $0.id == viewID }) ?? views.first {
-                guide = Room3DView.guide(plan: plan, from: view)
-                seen = view.said
-            }
+        var from: GuideView?
+        if let plan, let view = views.first(where: { $0.id == viewID }) ?? views.first {
+            guide = Room3DView.guide(plan: plan, from: view)
+            seen = view.said
+            from = view
         }
         let shot = photo
+        let took = from
         let chosen = keepLayout ? used : []
         let keep = keepLayout ? (result?.instruction ?? "") : ""
         let offered = plan == nil && !keepLayout ? (Catalog.shared?.candidates(for: room, perKind: 6) ?? []) : []
@@ -922,6 +973,7 @@ struct RenderScreen: View {
                                                           chosen: chosen, candidates: offered, keep: keep,
                                                           floorTile: floorTile, wallTile: wallTile)
                 result = made
+                madeFrom = took
                 kept = []
                 let items = Catalog.shared?.items ?? []
                 used = made.used.compactMap { u in items.first { $0.sku == u.sku } }

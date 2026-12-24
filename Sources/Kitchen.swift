@@ -171,6 +171,9 @@ struct KPicture: Codable, Equatable, Identifiable {
     /// The image service that made it.
     var by: String
     var madeAt = Date()
+    /// Where the eye stood for it and which way it looked, in plan mm and degrees; nil on older pictures.
+    var at: P2?
+    var heading: Double?
     var id: String { file }
 }
 
@@ -454,6 +457,26 @@ struct KitchenPlan: Identifiable, Codable, Equatable {
                 it.centre + u * hw - v * hd,
                 it.centre + u * hw + v * hd,
                 it.centre - u * hw + v * hd]
+    }
+
+    /// The item turned by `degrees`, clockwise as the plan is drawn. One that
+    /// stands against a wall comes off it and stands free where it was.
+    func turned(_ it: KItem, by degrees: Double) -> KItem {
+        var item = it
+        if let w = it.wall, w >= 0, w < wallCount {
+            let fp = footprint(it)
+            let n = frame(w).normal
+            item.centre = (fp[0] + fp[2]) / 2
+            // A free item's front faces (-sin a, cos a): pick the angle that keeps the front where it was.
+            item.angle = atan2(-n.x, n.y) * 180 / Double.pi
+            item.wall = nil
+            item.gap = 0
+        }
+        var a = (item.angle + degrees).truncatingRemainder(dividingBy: 360)
+        if a < 0 { a += 360 }
+        a = (a * 10).rounded() / 10
+        item.angle = a >= 360 ? 0 : a
+        return item
     }
 
     /// Middle of the item's front edge and the way the front faces.
