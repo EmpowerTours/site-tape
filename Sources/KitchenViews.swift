@@ -317,6 +317,7 @@ private struct KitchenEditorBody: View {
     let addPicture: (UUID, KPicture) -> Void
     @State private var showArrange = false
     @State private var showRender = false
+    @State private var showWalk = false
     @State private var showTiles = false
     @State private var showDrawing = false
     @State private var showRescan = false
@@ -378,6 +379,7 @@ private struct KitchenEditorBody: View {
                         }
                         Button { showTiles = true } label: { Label("Tiles", systemImage: "square.grid.3x3") }
                         Button { showRender = true } label: { Label("Render to scale", systemImage: "photo.artframe") }
+                        Button { showWalk = true } label: { Label("Walk through", systemImage: "figure.walk") }
                     }
                     .padding(.horizontal)
                 }
@@ -412,6 +414,9 @@ private struct KitchenEditorBody: View {
         }
         .sheet(isPresented: $showRender) {
             RenderScreen(plan: plan) { picture in plan.pictures = (plan.pictures ?? []) + [picture] }
+        }
+        .fullScreenCover(isPresented: $showWalk) {
+            WalkScreen(plan: plan) { picture in plan.pictures = (plan.pictures ?? []) + [picture] }
         }
         .sheet(isPresented: $showTiles) { TilesScreen(plan: $plan) }
         .sheet(isPresented: $showDrawing) {
@@ -611,6 +616,8 @@ private struct KitchenEditorBody: View {
                     Button { nudge(it.id, 10) } label: { Image(systemName: "arrow.right") }
                     Text("1 cm").font(.caption2).foregroundStyle(.secondary)
                 }
+                Button { turn(it.id, -90) } label: { Image(systemName: "rotate.left") }
+                Button { turn(it.id, 90) } label: { Image(systemName: "rotate.right") }
                 Spacer()
                 Button("Edit") { editing = .item(it.id) }
                 Button { duplicate(it.id) } label: { Image(systemName: "plus.square.on.square") }
@@ -696,6 +703,12 @@ private struct KitchenEditorBody: View {
         }
         plan.items.append(copy)
         selection = .item(copy.id)
+    }
+
+    /// Turns an item where it stands. One against a wall comes off the wall to turn.
+    private func turn(_ id: UUID, _ degrees: Double) {
+        guard let i = plan.items.firstIndex(where: { $0.id == id }) else { return }
+        plan.items[i] = plan.turned(plan.items[i], by: degrees)
     }
 
     private func nudge(_ id: UUID, _ by: Double) {
@@ -960,9 +973,24 @@ private struct KitchenEditorBody: View {
                 return nil
             }, onTap: { id in
                 selection = .item(id)
-                editing = .item(id)
             })
-            Text("Drag to turn, pinch to zoom, two fingers to move. Tap an item for its store page, price and the shop's phone. Sizes are real; store products show their catalogue photo.")
+            HStack(spacing: 8) {
+                if case .item(let id) = selection, let it = plan.items.first(where: { $0.id == id }) {
+                    Text(it.title).font(.footnote.weight(.semibold)).lineLimit(1)
+                    Button { turn(id, -90) } label: { Image(systemName: "rotate.left") }
+                    Button { turn(id, -15) } label: { Text("−15°") }
+                    Button { turn(id, 15) } label: { Text("+15°") }
+                    Button { turn(id, 90) } label: { Image(systemName: "rotate.right") }
+                    Button("Details") { editing = .item(id) }
+                }
+                Spacer()
+                Button { showWalk = true } label: { Label("Walk through", systemImage: "figure.walk") }
+            }
+            .buttonStyle(.bordered)
+            .font(.footnote)
+            .padding(.horizontal)
+            .padding(.top, 8)
+            Text("Drag to turn the view, pinch to zoom, two fingers to move. Tap an item to pick it: the arrows turn it, and Details has its store page, price and the shop's phone. Sizes are real; store products show their catalogue photo.")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -1163,6 +1191,21 @@ private struct ItemSheet: View {
                     NumberField(label: "Down", value: it.centre.y)
                     NumberField(label: "Turned", value: it.angle, unit: "°", factor: 1)
                 }
+            }
+            Section {
+                HStack(spacing: 10) {
+                    Button { it.wrappedValue = plan.turned(it.wrappedValue, by: -90) } label: { Label("90°", systemImage: "rotate.left") }
+                    Button { it.wrappedValue = plan.turned(it.wrappedValue, by: -15) } label: { Text("−15°") }
+                    Button { it.wrappedValue = plan.turned(it.wrappedValue, by: 15) } label: { Text("+15°") }
+                    Button { it.wrappedValue = plan.turned(it.wrappedValue, by: 90) } label: { Label("90°", systemImage: "rotate.right") }
+                }
+                .buttonStyle(.bordered)
+            } header: {
+                Text("Turn it")
+            } footer: {
+                Text(it.wrappedValue.wall != nil
+                     ? "Turning takes it off the wall: it then stands free where it was, and \"Stands\" above puts it back against a wall."
+                     : "It turns about its own middle.")
             }
             if let p = it.wrappedValue.product {
                 Section {

@@ -738,6 +738,25 @@ if let whole = try? JSONEncoder().encode(kArr),
     expect("pictures: a room saved before pictures still loads", false, true)
 }
 
+// Turning: an item taken off its wall stays where it was, facing the same way, then turns.
+let kTurn0 = kroom.turned(kSink, by: 0)
+let kTurnA = kroom.front(kSink), kTurnB = kroom.front(kTurn0)
+expect("turn: off the wall it stands free", kTurn0.wall == nil, true)
+expectD("turn: by nothing keeps the front where it was", simd_length(kTurnA.mid - kTurnB.mid), 0)
+expectD("turn: by nothing keeps it facing the same way", simd_dot(kTurnA.normal, kTurnB.normal), 1)
+let kTurn90 = kroom.turned(kSink, by: 90)
+expectD("turn: a quarter turn faces it a quarter turn round", simd_dot(kTurnA.normal, kroom.front(kTurn90).normal), 0)
+let kTurnPrint = kroom.footprint(kSink), kTurnedPrint = kroom.footprint(kTurn90)
+expectD("turn: it turns about its own middle",
+        simd_length((kTurnPrint[0] + kTurnPrint[2]) / 2 - (kTurnedPrint[0] + kTurnedPrint[2]) / 2), 0)
+expectD("turn: four quarter turns come back round", kroom.turned(kroom.turned(kTurn90, by: 90), by: 180).angle, kTurn0.angle)
+expectD("turn: the angle stays under a full turn", kroom.turned(kTurn0, by: -90 - kTurn0.angle).angle, 270)
+var kPinned = KPicture(file: "b.jpg", by: "OpenAI")
+kPinned.at = kp(1000, 1200)
+kPinned.heading = 90
+expect("pictures: where a picture was taken from survives saving",
+       (try? JSONDecoder().decode(KPicture.self, from: (try? JSONEncoder().encode(kPinned)) ?? Data()))?.at == kp(1000, 1200), true)
+
 if failures > 0 {
     print("\(failures) geometry check(s) failed")
     exit(1)
