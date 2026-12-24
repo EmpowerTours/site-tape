@@ -98,8 +98,8 @@ extension KitchenPlan {
 /// The room in 3D: floor, walls with their door and window openings cut out,
 /// and every item at its real size and height. A store product carries its
 /// catalogue photo on its front; toilets, tubs and showers are built in their
-/// own shape. Drag to orbit, pinch to zoom, two fingers to pan, tap an item
-/// to open it. These are stand-ins at true size, not models of the products.
+/// own shape, and a product whose 3D model has been made is shown as that
+/// model. Drag to orbit, pinch to zoom, two fingers to pan, tap an item to open it.
 struct Room3DView: UIViewRepresentable {
     let plan: KitchenPlan
     let selected: UUID?
@@ -453,15 +453,47 @@ struct Room3DView: UIViewRepresentable {
             let carries = it.kind.hasCounter && it.standsOnFloor && it.height > 60
             let bodyHeight = carries ? it.height - 40 : it.height
 
-            // Toilets, tubs and showers in their own shape. The to-scale guide keeps plain boxes.
-            let fixture = material(isPicked ? UIColor.systemTeal : UIColor(white: 0.96, alpha: 1))
-            if !solid, let parts = shape(it.kind, w: wLen / 1000, d: dLen / 1000, h: it.height / 1000, mat: fixture) {
+            // An item's own frame: x along its width, y up, z out from the wall.
+            func frame() -> SCNNode {
                 let group = SCNNode()
                 group.name = it.id.uuidString
                 group.position = SCNVector3(Float(fp[0].x / 1000), Float(it.mount / 1000), Float(fp[0].y / 1000))
                 group.eulerAngles = SCNVector3(0, Float(-atan2(axis.y, axis.x)), 0)
-                // Local z runs out from the wall only when "out" is a quarter turn clockwise from "along".
-                let side: Float = simd_dot(normal, P2(-axis.y, axis.x)) >= 0 ? 1 : -1
+                return group
+            }
+            // Local z runs out from the wall only when "out" is a quarter turn clockwise from "along".
+            let side: Float = simd_dot(normal, P2(-axis.y, axis.x)) >= 0 ? 1 : -1
+
+            // A store product whose 3D model has been made is shown as that model, at its published size.
+            if !solid, let sku = ProductModels.sku(of: it) {
+                ProductModels.shared.watch(c) { [weak c] arrived in
+                    guard let c else { return false }
+                    if let plan = c.shown, plan.items.contains(where: { ProductModels.sku(of: $0) == arrived }) {
+                        rebuild(c, plan, c.picked, finished: c.finished)
+                    }
+                    return true
+                }
+                if let model = ProductModels.shared.placed(sku, width: wLen / 1000, depth: dLen / 1000,
+                                                           height: it.height / 1000, outward: side) {
+                    let group = frame()
+                    group.addChildNode(model)
+                    if isPicked {
+                        let halo = SCNBox(width: CGFloat(wLen / 1000), height: CGFloat(it.height / 1000),
+                                          length: CGFloat(dLen / 1000), chamferRadius: 0)
+                        halo.materials = [material(UIColor.systemTeal, alpha: 0.3)]
+                        let haloNode = SCNNode(geometry: halo)
+                        haloNode.position = SCNVector3(Float(wLen / 2000), Float(it.height / 2000), side * Float(dLen / 2000))
+                        group.addChildNode(haloNode)
+                    }
+                    c.world.addChildNode(group)
+                    continue
+                }
+            }
+
+            // Toilets, tubs and showers in their own shape. The to-scale guide keeps plain boxes.
+            let fixture = material(isPicked ? UIColor.systemTeal : UIColor(white: 0.96, alpha: 1))
+            if !solid, let parts = shape(it.kind, w: wLen / 1000, d: dLen / 1000, h: it.height / 1000, mat: fixture) {
+                let group = frame()
                 for part in parts {
                     part.position.z *= side
                     group.addChildNode(part)
