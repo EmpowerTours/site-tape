@@ -440,7 +440,48 @@ struct ArrangeScreen: View {
     }
 }
 
-/// The store products in a room: size, price and a link to each product page, with the total.
+/// A store product's catalogue photo, so it can be recognised without opening the store's site.
+struct ProductPhoto: View {
+    let product: KProductRef
+    var side: CGFloat = 64
+
+    private var address: URL? {
+        let own = product.image ?? ""
+        let found = own.isEmpty ? (Catalog.shared?.items.first { $0.sku == product.sku }?.image ?? "") : own
+        guard found.hasPrefix("https://") else { return nil }
+        return URL(string: found)
+    }
+
+    var body: some View {
+        if let address {
+            AsyncImage(url: address) { shown in
+                shown.resizable().scaledToFit()
+            } placeholder: {
+                Color.gray.opacity(0.2)
+            }
+            .frame(width: side, height: side)
+            .background(Color.white)
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+        }
+    }
+}
+
+/// Copies a product's SKU, to paste into the store's site or read out on the phone.
+struct CopySKUButton: View {
+    let sku: String
+    @State private var copied = false
+
+    var body: some View {
+        Button {
+            UIPasteboard.general.string = sku
+            copied = true
+        } label: {
+            Label(copied ? "SKU \(sku) copied" : "Copy SKU \(sku)", systemImage: copied ? "checkmark" : "doc.on.doc")
+        }
+    }
+}
+
+/// The store products in a room: photo, size, price and SKU of each, with the total.
 struct PlanProductRows: View {
     let items: [KItem]
 
@@ -464,15 +505,25 @@ struct PlanProductRows: View {
         if !items.isEmpty {
             Label("Store products", systemImage: "cart").font(.footnote.weight(.semibold))
             ForEach(items) { item in
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(item.product?.name.capitalized ?? item.title).font(.footnote.weight(.semibold))
-                    Text(facts(item))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    if let link = item.product?.url, let url = URL(string: link) {
-                        Link("Product page", destination: url)
+                HStack(alignment: .top, spacing: 10) {
+                    if let product = item.product {
+                        ProductPhoto(product: product)
+                    }
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(item.product?.name.capitalized ?? item.title).font(.footnote.weight(.semibold))
+                        Text(facts(item))
                             .font(.caption)
-                            .buttonStyle(.borderless)
+                            .foregroundStyle(.secondary)
+                        HStack(spacing: 16) {
+                            if let sku = item.product?.sku {
+                                CopySKUButton(sku: sku).labelStyle(.titleOnly)
+                            }
+                            if let link = item.product?.url, let url = URL(string: link) {
+                                Link("Product page", destination: url)
+                            }
+                        }
+                        .font(.caption)
+                        .buttonStyle(.borderless)
                     }
                 }
             }

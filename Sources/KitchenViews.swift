@@ -1169,7 +1169,16 @@ private struct ItemSheet: View {
             }
             if let p = it.wrappedValue.product {
                 Section {
-                    Text(p.name).font(.footnote)
+                    HStack(alignment: .top, spacing: 12) {
+                        ProductPhoto(product: p, side: 110)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(p.name.capitalized).font(.footnote.weight(.semibold))
+                            Text("\(cmText(it.wrappedValue.width)) wide × \(cmText(it.wrappedValue.depth)) deep × \(cmText(it.wrappedValue.height)) high")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    CopySKUButton(sku: p.sku)
                     LabeledContent("SKU", value: p.sku)
                     if !p.model.isEmpty { LabeledContent("Model", value: p.model) }
                     if let price = p.priceMXN {
@@ -1194,9 +1203,9 @@ private struct ItemSheet: View {
                         }
                     }
                 } header: {
-                    Text("Home Depot product")
+                    Text("Store product")
                 } footer: {
-                    Text("Price read \(p.readAt). Ask the store for SKU \(p.sku) to check it is in stock before you go.")
+                    Text("Price read \(p.readAt). If the store's page will not open, copy the SKU and call: the store can look it up by that number and tell you if it is in stock.")
                 }
             }
             Section {
