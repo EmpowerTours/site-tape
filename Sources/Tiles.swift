@@ -112,7 +112,7 @@ struct TilesScreen: View {
 }
 
 /// The tile catalogue, filtered to what suits the surface.
-private struct TilePicker: View {
+struct TilePicker: View {
     let forFloor: Bool
     let onPick: (KTile) -> Void
     @Environment(\.dismiss) private var dismiss

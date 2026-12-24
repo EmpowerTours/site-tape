@@ -123,9 +123,8 @@ struct Catalog: Codable {
     /// A short list for the design server to choose from: for each kind the
     /// room uses, up to `perKind` products that have both sizes and are no
     /// wider than `maxWidth` nor deeper than `maxDepth` (0 = no limit). Those a
-    /// store has in stock come first, then the least expensive; after the
-    /// first three, only products of a width not yet in the list are added,
-    /// so the server has different sizes to fit into the room.
+    /// store has in stock come first; the list is spread over different
+    /// widths so the server has sizes to fit into the room. Price plays no part.
     func candidates(for room: KRoomType, maxWidth: Double = 0, maxDepth: Double = 0, perKind: Int = 8) -> [CatalogItem] {
         var out: [CatalogItem] = []
         for kind in kinds(for: room) where kind != .other {
@@ -136,16 +135,23 @@ struct Catalog: Codable {
                 if maxDepth > 0, (p.depthMM ?? 0) > maxDepth { return false }
                 return true
             }
+            // In stock first, then by width, so the list is a spread of sizes and price plays no part.
             let ranked = fit.sorted { a, b in
                 if (a.fullStock > 0) != (b.fullStock > 0) { return a.fullStock > 0 }
-                return (a.fullPrice ?? 0) < (b.fullPrice ?? 0)
+                return (a.widthMM ?? 0) < (b.widthMM ?? 0)
             }
+            // A glass door or fixed panel is listed with the showers but is not a place to stand.
+            let usable = kind == .shower ? ranked.filter { ($0.depthMM ?? 0) >= 600 } : ranked
             var picked: [CatalogItem] = []
-            for p in ranked where picked.count < perKind {
+            for p in usable where picked.count < perKind {
                 let w = p.widthMM ?? 0
-                if picked.count < 3 || !picked.contains(where: { abs(($0.widthMM ?? 0) - w) < 50 }) {
+                if !picked.contains(where: { abs(($0.widthMM ?? 0) - w) < 50 }) {
                     picked.append(p)
                 }
+            }
+            // Fewer distinct widths than places: fill up with the rest, in the same order.
+            for p in usable where picked.count < perKind && !picked.contains(where: { $0.sku == p.sku }) {
+                picked.append(p)
             }
             out.append(contentsOf: picked)
         }
