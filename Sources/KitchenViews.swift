@@ -1207,6 +1207,7 @@ private struct ItemSheet: View {
                      ? "Turning takes it off the wall: it then stands free where it was, and \"Stands\" above puts it back against a wall."
                      : "It turns about its own middle.")
             }
+            ProductModelSection(item: it.wrappedValue)
             if let p = it.wrappedValue.product {
                 Section {
                     HStack(alignment: .top, spacing: 12) {
