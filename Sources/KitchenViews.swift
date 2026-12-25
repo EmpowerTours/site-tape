@@ -342,6 +342,8 @@ private struct KitchenEditorBody: View {
     @State private var ceilingText = ""
     @State private var shareItems: [URL] = []
     @State private var showCatalog = false
+    @State private var showBox = false
+    @State private var showWorkshop = false
     @State private var showShare = false
     @State private var exportError: String?
 
@@ -380,6 +382,8 @@ private struct KitchenEditorBody: View {
                         Button { showTiles = true } label: { Label("Tiles", systemImage: "square.grid.3x3") }
                         Button { showRender = true } label: { Label("Render to scale", systemImage: "photo.artframe") }
                         Button { showWalk = true } label: { Label("Walk through", systemImage: "figure.walk") }
+                        Button { showBox = true } label: { Label("Read a box", systemImage: "shippingbox") }
+                        Button { showWorkshop = true } label: { Label("Workshop sheet", systemImage: "hammer") }
                     }
                     .padding(.horizontal)
                 }
@@ -462,6 +466,8 @@ private struct KitchenEditorBody: View {
         .sheet(isPresented: $showCatalog) {
             CatalogSheet(room: plan.roomType) { product, readAt in addProduct(product, readAt) }
         }
+        .sheet(isPresented: $showBox) { BoxScreen { addBox($0) } }
+        .sheet(isPresented: $showWorkshop) { WorkshopScreen(plan: plan) }
         .alert("Wall \(currentWall + 1) length", isPresented: $showLength) {
             TextField("cm", text: $lengthText).keyboardType(.decimalPad)
             Button("Set") {
@@ -524,6 +530,8 @@ private struct KitchenEditorBody: View {
             Button { export() } label: { Label("Share plan and list", systemImage: "square.and.arrow.up") }
             Divider()
             Button { showArrange = true } label: { Label("Generate a design for me", systemImage: "wand.and.stars") }
+            Button { showBox = true } label: { Label("Add something from a photo of its box", systemImage: "shippingbox") }
+            Button { showWorkshop = true } label: { Label("Workshop sheet and finding a workshop", systemImage: "hammer") }
             Button { showRender = true } label: { Label("Render this room to scale", systemImage: "photo.artframe") }
             Button { showTiles = true } label: { Label("Floor and wall tiles", systemImage: "square.grid.3x3") }
             Divider()
@@ -636,8 +644,9 @@ private struct KitchenEditorBody: View {
             Menu {
                 if Catalog.shared != nil {
                     Button { showCatalog = true } label: { Label("A real model from Home Depot Acapulco…", systemImage: "cart") }
-                    Divider()
                 }
+                Button { showBox = true } label: { Label("Something I bought: photo of its box…", systemImage: "shippingbox") }
+                Divider()
                 ForEach(KItemKind.allCases.filter { $0.offered(in: plan.roomType) }) { kind in
                     Button(kind.label) { add(kind) }
                 }
@@ -656,6 +665,23 @@ private struct KitchenEditorBody: View {
 
     private func add(_ kind: KItemKind) {
         var it = KItem(kind: kind, wall: kind == .island || plan.wallCount == 0 ? nil : currentWall)
+        if let w = it.wall {
+            it.offset = plan.nextFreeOffset(wall: w, width: it.width, mount: it.mount, height: it.height)
+        } else {
+            var c = P2(0, 0)
+            for p in plan.corners { c += p }
+            if !plan.corners.isEmpty { c /= Double(plan.corners.count) }
+            it.centre = P2((c.x / 10).rounded() * 10, (c.y / 10).rounded() * 10)
+        }
+        if it.top > plan.ceiling && it.mount == 0 { it.height = plan.ceiling }
+        plan.items.append(it)
+        selection = .item(it.id)
+    }
+
+    /// Places a piece read from its box on the current wall, at the next free place.
+    private func addBox(_ made: KItem) {
+        var it = made
+        it.wall = it.kind == .island || plan.wallCount == 0 ? nil : currentWall
         if let w = it.wall {
             it.offset = plan.nextFreeOffset(wall: w, width: it.width, mount: it.mount, height: it.height)
         } else {
@@ -1208,6 +1234,9 @@ private struct ItemSheet: View {
                      : "It turns about its own middle.")
             }
             ProductModelSection(item: it.wrappedValue)
+            if let own = it.wrappedValue.own {
+                OwnPieceSection(own: own)
+            }
             if let p = it.wrappedValue.product {
                 Section {
                     HStack(alignment: .top, spacing: 12) {

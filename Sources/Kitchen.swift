@@ -215,6 +215,34 @@ struct KTileNeed: Equatable {
     var cost: Double?
 }
 
+/// A piece the person already owns, read from its box: a sink, a cooktop, an appliance.
+struct KOwnPiece: Codable, Equatable {
+    var brand = ""
+    var model = ""
+    /// The piece's own size, which may be smaller than the cabinet that carries it.
+    var widthMM: Double = 0
+    var depthMM: Double = 0
+    var heightMM: Double = 0
+    /// The narrowest cabinet it can be fitted in, when its maker says. 0 when not known.
+    var minBaseMM: Double = 0
+    var mounting = ""
+    var notes: [String] = []
+}
+
+/// What the server read from a photo of a product's box, in millimetres. 0 means not printed.
+struct BoxReading: Codable, Equatable {
+    var kind: String
+    var name: String
+    var brand: String
+    var model: String
+    var width: Double
+    var depth: Double
+    var height: Double
+    var minBase: Double
+    var mounting: String
+    var notes: [String]
+}
+
 struct KItem: Identifiable, Codable, Equatable {
     var id = UUID()
     var kind: KItemKind
@@ -237,6 +265,8 @@ struct KItem: Identifiable, Codable, Equatable {
     var scanned = false
     /// Set when it was picked from a store catalogue.
     var product: KProductRef?
+    /// Set when it carries a piece the person already owns, read from its box.
+    var own: KOwnPiece? = nil
 
     init(kind: KItemKind, wall: Int?, offset: Double = 0) {
         let d = kind.defaults
@@ -252,6 +282,110 @@ struct KItem: Identifiable, Codable, Equatable {
     var title: String { name.isEmpty ? kind.label : name }
     var top: Double { mount + height }
     var standsOnFloor: Bool { mount < 300 }
+}
+
+extension KItem {
+    /// The item a box reading becomes. A sink or a cooktop is set into a
+    /// cabinet, so the item is that cabinet, wide enough to carry it; anything
+    /// else takes the sizes printed on the box.
+    init(box: BoxReading, wall: Int?) {
+        let kind = KItemKind(rawValue: box.kind) ?? .other
+        self.init(kind: kind, wall: wall)
+        name = [box.name, box.brand, box.model].filter { !$0.isEmpty }.joined(separator: " ")
+        own = KOwnPiece(brand: box.brand, model: box.model, widthMM: box.width, depthMM: box.depth,
+                        heightMM: box.height, minBaseMM: box.minBase, mounting: box.mounting, notes: box.notes)
+        func upToCm(_ mm: Double) -> Double { (mm / 10).rounded(.up) * 10 }
+        if kind == .sink || kind == .cooktop {
+            let need = max(box.minBase, box.width > 0 ? box.width + 60 : 0)
+            if need > 0 { width = upToCm(need) }
+            if box.depth + 40 > depth { depth = upToCm(box.depth + 40) }
+        } else {
+            if box.width > 0 { width = box.width }
+            if box.depth > 0 { depth = box.depth }
+            if box.height > 0 { height = box.height }
+        }
+    }
+}
+
+extension KItemKind {
+    /// Built by a cabinet maker, not bought as it is.
+    var isCabinetry: Bool {
+        switch self {
+        case .base, .sink, .cooktop, .filler, .tall, .wallCabinet, .island, .vanity: return true
+        default: return false
+        }
+    }
+
+    /// The name a workshop in Mexico would use.
+    var nombre: String {
+        switch self {
+        case .base: return "Gabinete base"
+        case .sink: return "Gabinete bajo tarja"
+        case .cooktop: return "Gabinete para parrilla"
+        case .dishwasher: return "Lavavajillas"
+        case .filler: return "Esquinero / ajuste"
+        case .stove: return "Estufa"
+        case .fridge: return "Refrigerador"
+        case .tall: return "Gabinete alto (torre)"
+        case .wallCabinet: return "Gabinete de pared"
+        case .hood: return "Campana"
+        case .microwave: return "Microondas"
+        case .island: return "Isla"
+        case .toilet: return "Taza"
+        case .vanity: return "Mueble de lavabo"
+        case .shower: return "Regadera"
+        case .tub: return "Tina"
+        case .washer: return "Lavadora"
+        case .other: return "Otro"
+        }
+    }
+}
+
+/// One piece a workshop is asked to build, as its sheet lists it.
+struct WorkshopPiece: Equatable {
+    var number: Int
+    var item: KItem
+    /// What it is, in Spanish.
+    var what: String
+    /// "90 × 60 × 90 cm": width, depth, height.
+    var size: String
+    var notes: [String]
+}
+
+extension KitchenPlan {
+    /// The cabinets to be made, numbered wall by wall from each wall's left
+    /// end, floor units before the ones hung above them, free-standing last.
+    /// Store products are left out: they are bought, not built.
+    var workshopPieces: [WorkshopPiece] {
+        func cm(_ mm: Double) -> String {
+            let v = (mm / 10 * 10).rounded() / 10
+            return abs(v - v.rounded()) < 0.05 ? "\(Int(v.rounded()))" : String(format: "%.1f", v)
+        }
+        let made = items.filter { $0.kind.isCabinetry && $0.product == nil }.sorted { a, b in
+            let wa = a.wall ?? Int.max, wb = b.wall ?? Int.max
+            if wa != wb { return wa < wb }
+            if a.standsOnFloor != b.standsOnFloor { return a.standsOnFloor }
+            return a.offset < b.offset
+        }
+        var pieces: [WorkshopPiece] = []
+        for it in made {
+            var notes: [String] = []
+            if !it.standsOnFloor { notes.append("Colgado a \(cm(it.mount)) cm del piso") }
+            if let own = it.own {
+                let named = [own.brand, own.model].filter { !$0.isEmpty }.joined(separator: " ")
+                var carries = "Lleva pieza ya comprada" + (named.isEmpty ? "" : ": \(named)")
+                if own.widthMM > 0, own.depthMM > 0 { carries += ", \(cm(own.widthMM)) × \(cm(own.depthMM)) cm" }
+                notes.append(carries)
+                if own.minBaseMM > 0 { notes.append("Base mínima según el fabricante: \(cm(own.minBaseMM)) cm") }
+                if !own.mounting.isEmpty { notes.append("Instalación: \(own.mounting)") }
+                notes.append(contentsOf: own.notes)
+            }
+            let what = it.name.isEmpty ? it.kind.nombre : "\(it.kind.nombre): \(it.name)"
+            pieces.append(WorkshopPiece(number: pieces.count + 1, item: it, what: what,
+                                        size: "\(cm(it.width)) × \(cm(it.depth)) × \(cm(it.height)) cm", notes: notes))
+        }
+        return pieces
+    }
 }
 
 struct KOpening: Identifiable, Codable, Equatable {
@@ -1683,6 +1817,10 @@ struct BriefItem: Codable, Equatable {
     var parts: [BriefPart] = []
     /// The product's catalogue photo.
     var image: String = ""
+    /// Carries a piece the person already owns, so it stays in every layout.
+    var own: Bool = false
+    /// The narrowest that cabinet may be, or 0.
+    var minBase: Double = 0
 }
 
 /// A chosen tile, for the picture of the room.
@@ -1755,7 +1893,8 @@ extension KitchenPlan {
                                          sku: $0.product?.sku ?? "", wall: $0.wall ?? -1, offset: $0.offset.rounded(),
                                          width: $0.width, depth: $0.depth, height: $0.height, mount: $0.mount,
                                          parts: ($0.product?.parts ?? []).map { BriefPart(sku: $0.sku, name: $0.name) },
-                                         image: $0.product?.image ?? "") },
+                                         image: $0.product?.image ?? "", own: $0.own != nil,
+                                         minBase: $0.own?.minBaseMM ?? 0) },
             floorTile: floorTile.map { BriefTile(sku: $0.sku, name: $0.name, widthMM: $0.widthMM, lengthMM: $0.lengthMM, image: $0.image) },
             wallTile: wallTile.map { BriefTile(sku: $0.sku, name: $0.name, widthMM: $0.widthMM, lengthMM: $0.lengthMM,
                                                image: $0.image, height: tiledHeight) })
