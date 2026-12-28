@@ -1948,3 +1948,293 @@ extension KitchenPlan {
         return p
     }
 }
+
+
+// MARK: modern narrow bathroom (the reference design)
+
+/// The result of fitting the modern narrow bathroom into a measured room.
+struct ModernBathDesign {
+    /// The room laid out in the design, as a new room. nil when it cannot be done sensibly.
+    var plan: KitchenPlan?
+    /// Why it cannot be done, in plain words. Empty when a plan is returned.
+    var problem: String = ""
+    /// What was done to make it fit, and anything tighter than recommended.
+    var notes: [String] = []
+}
+
+extension KitchenPlan {
+    /// Sizes used by the modern narrow bathroom, in mm.
+    enum ModernBath {
+        static let vanityDepth = 480.0
+        static let vanityDepthMin = 400.0
+        static let vanityWidth = 1000.0
+        static let vanityWidthMin = 600.0
+        static let vanityWidthMax = 1600.0
+        /// Top of the floating vanity above the floor, and how far its underside floats.
+        static let vanityTop = 850.0
+        static let vanityFloat = 250.0
+        static let toiletWidth = 380.0
+        static let toiletDepth = 540.0
+        static let toiletDepthMin = 500.0
+        /// Wall-hung bowl: seat about 400 above the floor.
+        static let toiletHeight = 400.0
+        static let showerDepth = 1000.0
+        static let showerHeight = 2000.0
+        static let cabinetWidth = 400.0
+        static let cabinetDepth = 350.0
+        static let cabinetHeight = 2000.0
+    }
+
+    /// Lays out the modern narrow bathroom of the reference video in this
+    /// room's measured size: a walk-in shower with a glass screen across the
+    /// far end, and along one long wall a floating vanity near the door with
+    /// a wall-hung toilet (concealed cistern) between it and the shower. A
+    /// tall cabinet goes on the opposite wall when there is room for it.
+    ///
+    /// Walls, doors and windows stay as measured. Fixtures keep realistic
+    /// sizes; only the vanity's width (and, in a narrow room, its depth and
+    /// the toilet's depth) and the gaps change with the room. Doors, windows
+    /// and the door swing are kept clear. When the room is too small for the
+    /// design with the usual minimum clearances, no plan is returned and
+    /// the problem says why.
+    func modernNarrowBathroom(name: String? = nil) -> ModernBathDesign {
+        typealias M = ModernBath
+        var notes: [String] = []
+        func fail(_ why: String) -> ModernBathDesign { ModernBathDesign(plan: nil, problem: why, notes: notes) }
+
+        guard roomType == .bathroom else { return fail("This design is for a bathroom.") }
+        guard closed, corners.count == 4, wallCount == 4 else {
+            return fail("This design needs a closed room with four walls.")
+        }
+        for i in 0..<4 {
+            guard let a = cornerAngle(i), abs(a - 90) <= 8 else {
+                return fail("This design is laid out for a room with square corners.")
+            }
+        }
+
+        // The door (or open passage) marks the entrance end. Without one, the
+        // end opposite a window on a short wall is the entrance.
+        let doors = openings.filter { ($0.kind == .door || $0.kind == .passage) && $0.wall >= 0 && $0.wall < 4 }
+        let shortIs01 = wallLength(0) + wallLength(2) <= wallLength(1) + wallLength(3)
+        let shortWalls = shortIs01 ? [0, 2] : [1, 3]
+        // A door in a long wall: the entrance end is the short wall nearest to it.
+        func nearestShortWall(to o: KOpening) -> Int {
+            guard let fp = footprintOf(o) else { return shortWalls[0] }
+            let mid = (fp.a + fp.b) / 2
+            return shortWalls.min { distanceFromWall(mid, $0) < distanceFromWall(mid, $1) } ?? shortWalls[0]
+        }
+        var entrance: Int
+        if let d = doors.first(where: { shortWalls.contains($0.wall) }) {
+            entrance = d.wall
+        } else if let d = doors.first {
+            entrance = nearestShortWall(to: d)
+        } else if let w = openings.first(where: { $0.kind == .window && shortWalls.contains($0.wall) }) {
+            entrance = (w.wall + 2) % 4
+        } else {
+            entrance = shortWalls[0]
+        }
+        let showerWall = (entrance + 2) % 4
+        if doors.contains(where: { $0.wall == showerWall }) {
+            return fail("There is a door on the wall opposite the entrance, where this design puts the shower.")
+        }
+        let length = (wallLength((entrance + 1) % 4) + wallLength((entrance + 3) % 4)) / 2
+        let width = (wallLength(entrance) + wallLength(showerWall)) / 2
+
+        // Shower across the far end.
+        var showerDepth = length < 3300 ? 900.0 : M.showerDepth
+        var showerHeight = min(M.showerHeight, ceiling)
+        // The window in the video is on the shower's end wall, above the screen.
+        for o in openings where o.wall == showerWall && o.kind == .window && o.sill < showerHeight {
+            if o.sill >= 1000 {
+                showerHeight = o.sill
+                notes.append("The shower screen stops at the window sill, \(cmText(o.sill)) above the floor, so it does not cover the window.")
+            }
+        }
+
+        // Depth of fixtures on a side wall, kept so the clear floor in front
+        // of them is at least the usual minimum.
+        var vanityDepth = M.vanityDepth
+        if width - vanityDepth < KRule.fixtureFrontMin { vanityDepth = max(M.vanityDepthMin, width - KRule.fixtureFrontMin) }
+        var toiletDepth = M.toiletDepth
+        if width - toiletDepth < KRule.fixtureFrontMin { toiletDepth = max(M.toiletDepthMin, width - KRule.fixtureFrontMin) }
+        if width - toiletDepth < KRule.fixtureFrontMin - 0.5 || width - vanityDepth < KRule.fixtureFrontMin - 0.5 {
+            return fail("The room is \(cmText(width)) wide. With the toilet and vanity, less than \(cmText(KRule.fixtureFrontMin)) would be left in front of them, so it is too narrow for this design.")
+        }
+        if width < KRule.showerMin {
+            return fail("The room is \(cmText(width)) wide, narrower than the \(cmText(KRule.showerMin)) minimum for a shower.")
+        }
+        if vanityDepth < M.vanityDepth { notes.append("The vanity is \(cmText(vanityDepth)) deep instead of \(cmText(M.vanityDepth)) because the room is narrow.") }
+        if toiletDepth < M.toiletDepth { notes.append("The toilet reaches \(cmText(toiletDepth)) from the wall instead of \(cmText(M.toiletDepth)) because the room is narrow.") }
+
+        // Try each long wall for the vanity and toilet; keep the one with fewer problems.
+        var best: (plan: KitchenPlan, notes: [String], score: Int)?
+        var lastProblem = ""
+        for side in [(entrance + 1) % 4, (entrance + 3) % 4] {
+            let len = wallLength(side)
+            let f = frame(side)
+            let leftIsEntrance = neighbour(of: side, atLeft: true)?.wall == entrance
+            func offset(fromEntrance a: Double, width w: Double) -> Double { leftIsEntrance ? a : len - a - w }
+            func fromEntrance(_ o: KOpening) -> (Double, Double) {
+                let a = leftIsEntrance ? o.offset : len - o.offset - o.width
+                return (a, a + o.width)
+            }
+
+            // Spans along the wall, from the entrance end, that a fixture must keep off.
+            var blocked: [(Double, Double)] = []
+            var windowSpans: [(Double, Double, Double)] = []
+            for o in openings where o.wall == side {
+                let (a, b) = fromEntrance(o)
+                if o.kind == .window { windowSpans.append((a, b, o.sill)) } else { blocked.append((a - 20, b + 20)) }
+            }
+            // A door on the entrance wall sweeps a square into the room; keep it clear on this side.
+            for d in doors where d.wall == entrance && d.kind == .door {
+                let swing = doorSwing(d)
+                if swing.contains(where: { abs(f.out($0)) < 1 && f.along($0) > -1 && f.along($0) < len + 1 }) {
+                    let reach = swing.map { distanceFromWall($0, entrance) }.max() ?? 0
+                    blocked.append((-1, reach))
+                }
+            }
+            let start = max(0, blocked.filter { $0.0 <= 0 }.map { $0.1 }.max() ?? 0)
+
+            let sideGapMin = KRule.toiletSideMin - M.toiletWidth / 2
+            let sideGapGood = KRule.toiletSideGood - M.toiletWidth / 2
+            let comfort = sideGapGood + 150
+            // The toilet stands in front of the glass screen, so the gap between
+            // them is also the clear floor in front of the shower.
+            let showerGapMin = max(sideGapMin, KRule.fixtureFrontMin)
+            // Not enough length: make the shower shallower, down to its minimum.
+            var usable = len - showerDepth
+            if usable - start - M.toiletWidth - sideGapMin - showerGapMin < M.vanityWidthMin - 0.5 {
+                let missing = M.vanityWidthMin - (usable - start - M.toiletWidth - sideGapMin - showerGapMin)
+                let reduced = max(KRule.showerMin, showerDepth - missing)
+                if reduced < showerDepth - 0.5 {
+                    notes.append("The shower is \(cmText(reduced)) deep instead of \(cmText(showerDepth)) because the room is short.")
+                    showerDepth = reduced
+                }
+            }
+            usable = len - showerDepth
+            if usable - start - M.toiletWidth - sideGapMin - showerGapMin < M.vanityWidthMin - 0.5 {
+                lastProblem = "The room is \(cmText(length)) long. After the shower, there is not enough length for the vanity, the toilet and the space beside the toilet, so it is too short for this design."
+                continue
+            }
+            var vanityWidth = min(M.vanityWidth, max(M.vanityWidthMin, usable - start - M.toiletWidth - 2 * comfort))
+            let spare = usable - start - vanityWidth - M.toiletWidth
+            var gap2 = max(showerGapMin, min(comfort, spare / 2))
+            var gap1 = spare - gap2
+            if gap1 < sideGapMin { gap1 = sideGapMin; gap2 = spare - gap1 }
+            if gap2 < showerGapMin - 0.5 {
+                // Give the shower its clear floor by narrowing the vanity.
+                let lack = showerGapMin - gap2
+                if (vanityWidth - lack) >= M.vanityWidthMin { vanityWidth -= lack; gap2 += lack } 
+            }
+            if gap1 > comfort && gap2 > comfort {
+                // Never take the gap in front of the shower below its minimum.
+                let grow = min(min(gap1 - comfort, gap2 - max(comfort, showerGapMin)), (M.vanityWidthMax - vanityWidth) / 2)
+                if grow > 0 { vanityWidth += 2 * grow; gap1 -= grow; gap2 -= grow }
+            }
+
+            var vanityStart = start
+            var toiletStart = vanityStart + vanityWidth + gap1
+            func hits(_ a: Double, _ b: Double, top: Double) -> Bool {
+                if blocked.contains(where: { a < $0.1 - 0.5 && $0.0 < b - 0.5 }) { return true }
+                return windowSpans.contains { a < $0.1 - 0.5 && $0.0 < b - 0.5 && $0.2 < top - 5 }
+            }
+            var moved = false
+            for _ in 0..<40 {
+                let vHit = hits(vanityStart, vanityStart + vanityWidth, top: M.vanityTop)
+                let tHit = hits(toiletStart, toiletStart + M.toiletWidth, top: M.toiletHeight)
+                if !vHit && !tHit { break }
+                if gap2 - 25 >= showerGapMin - 0.5 {
+                    vanityStart += 25; toiletStart += 25; gap2 -= 25
+                } else if vanityWidth - 25 >= M.vanityWidthMin {
+                    vanityWidth -= 25; vanityStart += 25
+                } else { break }
+                moved = true
+            }
+            if hits(vanityStart, vanityStart + vanityWidth, top: M.vanityTop) || hits(toiletStart, toiletStart + M.toiletWidth, top: M.toiletHeight) {
+                lastProblem = "A door or low window on wall \(side + 1) leaves no clear place for the vanity and toilet."
+                continue
+            }
+
+            var p = self
+            p.id = UUID()
+            p.name = name ?? "\(self.name) · Modern narrow bathroom"
+            p.createdAt = Date()
+            p.pictures = nil
+            p.items.removeAll { [.toilet, .vanity, .shower, .tub].contains($0.kind) }
+
+            var shower = KItem(kind: .shower, wall: showerWall)
+            shower.name = "Walk-in shower with glass screen"
+            shower.width = wallLength(showerWall)
+            shower.depth = showerDepth
+            shower.height = showerHeight
+            p.items.append(shower)
+
+            var vanity = KItem(kind: .vanity, wall: side)
+            vanity.name = "Floating vanity"
+            vanity.offset = offset(fromEntrance: vanityStart, width: vanityWidth)
+            vanity.width = vanityWidth
+            vanity.depth = vanityDepth
+            vanity.mount = M.vanityFloat
+            vanity.height = M.vanityTop - M.vanityFloat
+            p.items.append(vanity)
+
+            var toilet = KItem(kind: .toilet, wall: side)
+            toilet.name = "Wall-hung toilet, concealed cistern"
+            toilet.offset = offset(fromEntrance: toiletStart, width: M.toiletWidth)
+            toilet.width = M.toiletWidth
+            toilet.depth = toiletDepth
+            toilet.height = M.toiletHeight
+            p.items.append(toilet)
+
+            var sideNotes = notes
+            if moved { sideNotes.append("The vanity and toilet were moved along wall \(side + 1) to keep a door or window clear.") }
+            if start > 0 { sideNotes.append("The vanity starts \(cmText(start)) from the entrance end, clear of the door swing.") }
+
+            // Tall cabinet on the opposite long wall, at the entrance end, if it
+            // leaves the recommended clear floor in front of the vanity.
+            let other = side == (entrance + 1) % 4 ? (entrance + 3) % 4 : (entrance + 1) % 4
+            if width - vanityDepth - M.cabinetDepth >= KRule.walkway - 0.5,
+               !p.items.contains(where: { $0.wall == other && $0.standsOnFloor }) {
+                let otherLeftIsEntrance = neighbour(of: other, atLeft: true)?.wall == entrance
+                let olen = wallLength(other)
+                var cab = KItem(kind: .tall, wall: other)
+                cab.name = "Tall cabinet"
+                cab.width = M.cabinetWidth
+                cab.depth = M.cabinetDepth
+                cab.height = min(M.cabinetHeight, ceiling)
+                cab.offset = otherLeftIsEntrance ? 0 : olen - cab.width
+                let swingHit = doors.contains { d in d.kind == .door && d.wall == entrance && outlinesOverlap(doorSwing(d), p.footprint(cab)) }
+                let openingHit = openings.contains { o in
+                    o.wall == other && cab.offset < o.offset + o.width + 20 && o.offset - 20 < cab.offset + cab.width
+                        && (o.kind != .window || o.sill < cab.top)
+                }
+                if !swingHit && !openingHit { p.items.append(cab) }
+            }
+
+            let found = p.issues()
+            let score = found.filter { $0.level == .error }.count * 10 + found.filter { $0.level == .warning }.count
+            if best == nil || score < best!.score { best = (p, sideNotes, score) }
+        }
+        guard let best else { return fail(lastProblem.isEmpty ? "This room is too small for this design." : lastProblem) }
+        var result = ModernBathDesign(plan: best.plan, problem: "", notes: best.notes)
+        if width < KRule.showerGood { result.notes.append("The shower is \(cmText(width)) wide; \(cmText(KRule.showerGood)) is recommended.") }
+        if width - toiletDepth < KRule.fixtureFrontGood - 0.5 {
+            result.notes.append("\(cmText(width - toiletDepth)) clear in front of the toilet; \(cmText(KRule.fixtureFrontGood)) is recommended.")
+        }
+        return result
+    }
+
+    /// The square a door sweeps if it opens into the room.
+    func doorSwing(_ o: KOpening) -> [P2] {
+        guard o.wall >= 0, o.wall < wallCount else { return [] }
+        let f = frame(o.wall)
+        return [f.point(o.offset, 0), f.point(o.offset + o.width, 0),
+                f.point(o.offset + o.width, o.width), f.point(o.offset, o.width)]
+    }
+
+    /// Distance from a point to the line of a wall.
+    func distanceFromWall(_ p: P2, _ wall: Int) -> Double {
+        abs(frame(wall).out(p))
+    }
+}

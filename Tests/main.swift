@@ -793,6 +793,106 @@ expect("workshop: a bought piece is named with its minimum base",
 expect("workshop: a hung cabinet says how high", kPieces[2].notes.first?.hasPrefix("Colgado a") == true && kPieces[2].what == "Gabinete de pared: 2 puertas", true)
 expect("brief: a bought piece is marked for the layout", kShop.brief.items.last?.own == true && kShop.brief.items.last?.minBase == 900, true)
 
+
+// The modern narrow bathroom, fitted to measured rooms.
+func mbath(_ w: Double, _ l: Double) -> KitchenPlan {
+    var p = KitchenPlan(name: "bath", corners: [kp(0, 0), kp(w, 0), kp(w, l), kp(0, l)], closed: true)
+    p.roomType = .bathroom
+    return p
+}
+func mitem(_ p: KitchenPlan, _ kind: KItemKind) -> KItem? { p.items.first { $0.kind == kind } }
+func merrors(_ p: KitchenPlan) -> Int { p.issues().filter { $0.level == .error }.count }
+func mwarnings(_ p: KitchenPlan) -> Int { p.issues().filter { $0.level == .warning }.count }
+
+var m1 = mbath(1600, 3000)
+m1.openings = [KOpening(kind: .door, wall: 0, offset: 100, width: 700, sill: 0, height: 2100),
+               KOpening(kind: .window, wall: 2, offset: 400, width: 800, sill: 1200, height: 900)]
+let m1r = m1.modernNarrowBathroom()
+expect("modern bath: 1.6 x 3.0 m fits", m1r.plan != nil, true)
+if let q = m1r.plan {
+    expect("modern bath: shower on the wall opposite the door", Float(mitem(q, .shower)?.wall ?? -1), 2)
+    expectD("modern bath: shower spans the end wall", mitem(q, .shower)?.width ?? -1, 1600)
+    expect("modern bath: vanity and toilet on one long wall", mitem(q, .vanity)?.wall == mitem(q, .toilet)?.wall, true)
+    expect("modern bath: vanity floats", (mitem(q, .vanity)?.mount ?? 0) > 0, true)
+    expectD("modern bath: vanity top at 85 cm", mitem(q, .vanity)?.top ?? -1, 850)
+    expect("modern bath: screen stops at the window sill", (mitem(q, .shower)?.top ?? 0) <= 1200, true)
+    expect("modern bath: no errors", Float(merrors(q)), 0)
+    expect("modern bath: no warnings", Float(mwarnings(q)), 0)
+    expect("modern bath: saved as a new room", q.id != m1.id, true)
+    expect("modern bath: the measured room is unchanged", m1.items.isEmpty, true)
+    if let t = mitem(q, .toilet) {
+        expect("modern bath: 38.1 cm or more from the toilet centre to what is beside it", (q.sideClearance(t) ?? 0) >= KRule.toiletSideMin - 0.5, true)
+    }
+    if let s = mitem(q, .shower) {
+        expect("modern bath: 53.3 cm or more in front of the shower screen", (q.frontClearance(s) ?? 0) >= KRule.fixtureFrontMin - 0.5, true)
+    }
+}
+let m2 = mbath(1500, 2600).modernNarrowBathroom()
+expect("modern bath: 1.5 x 2.6 m fits", m2.plan != nil, true)
+if let q = m2.plan {
+    expect("modern bath: 1.5 x 2.6 m no errors or warnings", Float(merrors(q) + mwarnings(q)), 0)
+    expectD("modern bath: vanity at least 60 cm wide", mitem(q, .vanity)?.width ?? 0, 600)
+}
+let m3 = mbath(2000, 4000).modernNarrowBathroom()
+if let q = m3.plan {
+    expect("modern bath: 2.0 x 4.0 m no errors or warnings", Float(merrors(q) + mwarnings(q)), 0)
+    expect("modern bath: vanity at least 100 cm wide in a long room", (mitem(q, .vanity)?.width ?? 0) >= 1000, true)
+    expect("modern bath: tall cabinet when the room is wide enough", q.items.contains { $0.kind == .tall }, true)
+    expectD("modern bath: shower 100 cm deep in a long room", mitem(q, .shower)?.depth ?? 0, 1000)
+} else {
+    expect("modern bath: 2.0 x 4.0 m fits", false, true)
+}
+// Turned round: the long walls are walls 0 and 2, no door.
+let m4 = mbath(3000, 1600).modernNarrowBathroom()
+expect("modern bath: room drawn the other way round fits", m4.plan != nil, true)
+if let q = m4.plan {
+    expect("modern bath: shower on a short wall", [1, 3].contains(mitem(q, .shower)?.wall ?? -1), true)
+    expect("modern bath: no errors or warnings", Float(merrors(q) + mwarnings(q)), 0)
+}
+var m5 = mbath(1700, 3200)
+m5.openings = [KOpening(kind: .door, wall: 2, offset: 900, width: 700, sill: 0, height: 2100)]
+if let q = m5.modernNarrowBathroom().plan {
+    expect("modern bath: door on wall 3 puts the shower on wall 1", Float(mitem(q, .shower)?.wall ?? -1), 0)
+    expect("modern bath: door on wall 3, no errors or warnings", Float(merrors(q) + mwarnings(q)), 0)
+} else { expect("modern bath: door on wall 3 fits", false, true) }
+var m6 = mbath(1800, 3000)
+m6.openings = [KOpening(kind: .door, wall: 1, offset: 200, width: 700, sill: 0, height: 2100)]
+if let q = m6.modernNarrowBathroom().plan {
+    expect("modern bath: door in a long wall, shower on a short wall", [0, 2].contains(mitem(q, .shower)?.wall ?? -1), true)
+    expect("modern bath: door in a long wall, no errors", Float(merrors(q)), 0)
+} else { expect("modern bath: door in a long wall fits", false, true) }
+var m7 = mbath(1800, 3200)
+m7.openings = [KOpening(kind: .door, wall: 0, offset: 500, width: 700, sill: 0, height: 2100),
+               KOpening(kind: .window, wall: 1, offset: 300, width: 900, sill: 900, height: 1000)]
+if let q = m7.modernNarrowBathroom().plan {
+    expect("modern bath: low window in a long wall is not covered", Float(merrors(q)), 0)
+} else { expect("modern bath: low window in a long wall fits", false, true) }
+let m8 = mbath(1200, 3000).modernNarrowBathroom()
+expect("modern bath: 1.2 m wide still fits", m8.plan != nil, true)
+if let q = m8.plan { expect("modern bath: 1.2 m wide, no errors", Float(merrors(q)), 0) }
+let m9 = mbath(1000, 3000).modernNarrowBathroom()
+expect("modern bath: 1.0 m wide is refused", m9.plan == nil && m9.problem.contains("too narrow"), true)
+let m10 = mbath(1600, 2000).modernNarrowBathroom()
+expect("modern bath: 2.0 m long is refused", m10.plan == nil && m10.problem.contains("too short"), true)
+var m11 = KitchenPlan(name: "L", corners: [kp(0, 0), kp(2000, 0), kp(2000, 1500), kp(3000, 1500), kp(3000, 3000), kp(0, 3000)], closed: true)
+m11.roomType = .bathroom
+expect("modern bath: a room that is not four walls is refused", m11.modernNarrowBathroom().plan == nil, true)
+var m12 = mbath(1600, 3000)
+m12.roomType = .kitchen
+expect("modern bath: a kitchen is refused", m12.modernNarrowBathroom().plan == nil, true)
+var m13 = mbath(1600, 3000)
+m13.items = [KItem(kind: .tub, wall: 2, offset: 0)]
+if let q = m13.modernNarrowBathroom().plan {
+    expect("modern bath: an existing tub is replaced in the new design", q.items.contains { $0.kind == .tub }, false)
+} else { expect("modern bath: room with a tub fits", false, true) }
+var m14 = mbath(1600, 3000)
+m14.openings = [KOpening(kind: .door, wall: 0, offset: 0, width: 800, sill: 0, height: 2100)]
+if let q = m14.modernNarrowBathroom().plan {
+    let swing = q.openings.first.map { q.doorSwing($0) } ?? []
+    let hit = q.items.contains { $0.standsOnFloor && $0.kind != .shower && outlinesOverlap(swing, q.footprint($0)) }
+    expect("modern bath: nothing stands in the door swing", hit, false)
+} else { expect("modern bath: door at the corner fits", false, true) }
+
 if failures > 0 {
     print("\(failures) geometry check(s) failed")
     exit(1)
