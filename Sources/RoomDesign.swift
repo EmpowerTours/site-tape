@@ -225,6 +225,8 @@ struct ArrangeScreen: View {
     @State private var busy = false
     @State private var stage = ""
     @State private var problem: String?
+    /// Why the modern narrow bathroom does not fit this room, if it was tried.
+    @State private var modernProblem: String?
     /// The design being looked at in 3D.
     @State private var viewing: KitchenPlan?
     /// The design being rendered to scale.
@@ -293,6 +295,20 @@ struct ArrangeScreen: View {
                     }
                 } footer: {
                     Text("The room and your words are sent to the EmpowerTours server and to Anthropic's Claude. Every suggestion is then checked here against the same rules as the Checks tab; if something does not fit, the designs are corrected once before you see them. Each design you save becomes a room of its own in the rooms list, with its product list and any picture you keep.")
+                }
+                if plan.roomType == .bathroom {
+                    Section {
+                        Button {
+                            useModernBathroom()
+                        } label: {
+                            Label("Modern narrow bathroom (from the reference video)", systemImage: "shower")
+                        }
+                        if let modernProblem {
+                            Text(modernProblem).foregroundStyle(.red)
+                        }
+                    } footer: {
+                        Text("Laid out on this phone from the room's measured walls, with no internet. A walk-in shower with a glass screen across the end opposite the door, and along one long wall a floating vanity near the door and a wall-hung toilet with a concealed cistern. A tall cabinet goes on the opposite wall when there is room. Fixture sizes stay realistic; the vanity width and the gaps follow the measurements, and doors, windows and the door swing stay clear. If the room is too small for this, it says why.")
+                    }
                 }
                 ForEach(designs) { design in
                     option(design)
@@ -400,6 +416,24 @@ struct ArrangeScreen: View {
         guard let i = designs.firstIndex(where: { $0.id == id }), !designs[i].saved else { return }
         onUse(designs[i].plan)
         designs[i].saved = true
+    }
+
+    private func useModernBathroom() {
+        modernProblem = nil
+        let made = plan.modernNarrowBathroom()
+        guard let fitted = made.plan else {
+            modernProblem = made.problem
+            return
+        }
+        var why = "Fitted to the measured room: the shower spans the end wall, and the vanity and toilet sit along one long wall with room beside the toilet."
+        if !made.notes.isEmpty { why += " " + made.notes.joined(separator: " ") }
+        let layout = ArrangedLayout(
+            title: "Modern narrow bathroom", why: why, items: [], remove: [],
+            lighting: ["Recessed ceiling lights.",
+                       "Lit niches in the wall beside the toilet and in the shower.",
+                       "Light around the mirror above the vanity, and under the floating vanity."])
+        designs.removeAll { $0.layout.title == layout.title }
+        designs.insert(Design(layout: layout, plan: fitted), at: 0)
     }
 
     /// A rendered picture kept: it goes with the design, which is saved as a room if it was not yet.
