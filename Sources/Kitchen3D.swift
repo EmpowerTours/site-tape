@@ -355,7 +355,7 @@ struct Room3DView: UIViewRepresentable {
             guard b - a > 1, top - bottom > 1 else { return }
             let f = plan.frame(wall)
             nodes.append(slab(start: f.point(a, 0), axis: f.axis, normal: f.normal, along: b - a,
-                              thick: thick, up: top - bottom, out: out, bottom: bottom, mat: m))
+                              thick: thick, up: top - bottom, out: out, bottom: bottom, m))
         }
         /// True when a door, passage or window takes up this part of the wall.
         func busy(_ wall: Int, _ a: Double, _ b: Double, bottom: Double, top: Double) -> Bool {
