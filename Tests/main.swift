@@ -893,6 +893,31 @@ if let q = m14.modernNarrowBathroom().plan {
     expect("modern bath: nothing stands in the door swing", hit, false)
 } else { expect("modern bath: door at the corner fits", false, true) }
 
+// The toilet stays beside the vanity, as in the reference video, and a 2.4 x 2.4 m room fits.
+if let q = m3.plan, let v = mitem(q, .vanity), let t = mitem(q, .toilet), v.wall == t.wall {
+    let gap = max(v.offset, t.offset) - min(v.offset + v.width, t.offset + t.width)
+    expect("modern bath: 2.0 x 4.0 m toilet is beside the vanity (gap under 30 cm)", gap < 300, true)
+    expect("modern bath: 2.0 x 4.0 m gap beside the toilet is at least 19.1 cm", gap >= 191 - 0.5, true)
+    expect("modern bath: marked so the 3D view draws its look", q.modernBath == true, true)
+    expect("modern bath: the measured room is not marked", mbath(2000, 4000).modernBath == nil, true)
+} else { expect("modern bath: 2.0 x 4.0 m toilet beside vanity", false, true) }
+let m15 = mbath(2400, 2400).modernNarrowBathroom()
+expect("modern bath: 2.4 x 2.4 m fits", m15.plan != nil, true)
+if let q = m15.plan {
+    expect("modern bath: 2.4 x 2.4 m no errors", Float(merrors(q)), 0)
+    expect("modern bath: 2.4 x 2.4 m shower at least 76.2 cm deep", (mitem(q, .shower)?.depth ?? 0) >= 761.5, true)
+}
+if let data = try? JSONEncoder().encode(m3.plan), let back = try? JSONDecoder().decode(KitchenPlan.self, from: data) {
+    expect("modern bath: the look survives saving and loading", back.modernBath == true, true)
+} else { expect("modern bath: design encodes", false, true) }
+if let made = mbath(1600, 3000).modernNarrowBathroom().plan, let data = try? JSONEncoder().encode(made),
+   var json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+    json.removeValue(forKey: "modernBath")
+    if let stripped = try? JSONSerialization.data(withJSONObject: json) {
+        expect("modern bath: a room saved before this still loads", (try? JSONDecoder().decode(KitchenPlan.self, from: stripped)) != nil, true)
+    }
+}
+
 if failures > 0 {
     print("\(failures) geometry check(s) failed")
     exit(1)

@@ -226,6 +226,241 @@ struct Room3DView: UIViewRepresentable {
         }
     }
 
+    // MARK: modern narrow bathroom look (the reference video)
+
+    private static func glow(_ colour: UIColor) -> SCNMaterial {
+        let m = material(colour)
+        m.emission.contents = colour
+        m.lightingModel = .constant
+        return m
+    }
+
+    /// A box in an item's own frame: x along its width from its left end, y up
+    /// from its bottom, z out from the wall (metres). Given by its centre.
+    private static func piece3D(_ w: Double, _ h: Double, _ d: Double, _ x: Double, _ y: Double, _ z: Double,
+                                _ m: SCNMaterial, round: Double = 0.003) -> SCNNode {
+        let box = SCNBox(width: CGFloat(max(w, 0.002)), height: CGFloat(max(h, 0.002)), length: CGFloat(max(d, 0.002)),
+                         chamferRadius: CGFloat(max(0, min(round, w / 2, h / 2, d / 2))))
+        box.materials = [m]
+        let n = SCNNode(geometry: box)
+        n.position = SCNVector3(Float(x), Float(y), Float(z))
+        return n
+    }
+
+    /// The modern bathroom's fixtures in the reference video's finishes, in the
+    /// item's own frame with y measured from the item's bottom. nil for other kinds.
+    private static func modernShape(_ it: KItem, w: Double, d: Double) -> [SCNNode]? {
+        let stone = material(UIColor(red: 0.84, green: 0.83, blue: 0.80, alpha: 1))
+        let shelfGrey = material(UIColor(red: 0.40, green: 0.41, blue: 0.42, alpha: 1))
+        let white = material(UIColor(white: 0.96, alpha: 1))
+        let dark = material(UIColor(red: 0.12, green: 0.11, blue: 0.10, alpha: 1))
+        let wood = material(UIColor(red: 0.50, green: 0.36, blue: 0.24, alpha: 1))
+        let mirror = material(UIColor(red: 0.80, green: 0.84, blue: 0.86, alpha: 1))
+        let warm = glow(UIColor(red: 1.0, green: 0.80, blue: 0.52, alpha: 1))
+        let glass = material(UIColor(red: 0.78, green: 0.88, blue: 0.92, alpha: 1), alpha: 0.25)
+        let chrome = material(UIColor(white: 0.78, alpha: 1))
+        let base = it.mount / 1000
+        switch it.kind {
+        case .vanity:
+            // Floating stone counter with a basin, an open shelf below, light under the counter,
+            // and a mirror with a warm light above. y is measured from the underside (mount).
+            let top = it.height / 1000
+            let counter = 0.15
+            var parts = [piece3D(w, counter, d, w / 2, top - counter / 2, d / 2, stone),
+                         piece3D(w * 0.42, 0.006, d * 0.55, w / 2, top + 0.002, d * 0.52, white, round: 0.002),
+                         piece3D(w * 0.9, 0.012, 0.012, w / 2, top - counter - 0.012, d - 0.04, warm, round: 0),
+                         piece3D(w, 0.035, d * 0.92, w / 2, 0.30 - base, d * 0.46, shelfGrey),
+                         piece3D(w, 0.10, 0.02, w / 2, 0.37 - base, 0.01, shelfGrey, round: 0)]
+            let mirrorBottom = top + 0.20, mirrorTop = min(top + 1.15, 2.05 - base)
+            if mirrorTop > mirrorBottom + 0.2 {
+                parts.append(piece3D(w + 0.03, mirrorTop - mirrorBottom + 0.03, 0.012, w / 2, (mirrorTop + mirrorBottom) / 2, 0.006, warm, round: 0))
+                parts.append(piece3D(w, mirrorTop - mirrorBottom, 0.014, w / 2, (mirrorTop + mirrorBottom) / 2, 0.012, mirror, round: 0))
+            }
+            return parts
+        case .toilet:
+            // Wall-hung bowl with no tank, and the flush plate of the concealed cistern on the wall.
+            let seat = it.height / 1000
+            let bowl = piece3D(w * 0.92, seat * 0.62, d * 0.92, w / 2, seat * 0.66, d * 0.5, white, round: 0.06)
+            let lid = piece3D(w * 0.94, 0.025, d * 0.9, w / 2, seat - 0.012, d * 0.5, white, round: 0.01)
+            let plate = piece3D(0.22, 0.15, 0.012, w / 2, 1.0, 0.006, chrome, round: 0.004)
+            let button = piece3D(0.07, 0.04, 0.006, w / 2, 1.0, 0.014, dark, round: 0.002)
+            return [bowl, lid, plate, button]
+        case .shower:
+            // Low light tray and a glass screen in a black frame across the front.
+            let h = it.height / 1000
+            let tray = 0.03
+            var parts = [piece3D(w, tray, d, w / 2, tray / 2, d / 2, stone, round: 0.002),
+                         piece3D(w, h - tray, 0.012, w / 2, tray + (h - tray) / 2, d - 0.006, glass, round: 0)]
+            for x in [0.015, w / 2, w - 0.015] {
+                parts.append(piece3D(0.03, h - tray, 0.03, x, tray + (h - tray) / 2, d - 0.006, dark, round: 0))
+            }
+            parts.append(piece3D(w, 0.03, 0.03, w / 2, h - 0.015, d - 0.006, dark, round: 0))
+            parts.append(piece3D(w, 0.025, 0.025, w / 2, tray + 0.012, d - 0.006, dark, round: 0))
+            parts.append(piece3D(0.015, 0.35, 0.02, w / 2 + 0.08, 1.05, d + 0.012, dark, round: 0.005))
+            // Rain head on the end wall.
+            let arm = SCNCylinder(radius: 0.012, height: 0.3)
+            arm.materials = [chrome]
+            let armNode = SCNNode(geometry: arm)
+            armNode.eulerAngles = SCNVector3(Float.pi / 2, 0, 0)
+            armNode.position = SCNVector3(Float(w * 0.25), Float(min(h - 0.1, 2.0)), 0.15)
+            parts.append(armNode)
+            let head = SCNCylinder(radius: 0.11, height: 0.015)
+            head.materials = [chrome]
+            let headNode = SCNNode(geometry: head)
+            headNode.position = SCNVector3(Float(w * 0.25), Float(min(h - 0.1, 2.0)), 0.3)
+            parts.append(headNode)
+            return parts
+        case .tall:
+            // Dark framed glass display cabinet with lit wood shelves.
+            let h = it.height / 1000
+            var parts = [piece3D(w, h, d, w / 2, h / 2, d / 2, dark, round: 0.002),
+                         piece3D(w - 0.06, h - 0.06, 0.006, w / 2, h / 2, d + 0.001, glass, round: 0),
+                         piece3D(0.015, h - 0.06, 0.012, w / 2, h / 2, d + 0.004, dark, round: 0)]
+            var y = 0.35
+            while y < h - 0.2 {
+                parts.append(piece3D(w - 0.05, 0.018, d - 0.04, w / 2, y, d / 2, wood, round: 0))
+                parts.append(piece3D(w - 0.08, 0.008, 0.008, w / 2, y + 0.03, d - 0.03, warm, round: 0))
+                y += 0.38
+            }
+            return parts
+        default:
+            return nil
+        }
+    }
+
+    /// Niches, towel rail, blinds, wood panels and the lit glass cabinet of the modern bathroom,
+    /// placed from the laid-out fixtures so they follow the measured room.
+    private static func modernDetails(_ plan: KitchenPlan) -> [SCNNode] {
+        guard let vanity = plan.items.first(where: { $0.kind == .vanity && $0.name == "Floating vanity" }), let vw = vanity.wall,
+              let toilet = plan.items.first(where: { $0.kind == .toilet }),
+              let shower = plan.items.first(where: { $0.kind == .shower }), let sw = shower.wall,
+              vw >= 0, vw < plan.wallCount, sw >= 0, sw < plan.wallCount else { return [] }
+        let dark = material(UIColor(red: 0.12, green: 0.11, blue: 0.10, alpha: 1))
+        let wood = material(UIColor(red: 0.52, green: 0.37, blue: 0.25, alpha: 1))
+        let warm = glow(UIColor(red: 1.0, green: 0.80, blue: 0.52, alpha: 1))
+        let nicheBack = glow(UIColor(red: 0.62, green: 0.46, blue: 0.30, alpha: 1))
+        let white = material(UIColor(white: 0.95, alpha: 1))
+        let glass = material(UIColor(red: 0.78, green: 0.88, blue: 0.92, alpha: 1), alpha: 0.25)
+        let blind = material(UIColor(white: 0.22, alpha: 1))
+        let ceiling = plan.ceiling
+        let entrance = (sw + 2) % 4
+        var nodes: [SCNNode] = []
+
+        func span(_ it: KItem, on wall: Int) -> (Double, Double) {
+            let f = plan.frame(wall)
+            let xs = plan.footprint(it).map { f.along($0) }
+            return (xs.min() ?? 0, xs.max() ?? 0)
+        }
+        func box(_ wall: Int, _ a: Double, _ b: Double, out: Double, thick: Double, bottom: Double, top: Double, _ m: SCNMaterial) {
+            guard b - a > 1, top - bottom > 1 else { return }
+            let f = plan.frame(wall)
+            nodes.append(slab(start: f.point(a, 0), axis: f.axis, normal: f.normal, along: b - a,
+                              thick: thick, up: top - bottom, out: out, bottom: bottom, mat: m))
+        }
+        /// True when a door, passage or window takes up this part of the wall.
+        func busy(_ wall: Int, _ a: Double, _ b: Double, bottom: Double, top: Double) -> Bool {
+            plan.openings.contains { o in
+                o.wall == wall && a < o.offset + o.width + 30 && o.offset - 30 < b
+                    && bottom < o.sill + o.height + 30 && o.sill - 30 < top
+            }
+        }
+        /// A tall lit niche with wood shelves, standing just in front of the wall.
+        func niche(_ wall: Int, _ a: Double, _ b: Double, bottom: Double, top: Double) {
+            box(wall, a, b, out: 0, thick: 14, bottom: bottom, top: top, nicheBack)
+            box(wall, a, a + 25, out: 0, thick: 30, bottom: bottom, top: top, dark)
+            box(wall, b - 25, b, out: 0, thick: 30, bottom: bottom, top: top, dark)
+            box(wall, a, b, out: 0, thick: 30, bottom: bottom, top: bottom + 25, dark)
+            box(wall, a, b, out: 0, thick: 30, bottom: top - 25, top: top, dark)
+            var y = bottom + 300
+            while y < top - 200 {
+                box(wall, a + 25, b - 25, out: 4, thick: 22, bottom: y, top: y + 16, wood)
+                y += 320
+            }
+            box(wall, a + 30, b - 30, out: 2, thick: 8, bottom: top - 40, top: top - 30, warm)
+        }
+
+        let len = plan.wallLength(vw)
+        let v = span(vanity, on: vw), t = span(toilet, on: vw)
+        let entranceAtLeft = plan.neighbour(of: vw, atLeft: true)?.wall == entrance
+        // Where the shower screen crosses the vanity wall.
+        let screen = span(shower, on: vw)
+        let screenAt = entranceAtLeft ? screen.1 : screen.0
+        let toiletFar = entranceAtLeft ? t.1 : t.0
+        let vanityFar = entranceAtLeft ? v.1 : v.0
+
+        // Lit glass cabinet above the toilet, beside the mirror, as in the video.
+        let cabW = 500.0, cabBottom = 1250.0, cabTop = min(2250, ceiling - 100)
+        let cabA = entranceAtLeft ? vanityFar + 20 : vanityFar - 20 - cabW
+        let cabB = cabA + cabW
+        if cabTop > cabBottom + 300, cabA > 0, cabB < len, !busy(vw, cabA, cabB, bottom: cabBottom, top: cabTop) {
+            box(vw, cabA, cabB, out: 0, thick: 180, bottom: cabBottom, top: cabTop, dark)
+            box(vw, cabA + 25, cabB - 25, out: 176, thick: 6, bottom: cabBottom + 25, top: cabTop - 25, glass)
+            box(vw, (cabA + cabB) / 2 - 7, (cabA + cabB) / 2 + 7, out: 178, thick: 8, bottom: cabBottom + 25, top: cabTop - 25, dark)
+            var y = cabBottom + 300
+            while y < cabTop - 150 {
+                box(vw, cabA + 20, cabB - 20, out: 10, thick: 160, bottom: y, top: y + 16, wood)
+                box(vw, cabA + 30, cabB - 30, out: 20, thick: 8, bottom: y + 18, top: y + 26, warm)
+                y += 300
+            }
+        }
+
+        // Lit niche on the vanity wall between the toilet and the shower screen.
+        let gapA = min(toiletFar, screenAt), gapB = max(toiletFar, screenAt)
+        let nicheTop = min(2200, ceiling - 150)
+        if gapB - gapA >= 420 {
+            let mid = (gapA + gapB) / 2
+            if !busy(vw, mid - 180, mid + 180, bottom: 900, top: nicheTop) {
+                niche(vw, mid - 180, mid + 180, bottom: 900, top: nicheTop)
+            }
+        }
+
+        // The other long wall: a lit niche in the shower, a towel rail, and wood panels by the entrance.
+        if let other = (0..<plan.wallCount).first(where: { $0 != vw && $0 != sw && $0 != entrance }) {
+            let olen = plan.wallLength(other)
+            let oLeftIsEntrance = plan.neighbour(of: other, atLeft: true)?.wall == entrance
+            func oOffset(_ a: Double, _ width: Double) -> Double { oLeftIsEntrance ? a : olen - a - width }
+            // Middle of the shower's depth, at the shower end.
+            let nicheFrom = max(200, shower.depth / 2 - 180)
+            let nicheA = oOffset(olen - nicheFrom - 360, 360)
+            if olen - shower.depth > 0, !busy(other, nicheA, nicheA + 360, bottom: 900, top: nicheTop) {
+                niche(other, nicheA, nicheA + 360, bottom: 900, top: nicheTop)
+            }
+            // Towel rail: three black bars with a white towel, level with the toilet.
+            let of = plan.frame(other)
+            let txs = plan.footprint(toilet).map { of.along($0) }
+            let toiletMid = ((txs.min() ?? 0) + (txs.max() ?? 0)) / 2
+            let railA = min(max(0, toiletMid - 300), max(0, olen - 600))
+            if !busy(other, railA, railA + 600, bottom: 900, top: 1700) {
+                for y in [1500.0, 1300.0, 1100.0] {
+                    box(other, railA, railA + 600, out: 60, thick: 18, bottom: y, top: y + 18, dark)
+                }
+                box(other, railA + 80, railA + 520, out: 50, thick: 30, bottom: 1120, top: 1500, white)
+            }
+            // Vertical wood panels on the entrance end of this wall, unless the tall cabinet is there.
+            let panelW = min(700.0, olen * 0.3)
+            let panelA = oOffset(0, panelW)
+            let cabinetThere = plan.items.contains { $0.kind == .tall && $0.wall == other }
+            if !cabinetThere, !busy(other, panelA, panelA + panelW, bottom: 0, top: ceiling) {
+                var x = panelA
+                while x < panelA + panelW - 10 {
+                    box(other, x, x + 50, out: 0, thick: 18, bottom: 0, top: ceiling, wood)
+                    x += 80
+                }
+            }
+        }
+
+        // Dark horizontal blinds in every window.
+        for o in plan.openings where o.kind == .window && o.wall >= 0 && o.wall < plan.wallCount {
+            let top = min(ceiling, o.sill + o.height)
+            var y = o.sill + 20
+            while y < top - 10 {
+                box(o.wall, o.offset + 5, o.offset + o.width - 5, out: 5, thick: 12, bottom: y, top: y + 14, blind)
+                y += 45
+            }
+        }
+        return nodes
+    }
+
     func makeUIView(context: Context) -> SCNView {
         let view = SCNView()
         view.backgroundColor = UIColor(white: 0.10, alpha: 1)
@@ -348,7 +583,10 @@ struct Room3DView: UIViewRepresentable {
         // Floor: a thin slab under the room's bounding box.
         let box = bounds(plan)
         let floor = SCNBox(width: CGFloat(box.size.x + 0.4), height: 0.02, length: CGFloat(box.size.y + 0.4), chamferRadius: 0)
-        let plainFloor = material(UIColor(white: finished ? 0.72 : 0.55, alpha: 1))
+        let modern = plan.modernBath == true && !solid
+        // The modern bathroom's floor is the light stone of the reference video.
+        let plainFloor = modern ? material(UIColor(red: 0.88, green: 0.86, blue: 0.82, alpha: 1))
+            : material(UIColor(white: finished ? 0.72 : 0.55, alpha: 1))
         floor.materials = [plainFloor]
         if finished, let laid = tiles(plan.floorTile, across: (box.size.x + 0.4) * 1000, up: (box.size.y + 0.4) * 1000, for: c) {
             // A box's faces run front, right, back, left, top, bottom.
@@ -368,6 +606,11 @@ struct Room3DView: UIViewRepresentable {
 
         // Walls, built from pieces so doors, passages and windows are real holes.
         let wallMat = material(UIColor(white: finished ? 0.93 : 0.86, alpha: 1), alpha: solid || finished ? 1 : 0.55)
+        // Two-tone walls: light grey below, dusty pink above, meeting at about 120 cm.
+        let wallAlpha: CGFloat = solid || finished ? 1 : 0.55
+        let lowerWall = material(UIColor(red: 0.80, green: 0.80, blue: 0.78, alpha: 1), alpha: wallAlpha)
+        let upperWall = material(UIColor(red: 0.66, green: 0.52, blue: 0.48, alpha: 1), alpha: wallAlpha)
+        let band = 1200.0
         let glass = material(UIColor(red: 0.55, green: 0.80, blue: 0.95, alpha: 1), alpha: 0.35)
         let thick = 100.0
         for w in 0..<plan.wallCount {
@@ -390,6 +633,16 @@ struct Room3DView: UIViewRepresentable {
                     if top <= cut + 1, let laid = tiles(plan.wallTile, across: b - a, up: top - bottom, for: c) {
                         node.geometry?.materials = [laid, mat, laid, mat, mat, mat]
                     }
+                }
+                // A wall tile the person chose stays; the paint is for walls without one.
+                let tiled = finished && plan.wallTile != nil && top <= plan.tiledHeight + 1
+                if modern, mat === wallMat, !tiled {
+                    if bottom < band - 1, top > band + 1 {
+                        piece(from, to, bottom, band, mat)
+                        piece(from, to, band, top, mat)
+                        return
+                    }
+                    node.geometry?.materials = Array(repeating: top <= band + 1 ? lowerWall : upperWall, count: 6)
                 }
                 c.world.addChildNode(node)
             }
@@ -465,6 +718,18 @@ struct Room3DView: UIViewRepresentable {
                 }
             }
 
+            // The modern bathroom's own look: floating vanity with shelf and mirror, wall-hung
+            // toilet without a tank, black-framed glass screen, glass cabinet.
+            if modern, let parts = modernShape(it, w: wLen / 1000, d: dLen / 1000) {
+                let group = frame()
+                for part in parts {
+                    part.position.z *= side
+                    group.addChildNode(part)
+                }
+                c.world.addChildNode(group)
+                continue
+            }
+
             // Toilets, tubs and showers in their own shape. The to-scale guide keeps plain boxes.
             let fixture = material(isPicked ? UIColor.systemTeal : UIColor(white: 0.96, alpha: 1))
             if !solid, let parts = shape(it.kind, w: wLen / 1000, d: dLen / 1000, h: it.height / 1000, mat: fixture) {
@@ -487,6 +752,9 @@ struct Room3DView: UIViewRepresentable {
                 counter.name = it.id.uuidString
                 c.world.addChildNode(counter)
             }
+        }
+        if modern {
+            for node in modernDetails(plan) { c.world.addChildNode(node) }
         }
     }
 }

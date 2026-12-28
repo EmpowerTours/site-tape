@@ -465,6 +465,8 @@ struct KitchenPlan: Identifiable, Codable, Equatable {
     var wallTileHeight: Double?
     /// Rendered pictures kept with this room. Optional so rooms saved before this still load.
     var pictures: [KPicture]?
+    /// Set on a room laid out as the modern narrow bathroom, so the 3D view draws that design's look.
+    var modernBath: Bool? = nil
 
     init(name: String, corners: [P2], closed: Bool) {
         self.name = name
@@ -1969,6 +1971,8 @@ extension KitchenPlan {
         static let vanityDepthMin = 400.0
         static let vanityWidth = 1000.0
         static let vanityWidthMin = 600.0
+        /// In a short room that would otherwise be refused, the vanity may be this narrow.
+        static let vanityWidthTight = 500.0
         static let vanityWidthMax = 1600.0
         /// Top of the floating vanity above the floor, and how far its underside floats.
         static let vanityTop = 850.0
@@ -2095,6 +2099,7 @@ extension KitchenPlan {
                 }
             }
             let start = max(0, blocked.filter { $0.0 <= 0 }.map { $0.1 }.max() ?? 0)
+            var vanityMin = M.vanityWidthMin
 
             let sideGapMin = KRule.toiletSideMin - M.toiletWidth / 2
             let sideGapGood = KRule.toiletSideGood - M.toiletWidth / 2
@@ -2113,11 +2118,14 @@ extension KitchenPlan {
                 }
             }
             usable = len - showerDepth
-            if usable - start - M.toiletWidth - sideGapMin - showerGapMin < M.vanityWidthMin - 0.5 {
+            // Still short: a vanity down to 50 cm, rather than refusing the room.
+            let roomForVanity = usable - start - M.toiletWidth - sideGapMin - showerGapMin
+            if roomForVanity < M.vanityWidthMin - 0.5 && roomForVanity >= M.vanityWidthTight - 0.5 { vanityMin = M.vanityWidthTight }
+            if usable - start - M.toiletWidth - sideGapMin - showerGapMin < vanityMin - 0.5 {
                 lastProblem = "The room is \(cmText(length)) long. After the shower, there is not enough length for the vanity, the toilet and the space beside the toilet, so it is too short for this design."
                 continue
             }
-            var vanityWidth = min(M.vanityWidth, max(M.vanityWidthMin, usable - start - M.toiletWidth - 2 * comfort))
+            var vanityWidth = min(M.vanityWidth, max(vanityMin, usable - start - M.toiletWidth - 2 * comfort))
             let spare = usable - start - vanityWidth - M.toiletWidth
             var gap2 = max(showerGapMin, min(comfort, spare / 2))
             var gap1 = spare - gap2
@@ -2125,12 +2133,20 @@ extension KitchenPlan {
             if gap2 < showerGapMin - 0.5 {
                 // Give the shower its clear floor by narrowing the vanity.
                 let lack = showerGapMin - gap2
-                if (vanityWidth - lack) >= M.vanityWidthMin { vanityWidth -= lack; gap2 += lack } 
+                if (vanityWidth - lack) >= vanityMin { vanityWidth -= lack; gap2 += lack } 
             }
             if gap1 > comfort && gap2 > comfort {
                 // Never take the gap in front of the shower below its minimum.
                 let grow = min(min(gap1 - comfort, gap2 - max(comfort, showerGapMin)), (M.vanityWidthMax - vanityWidth) / 2)
                 if grow > 0 { vanityWidth += 2 * grow; gap1 -= grow; gap2 -= grow }
+            }
+
+            // In the reference video the toilet stands right beside the vanity, and the
+            // spare length stays open between the toilet and the shower screen.
+            let spareNow = usable - start - vanityWidth - M.toiletWidth
+            if gap1 > sideGapGood, spareNow - sideGapGood >= showerGapMin - 0.5 {
+                gap1 = sideGapGood
+                gap2 = spareNow - gap1
             }
 
             var vanityStart = start
@@ -2146,7 +2162,7 @@ extension KitchenPlan {
                 if !vHit && !tHit { break }
                 if gap2 - 25 >= showerGapMin - 0.5 {
                     vanityStart += 25; toiletStart += 25; gap2 -= 25
-                } else if vanityWidth - 25 >= M.vanityWidthMin {
+                } else if vanityWidth - 25 >= vanityMin {
                     vanityWidth -= 25; vanityStart += 25
                 } else { break }
                 moved = true
@@ -2162,6 +2178,7 @@ extension KitchenPlan {
             p.createdAt = Date()
             p.pictures = nil
             p.items.removeAll { [.toilet, .vanity, .shower, .tub].contains($0.kind) }
+            p.modernBath = true
 
             var shower = KItem(kind: .shower, wall: showerWall)
             shower.name = "Walk-in shower with glass screen"
@@ -2188,6 +2205,7 @@ extension KitchenPlan {
             p.items.append(toilet)
 
             var sideNotes = notes
+            if vanityWidth < M.vanityWidthMin - 0.5 { sideNotes.append("The vanity is \(cmText(vanityWidth)) wide instead of at least \(cmText(M.vanityWidthMin)) because the room is short.") }
             if moved { sideNotes.append("The vanity and toilet were moved along wall \(side + 1) to keep a door or window clear.") }
             if start > 0 { sideNotes.append("The vanity starts \(cmText(start)) from the entrance end, clear of the door swing.") }
 
