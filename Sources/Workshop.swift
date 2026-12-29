@@ -147,6 +147,11 @@ struct OwnPieceSection: View {
 /// the plan from above, each wall seen from the front, and the list of pieces.
 /// It is written in Spanish, for workshops in Mexico. Sizes are centimetres.
 enum WorkshopSheet {
+    enum ExportError: LocalizedError {
+        case emptyPDF
+        var errorDescription: String? { "Could not create the workshop PDF. Please try again." }
+    }
+
     static let page = CGRect(x: 0, y: 0, width: 842, height: 595)   // A4 on its side, in points
 
     private static func cm(_ mm: Double) -> String {
@@ -398,16 +403,23 @@ enum WorkshopSheet {
                 heading("Lista de piezas a fabricar", "Este cuarto todavía no tiene gabinetes.", plan: plan)
             }
         }
+        guard let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 0 else {
+            throw ExportError.emptyPDF
+        }
         return url
     }
+}
+
+private struct WorkshopSharedFile: Identifiable {
+    let id = UUID()
+    let url: URL
 }
 
 /// The cabinets a workshop would build, the sheet to send them, and a way to find workshops nearby.
 struct WorkshopScreen: View {
     let plan: KitchenPlan
     @Environment(\.dismiss) private var dismiss
-    @State private var shareItems: [URL] = []
-    @State private var showShare = false
+    @State private var sharedFile: WorkshopSharedFile?
     @State private var problem: String?
     @State private var town = 0
     @State private var copied = false
@@ -456,8 +468,9 @@ struct WorkshopScreen: View {
                 Section {
                     Button {
                         do {
-                            shareItems = [try WorkshopSheet.pdf(for: plan)]
-                            showShare = true
+                            let url = try WorkshopSheet.pdf(for: plan)
+                            problem = nil
+                            sharedFile = WorkshopSharedFile(url: url)
                         } catch {
                             problem = error.localizedDescription
                         }
@@ -502,7 +515,7 @@ struct WorkshopScreen: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
             }
-            .sheet(isPresented: $showShare) { ShareSheet(items: shareItems) }
+            .sheet(item: $sharedFile) { file in ShareSheet(items: [file.url]) }
         }
     }
 }
