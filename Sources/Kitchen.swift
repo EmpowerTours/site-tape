@@ -1123,6 +1123,28 @@ extension KitchenPlan {
             }
         }
 
+        // The mirror drawn above a vanity in the modern bathroom look, and the glass screen of a shower.
+        if modernBath == true {
+            for it in items where it.kind == .vanity {
+                guard let wall = it.wall, wall >= 0, wall < wallCount, let mirror = vanityMirrorHeights(it) else { continue }
+                for o in openings where o.kind == .window && o.wall == wall {
+                    let sideways = it.offset < o.offset + o.width - 5 && o.offset < it.offset + it.width - 5
+                    let vertical = mirror.bottom < o.sill + o.height - 5 && o.sill < mirror.top - 5
+                    if sideways && vertical {
+                        add(.error, "The mirror above \(it.title) covers part of the window on wall \(o.wall + 1).", [it.id])
+                    }
+                }
+            }
+        }
+        for shower in items where shower.kind == .shower {
+            for it in items where it.id != shower.id {
+                let vertical = it.mount < shower.top - 5 && shower.mount < it.top - 5
+                if vertical && crossesShowerGlass(footprint(it), of: shower) {
+                    add(.error, "\(it.title) is partly inside and partly outside \(shower.title), across its glass screen.", [it.id, shower.id])
+                }
+            }
+        }
+
         // Room to stand and walk.
         for it in items where it.standsOnFloor && it.kind != .filler {
             guard let clear = frontClearance(it) else { continue }
@@ -2151,13 +2173,19 @@ extension KitchenPlan {
 
             var vanityStart = start
             var toiletStart = vanityStart + vanityWidth + gap1
+            // The mirror drawn above the vanity reaches well above its top, so the
+            // vanity keeps its mirror clear of a window, not only the vanity itself.
+            var probe = KItem(kind: .vanity, wall: side)
+            probe.mount = M.vanityFloat
+            probe.height = M.vanityTop - M.vanityFloat
+            let vanityClearTop = max(M.vanityTop, vanityMirrorHeights(probe)?.top ?? M.vanityTop)
             func hits(_ a: Double, _ b: Double, top: Double) -> Bool {
                 if blocked.contains(where: { a < $0.1 - 0.5 && $0.0 < b - 0.5 }) { return true }
                 return windowSpans.contains { a < $0.1 - 0.5 && $0.0 < b - 0.5 && $0.2 < top - 5 }
             }
             var moved = false
             for _ in 0..<40 {
-                let vHit = hits(vanityStart, vanityStart + vanityWidth, top: M.vanityTop)
+                let vHit = hits(vanityStart, vanityStart + vanityWidth, top: vanityClearTop)
                 let tHit = hits(toiletStart, toiletStart + M.toiletWidth, top: M.toiletHeight)
                 if !vHit && !tHit { break }
                 if gap2 - 25 >= showerGapMin - 0.5 {
@@ -2167,8 +2195,8 @@ extension KitchenPlan {
                 } else { break }
                 moved = true
             }
-            if hits(vanityStart, vanityStart + vanityWidth, top: M.vanityTop) || hits(toiletStart, toiletStart + M.toiletWidth, top: M.toiletHeight) {
-                lastProblem = "A door or low window on wall \(side + 1) leaves no clear place for the vanity and toilet."
+            if hits(vanityStart, vanityStart + vanityWidth, top: vanityClearTop) || hits(toiletStart, toiletStart + M.toiletWidth, top: M.toiletHeight) {
+                lastProblem = "A door or window on wall \(side + 1) leaves no clear place for the vanity, its mirror and the toilet."
                 continue
             }
 
@@ -2254,5 +2282,69 @@ extension KitchenPlan {
     /// Distance from a point to the line of a wall.
     func distanceFromWall(_ p: P2, _ wall: Int) -> Double {
         abs(frame(wall).out(p))
+    }
+}
+
+/// Heights above the floor of the mirror drawn above a vanity in the modern
+/// bathroom look (see modernShape in Kitchen3D). nil when no mirror is drawn.
+func vanityMirrorHeights(_ it: KItem) -> (bottom: Double, top: Double)? {
+    guard it.kind == .vanity else { return nil }
+    let mirrorBottom = it.height + 200
+    let mirrorTop = min(it.height + 1150, 2050 - it.mount)
+    guard mirrorTop > mirrorBottom + 200 else { return nil }
+    return (it.mount + mirrorBottom, it.mount + mirrorTop)
+}
+
+extension KitchenPlan {
+    /// The glass screen of a shower: the front edge of its footprint, from one end to the other.
+    func showerGlass(_ shower: KItem) -> (a: P2, b: P2)? {
+        guard shower.kind == .shower else { return nil }
+        let fp = footprint(shower)
+        guard fp.count == 4 else { return nil }
+        return (fp[3], fp[2])
+    }
+
+    /// True when an outline is partly on the shower side of its glass screen and
+    /// partly outside it, across the screen itself (not past one of its ends).
+    func crossesShowerGlass(_ poly: [P2], of shower: KItem, slack: Double = 2) -> Bool {
+        guard let g = showerGlass(shower), poly.count >= 3 else { return false }
+        let d = g.b - g.a
+        let len = simd_length(d)
+        guard len > 1 else { return false }
+        let u = d / len
+        let n = P2(-u.y, u.x)
+        var minS = Double.infinity, maxS = -Double.infinity
+        var minT = Double.infinity, maxT = -Double.infinity
+        for p in poly {
+            let s = simd_dot(p - g.a, n), t = simd_dot(p - g.a, u)
+            minS = min(minS, s); maxS = max(maxS, s)
+            minT = min(minT, t); maxT = max(maxT, t)
+        }
+        return minS < -slack && maxS > slack && minT < len - slack && maxT > slack
+    }
+
+    /// True when something standing on a wall, from `a` to `b` along it and `depth`
+    /// out from it, is cut by a shower's glass screen.
+    func wallSpanCrossesShowerGlass(wall: Int, a: Double, b: Double, depth: Double) -> Bool {
+        guard wall >= 0, wall < wallCount else { return false }
+        let f = frame(wall)
+        let rect = [f.point(a, -5), f.point(b, -5), f.point(b, depth), f.point(a, depth)]
+        return items.contains { $0.kind == .shower && crossesShowerGlass(rect, of: $0) }
+    }
+
+    /// Where the glass screen of the shower meets a wall, as a distance along that
+    /// wall. nil when the screen does not run into the wall (for example when it
+    /// is parallel to it).
+    func showerGlassMeets(wall: Int) -> Double? {
+        guard wall >= 0, wall < wallCount, let shower = items.first(where: { $0.kind == .shower }),
+              let g = showerGlass(shower) else { return nil }
+        let f = frame(wall)
+        let ta = f.along(g.a), tb = f.along(g.b)
+        // The screen runs across the wall's direction: both ends land at the same place along it.
+        guard abs(ta - tb) < 50 else { return nil }
+        let oa = f.out(g.a), ob = f.out(g.b)
+        // One end of the screen is on this wall (or the screen reaches it).
+        guard min(abs(oa), abs(ob)) < 60 || (oa < 0) != (ob < 0) else { return nil }
+        return (ta + tb) / 2
     }
 }

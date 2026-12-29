@@ -247,9 +247,19 @@ struct Room3DView: UIViewRepresentable {
         return n
     }
 
+    /// True when the mirror drawn above this vanity would cover part of a window on its wall.
+    private static func mirrorOverWindow(_ it: KItem, in plan: KitchenPlan) -> Bool {
+        guard it.kind == .vanity, let wall = it.wall, let mirror = vanityMirrorHeights(it) else { return false }
+        return plan.openings.contains { o in
+            o.kind == .window && o.wall == wall
+                && it.offset < o.offset + o.width - 5 && o.offset < it.offset + it.width - 5
+                && mirror.bottom < o.sill + o.height - 5 && o.sill < mirror.top - 5
+        }
+    }
+
     /// The modern bathroom's fixtures in the reference video's finishes, in the
     /// item's own frame with y measured from the item's bottom. nil for other kinds.
-    private static func modernShape(_ it: KItem, w: Double, d: Double) -> [SCNNode]? {
+    private static func modernShape(_ it: KItem, w: Double, d: Double, mirrorOverWindow: Bool = false) -> [SCNNode]? {
         let stone = material(UIColor(red: 0.84, green: 0.83, blue: 0.80, alpha: 1))
         let shelfGrey = material(UIColor(red: 0.40, green: 0.41, blue: 0.42, alpha: 1))
         let white = material(UIColor(white: 0.96, alpha: 1))
@@ -272,7 +282,7 @@ struct Room3DView: UIViewRepresentable {
                          piece3D(w, 0.035, d * 0.92, w / 2, 0.30 - base, d * 0.46, shelfGrey),
                          piece3D(w, 0.10, 0.02, w / 2, 0.37 - base, 0.01, shelfGrey, round: 0)]
             let mirrorBottom = top + 0.20, mirrorTop = min(top + 1.15, 2.05 - base)
-            if mirrorTop > mirrorBottom + 0.2 {
+            if mirrorTop > mirrorBottom + 0.2, !mirrorOverWindow {
                 parts.append(piece3D(w + 0.03, mirrorTop - mirrorBottom + 0.03, 0.012, w / 2, (mirrorTop + mirrorBottom) / 2, 0.006, warm, round: 0))
                 parts.append(piece3D(w, mirrorTop - mirrorBottom, 0.014, w / 2, (mirrorTop + mirrorBottom) / 2, 0.012, mirror, round: 0))
             }
@@ -382,9 +392,11 @@ struct Room3DView: UIViewRepresentable {
         let len = plan.wallLength(vw)
         let v = span(vanity, on: vw), t = span(toilet, on: vw)
         let entranceAtLeft = plan.neighbour(of: vw, atLeft: true)?.wall == entrance
-        // Where the shower screen crosses the vanity wall.
+        // Where the shower screen meets the vanity wall: the front edge of the
+        // shower's footprint. The shower's span on this wall runs from the screen
+        // back to the shower wall, so its end toward the entrance is the screen.
         let screen = span(shower, on: vw)
-        let screenAt = entranceAtLeft ? screen.1 : screen.0
+        let screenAt = plan.showerGlassMeets(wall: vw) ?? (entranceAtLeft ? screen.0 : screen.1)
         let toiletFar = entranceAtLeft ? t.1 : t.0
         let vanityFar = entranceAtLeft ? v.1 : v.0
 
@@ -392,7 +404,8 @@ struct Room3DView: UIViewRepresentable {
         let cabW = 500.0, cabBottom = 1250.0, cabTop = min(2250, ceiling - 100)
         let cabA = entranceAtLeft ? vanityFar + 20 : vanityFar - 20 - cabW
         let cabB = cabA + cabW
-        if cabTop > cabBottom + 300, cabA > 0, cabB < len, !busy(vw, cabA, cabB, bottom: cabBottom, top: cabTop) {
+        if cabTop > cabBottom + 300, cabA > 0, cabB < len, !busy(vw, cabA, cabB, bottom: cabBottom, top: cabTop),
+           !plan.wallSpanCrossesShowerGlass(wall: vw, a: cabA, b: cabB, depth: 180) {
             box(vw, cabA, cabB, out: 0, thick: 180, bottom: cabBottom, top: cabTop, dark)
             box(vw, cabA + 25, cabB - 25, out: 176, thick: 6, bottom: cabBottom + 25, top: cabTop - 25, glass)
             box(vw, (cabA + cabB) / 2 - 7, (cabA + cabB) / 2 + 7, out: 178, thick: 8, bottom: cabBottom + 25, top: cabTop - 25, dark)
@@ -409,7 +422,8 @@ struct Room3DView: UIViewRepresentable {
         let nicheTop = min(2200, ceiling - 150)
         if gapB - gapA >= 420 {
             let mid = (gapA + gapB) / 2
-            if !busy(vw, mid - 180, mid + 180, bottom: 900, top: nicheTop) {
+            if !busy(vw, mid - 180, mid + 180, bottom: 900, top: nicheTop),
+               !plan.wallSpanCrossesShowerGlass(wall: vw, a: mid - 180, b: mid + 180, depth: 30) {
                 niche(vw, mid - 180, mid + 180, bottom: 900, top: nicheTop)
             }
         }
@@ -422,7 +436,8 @@ struct Room3DView: UIViewRepresentable {
             // Middle of the shower's depth, at the shower end.
             let nicheFrom = max(200, shower.depth / 2 - 180)
             let nicheA = oOffset(olen - nicheFrom - 360, 360)
-            if olen - shower.depth > 0, !busy(other, nicheA, nicheA + 360, bottom: 900, top: nicheTop) {
+            if olen - shower.depth > 0, !busy(other, nicheA, nicheA + 360, bottom: 900, top: nicheTop),
+               !plan.wallSpanCrossesShowerGlass(wall: other, a: nicheA, b: nicheA + 360, depth: 30) {
                 niche(other, nicheA, nicheA + 360, bottom: 900, top: nicheTop)
             }
             // Towel rail: three black bars with a white towel, level with the toilet.
@@ -720,7 +735,7 @@ struct Room3DView: UIViewRepresentable {
 
             // The modern bathroom's own look: floating vanity with shelf and mirror, wall-hung
             // toilet without a tank, black-framed glass screen, glass cabinet.
-            if modern, let parts = modernShape(it, w: wLen / 1000, d: dLen / 1000) {
+            if modern, let parts = modernShape(it, w: wLen / 1000, d: dLen / 1000, mirrorOverWindow: mirrorOverWindow(it, in: plan)) {
                 let group = frame()
                 for part in parts {
                     part.position.z *= side
