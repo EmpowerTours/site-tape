@@ -333,9 +333,51 @@ struct Room3DView: UIViewRepresentable {
                 y += 0.38
             }
             return parts
+        case .niche:
+            return nicheShape(w: w, h: it.height / 1000, shelves: it.nicheShelfCount)
+        case .wallCabinet where it.name == KitchenPlan.litCabinetName:
+            return litCabinetShape(w: w, d: d, h: it.height / 1000)
         default:
             return nil
         }
+    }
+
+    /// A lit niche with wood shelves, in the item's own frame (metres). Drawn just in
+    /// front of the wall, as the recess cannot be cut out of the wall.
+    private static func nicheShape(w: Double, h: Double, shelves: Int) -> [SCNNode] {
+        let dark = material(UIColor(red: 0.12, green: 0.11, blue: 0.10, alpha: 1))
+        let wood = material(UIColor(red: 0.52, green: 0.37, blue: 0.25, alpha: 1))
+        let warm = glow(UIColor(red: 1.0, green: 0.80, blue: 0.52, alpha: 1))
+        let nicheBack = glow(UIColor(red: 0.62, green: 0.46, blue: 0.30, alpha: 1))
+        var parts = [piece3D(w, h, 0.014, w / 2, h / 2, 0.007, nicheBack, round: 0),
+                     piece3D(0.025, h, 0.03, 0.0125, h / 2, 0.015, dark, round: 0),
+                     piece3D(0.025, h, 0.03, w - 0.0125, h / 2, 0.015, dark, round: 0),
+                     piece3D(w, 0.025, 0.03, w / 2, 0.0125, 0.015, dark, round: 0),
+                     piece3D(w, 0.025, 0.03, w / 2, h - 0.0125, 0.015, dark, round: 0)]
+        for k in 0..<max(0, shelves) {
+            let y = 0.3 + 0.32 * Double(k)
+            parts.append(piece3D(max(0.01, w - 0.05), 0.016, 0.022, w / 2, y + 0.008, 0.015, wood, round: 0))
+        }
+        parts.append(piece3D(max(0.01, w - 0.06), 0.01, 0.008, w / 2, h - 0.035, 0.006, warm, round: 0))
+        return parts
+    }
+
+    /// The lit glass cabinet above the toilet, in the item's own frame (metres).
+    private static func litCabinetShape(w: Double, d: Double, h: Double) -> [SCNNode] {
+        let dark = material(UIColor(red: 0.12, green: 0.11, blue: 0.10, alpha: 1))
+        let wood = material(UIColor(red: 0.52, green: 0.37, blue: 0.25, alpha: 1))
+        let warm = glow(UIColor(red: 1.0, green: 0.80, blue: 0.52, alpha: 1))
+        let glass = material(UIColor(red: 0.78, green: 0.88, blue: 0.92, alpha: 1), alpha: 0.25)
+        var parts = [piece3D(w, h, d, w / 2, h / 2, d / 2, dark, round: 0.002),
+                     piece3D(w - 0.05, h - 0.05, 0.006, w / 2, h / 2, d - 0.002, glass, round: 0),
+                     piece3D(0.014, h - 0.05, 0.008, w / 2, h / 2, d + 0.002, dark, round: 0)]
+        var y = 0.3
+        while y < h - 0.15 {
+            parts.append(piece3D(w - 0.04, 0.016, d - 0.02, w / 2, y + 0.008, d / 2, wood, round: 0))
+            parts.append(piece3D(w - 0.06, 0.008, 0.008, w / 2, y + 0.022, 0.024, warm, round: 0))
+            y += 0.3
+        }
+        return parts
     }
 
     /// Niches, towel rail, blinds, wood panels and the lit glass cabinet of the modern bathroom,
@@ -400,11 +442,15 @@ struct Room3DView: UIViewRepresentable {
         let toiletFar = entranceAtLeft ? t.1 : t.0
         let vanityFar = entranceAtLeft ? v.1 : v.0
 
+        // Rooms laid out before niches and the lit cabinet became items still get them drawn here.
+        let nichesAreItems = plan.items.contains { $0.kind == .niche }
+        let cabinetIsItem = plan.items.contains { $0.kind == .wallCabinet && $0.name == KitchenPlan.litCabinetName }
+
         // Lit glass cabinet above the toilet, beside the mirror, as in the video.
         let cabW = 500.0, cabBottom = 1250.0, cabTop = min(2250, ceiling - 100)
         let cabA = entranceAtLeft ? vanityFar + 20 : vanityFar - 20 - cabW
         let cabB = cabA + cabW
-        if cabTop > cabBottom + 300, cabA > 0, cabB < len, !busy(vw, cabA, cabB, bottom: cabBottom, top: cabTop),
+        if !cabinetIsItem, cabTop > cabBottom + 300, cabA > 0, cabB < len, !busy(vw, cabA, cabB, bottom: cabBottom, top: cabTop),
            !plan.wallSpanCrossesShowerGlass(wall: vw, a: cabA, b: cabB, depth: 180) {
             box(vw, cabA, cabB, out: 0, thick: 180, bottom: cabBottom, top: cabTop, dark)
             box(vw, cabA + 25, cabB - 25, out: 176, thick: 6, bottom: cabBottom + 25, top: cabTop - 25, glass)
@@ -422,7 +468,7 @@ struct Room3DView: UIViewRepresentable {
         let nicheTop = min(2200, ceiling - 150)
         if gapB - gapA >= 420 {
             let mid = (gapA + gapB) / 2
-            if !busy(vw, mid - 180, mid + 180, bottom: 900, top: nicheTop),
+            if !nichesAreItems, !busy(vw, mid - 180, mid + 180, bottom: 900, top: nicheTop),
                !plan.wallSpanCrossesShowerGlass(wall: vw, a: mid - 180, b: mid + 180, depth: 30) {
                 niche(vw, mid - 180, mid + 180, bottom: 900, top: nicheTop)
             }
@@ -436,7 +482,7 @@ struct Room3DView: UIViewRepresentable {
             // Middle of the shower's depth, at the shower end.
             let nicheFrom = max(200, shower.depth / 2 - 180)
             let nicheA = oOffset(olen - nicheFrom - 360, 360)
-            if olen - shower.depth > 0, !busy(other, nicheA, nicheA + 360, bottom: 900, top: nicheTop),
+            if !nichesAreItems, olen - shower.depth > 0, !busy(other, nicheA, nicheA + 360, bottom: 900, top: nicheTop),
                !plan.wallSpanCrossesShowerGlass(wall: other, a: nicheA, b: nicheA + 360, depth: 30) {
                 niche(other, nicheA, nicheA + 360, bottom: 900, top: nicheTop)
             }
@@ -551,7 +597,7 @@ struct Room3DView: UIViewRepresentable {
 
     private static func colour(_ kind: KItemKind) -> UIColor {
         switch kind {
-        case .base, .filler, .tall, .island, .wallCabinet, .other, .vanity:
+        case .base, .filler, .tall, .island, .wallCabinet, .other, .vanity, .niche:
             return UIColor(red: 0.80, green: 0.66, blue: 0.45, alpha: 1)
         case .sink, .toilet, .shower, .tub:
             return UIColor(red: 0.90, green: 0.94, blue: 0.98, alpha: 1)
@@ -731,6 +777,16 @@ struct Room3DView: UIViewRepresentable {
                     c.world.addChildNode(group)
                     continue
                 }
+            }
+
+            if !modern, it.kind == .niche {
+                let group = frame()
+                for part in nicheShape(w: wLen / 1000, h: it.height / 1000, shelves: it.nicheShelfCount) {
+                    part.position.z *= side
+                    group.addChildNode(part)
+                }
+                c.world.addChildNode(group)
+                continue
             }
 
             // The modern bathroom's own look: floating vanity with shelf and mirror, wall-hung

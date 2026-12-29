@@ -1016,6 +1016,80 @@ do {
     expect("bathroom fix: a cabinet fully inside the shower is not flagged as across the glass", q.issues().contains { $0.text.contains("across its glass screen") }, false)
 }
 
+// Niches as real items, the lit glass cabinet, and the mirror and shower glass on the list.
+if let q = m1r.plan {
+    let niches = q.items.filter { $0.kind == .niche }
+    expect("niches: the 1.6 x 3.0 m modern bathroom has two niche items", Float(niches.count), 2)
+    expect("niches: one on the vanity wall and one in the shower on the other long wall",
+           niches.contains { $0.wall == mitem(q, .vanity)?.wall } && niches.contains { $0.name.contains("shower") && $0.wall != mitem(q, .vanity)?.wall }, true)
+    for n in niches {
+        expectD("niches: 36 cm wide", n.width, 360)
+        expectD("niches: starts 90 cm above the floor", n.mount, 900)
+        expectD("niches: ends at 220 cm", n.top, 2200)
+        expect("niches: not cut by the shower glass", q.issues().contains { $0.items.contains(n.id) && $0.text.contains("across its glass screen") }, false)
+        expect("niches: clear of doors and windows", q.issues().contains { $0.items.contains(n.id) && ($0.text.contains("window") || $0.text.contains("door")) }, false)
+    }
+    expect("niches: the lit glass cabinet above the toilet is an item", q.items.contains { $0.kind == .wallCabinet && $0.name == KitchenPlan.litCabinetName }, true)
+    let pieces = q.workshopPieces.filter { $0.item.kind == .niche }
+    expect("niches: both are on the workshop sheet", Float(pieces.count), 2)
+    expect("niches: the workshop sheet gives the wall position", pieces.allSatisfy { $0.notes.contains { $0.hasPrefix("Pared ") && $0.contains("esquina izquierda") } }, true)
+    expect("niches: the workshop sheet gives the shelf cut list", pieces.allSatisfy { $0.notes.contains("Repisas de madera: 3 piezas de 31 × 9 × 1.6 cm (ancho × fondo × espesor)") }, true)
+    expect("niches: the workshop sheet says the niche is built on site", pieces.allSatisfy { $0.notes.contains { $0.hasPrefix("Hecho en obra") } }, true)
+    expect("niches: on the list", q.schedule().filter { $0.label.contains("Lit niche") }.count == 2, true)
+    expect("niches: the list has the mirror with its position", q.schedule().contains { $0.label.hasPrefix("Mirror with light above") && $0.label.contains("105 cm to 200 cm") }, true)
+    expect("niches: the list has the shower glass screen", q.schedule().contains { $0.label.hasPrefix("Shower glass screen") && $0.width == 1600 }, true)
+    expect("niches: the shared list (CSV) has the niches", q.csv().contains("\"Lit niche\"") && q.csv().contains("\"Lit niche in the shower\""), true)
+    expect("niches: a clean generated bathroom has no errors", Float(merrors(q)), 0)
+    if let data = try? JSONEncoder().encode(q), let back = try? JSONDecoder().decode(KitchenPlan.self, from: data) {
+        expect("niches: niche items survive saving and loading", Float(back.items.filter { $0.kind == .niche }.count), 2)
+    }
+    // Checks.
+    if let ni = q.items.firstIndex(where: { $0.kind == .niche && $0.wall == mitem(q, .vanity)?.wall }),
+       let shower = mitem(q, .shower), let vw = q.items[ni].wall, let screenAt = q.showerGlassMeets(wall: vw) {
+        var moved = q
+        moved.items[ni].offset = screenAt - 180
+        expect("niches: a niche moved across the shower glass is flagged",
+               moved.issues().contains { $0.items.contains(moved.items[ni].id) && $0.text.contains("across its glass screen") }, true)
+        _ = shower
+    } else { expect("niches: vanity-wall niche for the glass check", false, true) }
+    if let ni = q.items.firstIndex(where: { $0.kind == .niche }) {
+        var deep = q
+        expect("niches: no wall-thickness check while the wall thickness is unknown", deep.issues().contains { $0.text.contains("wall it is built into") }, false)
+        deep.wallThickness = 80
+        expect("niches: a niche deeper than the wall is flagged", deep.issues().contains { $0.text.contains("more than the 8 cm wall") }, true)
+        deep.wallThickness = 120
+        expect("niches: a niche shallower than the wall is not flagged", deep.issues().contains { $0.text.contains("wall it is built into") }, false)
+        var onWindow = q
+        let n = onWindow.items[ni]
+        if let w = n.wall {
+            onWindow.openings.append(KOpening(kind: .window, wall: w, offset: n.offset, width: n.width, sill: 1000, height: 800))
+            expect("niches: a niche over a window is flagged", onWindow.issues().contains { $0.items.contains(n.id) && $0.text.contains("covers part of the window") }, true)
+            var onDoor = q
+            onDoor.openings.append(KOpening(kind: .door, wall: w, offset: n.offset, width: n.width, sill: 0, height: 2100))
+            expect("niches: a niche over a door is flagged", onDoor.issues().contains { $0.items.contains(n.id) && $0.text.contains("blocks the door") }, true)
+        }
+    }
+    // Generating again from the design does not double the niches.
+    let again = q.modernNarrowBathroom().plan
+    expect("niches: generating again keeps two niches", Float(again?.items.filter { $0.kind == .niche }.count ?? -1), 2)
+    expect("niches: generating again keeps one lit glass cabinet", Float(again?.items.filter { $0.name == KitchenPlan.litCabinetName }.count ?? -1), 1)
+}
+expect("niches: offered in a bathroom only", KItemKind.niche.offered(in: .bathroom) && !KItemKind.niche.offered(in: .kitchen), true)
+if let data = try? JSONEncoder().encode(mbath(1600, 3000)),
+   let back = try? JSONDecoder().decode(KitchenPlan.self, from: data) {
+    expect("niches: a room saved before wall thickness still loads", back.wallThickness == nil, true)
+}
+for (label, w, l, openings) in windowRooms {
+    var room = mbath(w, l)
+    room.openings = openings
+    if let q = room.modernNarrowBathroom().plan {
+        let niches = q.items.filter { $0.kind == .niche }
+        expect("niches: \(label): at least one niche item", niches.isEmpty, false)
+        expect("niches: \(label): no errors", Float(merrors(q)), 0)
+    }
+}
+
+
 if failures > 0 {
     print("\(failures) geometry check(s) failed")
     exit(1)
