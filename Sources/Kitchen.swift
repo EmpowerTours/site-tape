@@ -21,12 +21,14 @@ enum KRoomType: String, Codable, CaseIterable, Identifiable {
 enum KItemKind: String, Codable, CaseIterable, Identifiable {
     case base, sink, cooktop, dishwasher, filler, stove, fridge, tall, wallCabinet, hood, microwave, island
     case toilet, vanity, shower, tub, washer, other
+    /// A recess built into a bathroom wall, with shelves (nicho).
+    case niche
     var id: String { rawValue }
 
     /// Whether the Add menu offers it in this kind of room.
     func offered(in room: KRoomType) -> Bool {
         switch self {
-        case .toilet, .vanity, .shower, .tub: return room == .bathroom
+        case .toilet, .vanity, .shower, .tub, .niche: return room == .bathroom
         case .tall, .wallCabinet, .washer, .other: return true
         default: return room == .kitchen
         }
@@ -58,6 +60,7 @@ enum KItemKind: String, Codable, CaseIterable, Identifiable {
         case .vanity: return "Basin + vanity"
         case .shower: return "Shower"
         case .tub: return "Bathtub"
+        case .niche: return "Lit niche (built into the wall)"
         case .washer: return "Washing machine"
         case .other: return "Other"
         }
@@ -86,6 +89,8 @@ enum KItemKind: String, Codable, CaseIterable, Identifiable {
         case .tub: return (1500, 700, 550, 0)
         case .washer: return (600, 600, 850, 0)
         case .other: return (600, 600, 900, 0)
+        // 36 cm wide, 10 cm deep into the wall, from 90 cm to 220 cm above the floor.
+        case .niche: return (360, 100, 1300, 900)
         }
     }
 
@@ -337,7 +342,52 @@ extension KItemKind {
         case .tub: return "Tina"
         case .washer: return "Lavadora"
         case .other: return "Otro"
+        case .niche: return "Nicho iluminado"
         }
+    }
+}
+
+extension KItem {
+    /// The shelves of a niche, as the 3D view draws them: one every 32 cm from 30 cm
+    /// above the niche's bottom, while at least 20 cm is left under its top.
+    var nicheShelfCount: Int {
+        var count = 0
+        var y = mount + 300
+        while y < top - 200 {
+            count += 1
+            y += 320
+        }
+        return count
+    }
+    /// A niche shelf: between the niche's sides, a little less deep than the recess, 16 mm thick.
+    static let nicheShelfThickness = 16.0
+    var nicheShelfSize: (width: Double, depth: Double, thickness: Double) {
+        (max(0, width - 50), max(0, depth - 10), KItem.nicheShelfThickness)
+    }
+}
+
+extension KitchenPlan {
+    /// Where a niche is and what the workshop cuts for it, for the workshop sheet.
+    func nicheWorkshopNotes(_ it: KItem) -> [String] {
+        func cm(_ mm: Double) -> String {
+            let v = (mm / 10 * 10).rounded() / 10
+            return abs(v - v.rounded()) < 0.05 ? "\(Int(v.rounded()))" : String(format: "%.1f", v)
+        }
+        var notes: [String] = []
+        if let w = it.wall, w >= 0, w < wallCount {
+            let len = wallLength(w)
+            notes.append("Pared \(w + 1): empieza a \(cm(it.offset)) cm de la esquina izquierda y termina a \(cm(len - it.offset - it.width)) cm de la esquina derecha (viendo la pared desde dentro)")
+        }
+        notes.append("De \(cm(it.mount)) a \(cm(it.top)) cm del piso · hueco de \(cm(it.width)) × \(cm(it.depth)) cm de fondo × \(cm(it.height)) cm de alto")
+        if it.product == nil {
+            notes.append("Hecho en obra: el albañil o tablarroquero construye el hueco del nicho; el taller hace las repisas de madera")
+        }
+        let shelf = it.nicheShelfSize
+        let count = it.nicheShelfCount
+        if count > 0 {
+            notes.append("Repisas de madera: \(count) piezas de \(cm(shelf.width)) × \(cm(shelf.depth)) × \(cm(shelf.thickness)) cm (ancho × fondo × espesor)")
+        }
+        return notes
     }
 }
 
@@ -361,7 +411,7 @@ extension KitchenPlan {
             let v = (mm / 10 * 10).rounded() / 10
             return abs(v - v.rounded()) < 0.05 ? "\(Int(v.rounded()))" : String(format: "%.1f", v)
         }
-        let made = items.filter { $0.kind.isCabinetry && $0.product == nil }.sorted { a, b in
+        let made = items.filter { ($0.kind.isCabinetry && $0.product == nil) || $0.kind == .niche }.sorted { a, b in
             let wa = a.wall ?? Int.max, wb = b.wall ?? Int.max
             if wa != wb { return wa < wb }
             if a.standsOnFloor != b.standsOnFloor { return a.standsOnFloor }
@@ -380,6 +430,7 @@ extension KitchenPlan {
                 if !own.mounting.isEmpty { notes.append("Instalación: \(own.mounting)") }
                 notes.append(contentsOf: own.notes)
             }
+            if it.kind == .niche { notes.append(contentsOf: nicheWorkshopNotes(it)) }
             let what = it.name.isEmpty ? it.kind.nombre : "\(it.kind.nombre): \(it.name)"
             pieces.append(WorkshopPiece(number: pieces.count + 1, item: it, what: what,
                                         size: "\(cm(it.width)) × \(cm(it.depth)) × \(cm(it.height)) cm", notes: notes))
@@ -467,6 +518,12 @@ struct KitchenPlan: Identifiable, Codable, Equatable {
     var pictures: [KPicture]?
     /// Set on a room laid out as the modern narrow bathroom, so the 3D view draws that design's look.
     var modernBath: Bool? = nil
+    /// How thick the walls are, when known, to check a niche is not deeper than its wall.
+    /// Optional so rooms saved before this still load.
+    var wallThickness: Double? = nil
+
+    /// How far a niche is drawn out from its wall on the plan: it is recessed, so only a thin strip.
+    static let nichePlanDepth = 30.0
 
     init(name: String, corners: [P2], closed: Bool) {
         self.name = name
@@ -581,10 +638,11 @@ struct KitchenPlan: Identifiable, Codable, Equatable {
     func footprint(_ it: KItem) -> [P2] {
         if let w = it.wall, w >= 0, w < wallCount {
             let f = frame(w)
+            let depth = it.kind == .niche ? min(it.depth, KitchenPlan.nichePlanDepth) : it.depth
             return [f.point(it.offset, it.gap),
                     f.point(it.offset + it.width, it.gap),
-                    f.point(it.offset + it.width, it.gap + it.depth),
-                    f.point(it.offset, it.gap + it.depth)]
+                    f.point(it.offset + it.width, it.gap + depth),
+                    f.point(it.offset, it.gap + depth)]
         }
         let a = it.angle * Double.pi / 180
         let u = P2(cos(a), sin(a)), v = P2(-sin(a), cos(a))
@@ -1096,6 +1154,8 @@ extension KitchenPlan {
             for j in (i + 1)..<max(i + 1, items.count) {
                 let a = items[i], b = items[j]
                 let vertical = a.mount < b.top - 1 && b.mount < a.top - 1
+                // A niche inside the shower shares its space; only crossing the glass is a problem (checked below).
+                if (a.kind == .niche && b.kind == .shower) || (b.kind == .niche && a.kind == .shower) { continue }
                 if vertical && outlinesOverlap(footprint(a), footprint(b)) {
                     add(.error, "\(a.title) and \(b.title) overlap.", [a.id, b.id])
                 }
@@ -1120,6 +1180,38 @@ extension KitchenPlan {
                 } else if o.kind == .door && it.standsOnFloor && outlinesOverlap(swing, footprint(it)) {
                     add(.warning, "\(it.title) is where the door on wall \(o.wall + 1) swings if it opens into the room.", [it.id])
                 }
+            }
+        }
+
+        // The mirror drawn above a vanity in the modern bathroom look, and the glass screen of a shower.
+        if modernBath == true {
+            for it in items where it.kind == .vanity {
+                guard let wall = it.wall, wall >= 0, wall < wallCount, let mirror = vanityMirrorHeights(it) else { continue }
+                for o in openings where o.kind == .window && o.wall == wall {
+                    let sideways = it.offset < o.offset + o.width - 5 && o.offset < it.offset + it.width - 5
+                    let vertical = mirror.bottom < o.sill + o.height - 5 && o.sill < mirror.top - 5
+                    if sideways && vertical {
+                        add(.error, "The mirror above \(it.title) covers part of the window on wall \(o.wall + 1).", [it.id])
+                    }
+                }
+            }
+        }
+        for shower in items where shower.kind == .shower {
+            for it in items where it.id != shower.id {
+                let vertical = it.mount < shower.top - 5 && shower.mount < it.top - 5
+                if vertical && crossesShowerGlass(footprint(it), of: shower) {
+                    add(.error, "\(it.title) is partly inside and partly outside \(shower.title), across its glass screen.", [it.id, shower.id])
+                }
+            }
+        }
+
+        // Niches: recessed into the wall, so not deeper than the wall, and on a wall.
+        for it in items where it.kind == .niche {
+            if it.wall == nil {
+                add(.warning, "\(it.title) is not on a wall. A niche is built into a wall.", [it.id])
+            }
+            if let thick = wallThickness, thick > 0, it.depth > thick + 0.5 {
+                add(.error, "\(it.title) is \(cmText(it.depth)) deep, more than the \(cmText(thick)) wall it is built into.", [it.id])
             }
         }
 
@@ -1318,6 +1410,17 @@ extension KitchenPlan {
                         && Int($0.height.rounded()) == Int(it.height.rounded())
                 }
                 rows.append(KScheduleRow(label: it.title, width: it.width, depth: it.depth, height: it.height, count: same.count))
+            }
+        }
+        if modernBath == true {
+            for v in items where v.kind == .vanity {
+                guard let m = vanityMirror(v), let wall = v.wall else { continue }
+                rows.append(KScheduleRow(label: "Mirror with light above \(v.title), wall \(wall + 1), \(cmText(m.bottom)) to \(cmText(m.top)) above the floor",
+                                         width: v.width, depth: 14, height: m.top - m.bottom, count: 1))
+            }
+            for sh in items where sh.kind == .shower {
+                rows.append(KScheduleRow(label: "Shower glass screen, fixed panel (made to measure)",
+                                         width: sh.width, depth: 12, height: max(0, sh.height - 30), count: 1))
             }
         }
         return rows
@@ -2151,13 +2254,19 @@ extension KitchenPlan {
 
             var vanityStart = start
             var toiletStart = vanityStart + vanityWidth + gap1
+            // The mirror drawn above the vanity reaches well above its top, so the
+            // vanity keeps its mirror clear of a window, not only the vanity itself.
+            var probe = KItem(kind: .vanity, wall: side)
+            probe.mount = M.vanityFloat
+            probe.height = M.vanityTop - M.vanityFloat
+            let vanityClearTop = max(M.vanityTop, vanityMirrorHeights(probe)?.top ?? M.vanityTop)
             func hits(_ a: Double, _ b: Double, top: Double) -> Bool {
                 if blocked.contains(where: { a < $0.1 - 0.5 && $0.0 < b - 0.5 }) { return true }
                 return windowSpans.contains { a < $0.1 - 0.5 && $0.0 < b - 0.5 && $0.2 < top - 5 }
             }
             var moved = false
             for _ in 0..<40 {
-                let vHit = hits(vanityStart, vanityStart + vanityWidth, top: M.vanityTop)
+                let vHit = hits(vanityStart, vanityStart + vanityWidth, top: vanityClearTop)
                 let tHit = hits(toiletStart, toiletStart + M.toiletWidth, top: M.toiletHeight)
                 if !vHit && !tHit { break }
                 if gap2 - 25 >= showerGapMin - 0.5 {
@@ -2167,8 +2276,8 @@ extension KitchenPlan {
                 } else { break }
                 moved = true
             }
-            if hits(vanityStart, vanityStart + vanityWidth, top: M.vanityTop) || hits(toiletStart, toiletStart + M.toiletWidth, top: M.toiletHeight) {
-                lastProblem = "A door or low window on wall \(side + 1) leaves no clear place for the vanity and toilet."
+            if hits(vanityStart, vanityStart + vanityWidth, top: vanityClearTop) || hits(toiletStart, toiletStart + M.toiletWidth, top: M.toiletHeight) {
+                lastProblem = "A door or window on wall \(side + 1) leaves no clear place for the vanity, its mirror and the toilet."
                 continue
             }
 
@@ -2177,7 +2286,8 @@ extension KitchenPlan {
             p.name = name ?? "\(self.name) · Modern narrow bathroom"
             p.createdAt = Date()
             p.pictures = nil
-            p.items.removeAll { [.toilet, .vanity, .shower, .tub].contains($0.kind) }
+            p.items.removeAll { [.toilet, .vanity, .shower, .tub, .niche].contains($0.kind) }
+            p.items.removeAll { $0.kind == .wallCabinet && $0.name == KitchenPlan.litCabinetName }
             p.modernBath = true
 
             var shower = KItem(kind: .shower, wall: showerWall)
@@ -2230,6 +2340,8 @@ extension KitchenPlan {
                 if !swingHit && !openingHit { p.items.append(cab) }
             }
 
+            p.addModernBathDetails(vanityWall: side, otherWall: other, entrance: entrance)
+
             let found = p.issues()
             let score = found.filter { $0.level == .error }.count * 10 + found.filter { $0.level == .warning }.count
             if best == nil || score < best!.score { best = (p, sideNotes, score) }
@@ -2254,5 +2366,158 @@ extension KitchenPlan {
     /// Distance from a point to the line of a wall.
     func distanceFromWall(_ p: P2, _ wall: Int) -> Double {
         abs(frame(wall).out(p))
+    }
+}
+
+extension KitchenPlan {
+    static let litCabinetName = "Lit glass cabinet"
+    /// Depth of the lit glass cabinet above the toilet, out from the wall.
+    static let litCabinetDepth = 180.0
+
+    /// Adds the modern bathroom's lit niches, and the lit glass cabinet above the
+    /// toilet, as real items, where the 3D view used to draw them as decoration.
+    /// A niche or cabinet is left out when a door or window is there or the shower
+    /// glass would cut it.
+    mutating func addModernBathDetails(vanityWall vw: Int, otherWall other: Int, entrance: Int) {
+        guard let vanity = items.first(where: { $0.kind == .vanity && $0.wall == vw }),
+              let toilet = items.first(where: { $0.kind == .toilet }),
+              let shower = items.first(where: { $0.kind == .shower }), vw >= 0, vw < wallCount else { return }
+        func span(_ it: KItem, on wall: Int) -> (Double, Double) {
+            let xs = footprint(it).map { frame(wall).along($0) }
+            return (xs.min() ?? 0, xs.max() ?? 0)
+        }
+        /// True when a door, passage or window takes up this part of the wall.
+        func busy(_ wall: Int, _ a: Double, _ b: Double, bottom: Double, top: Double) -> Bool {
+            openings.contains { o in
+                o.wall == wall && a < o.offset + o.width + 30 && o.offset - 30 < b
+                    && bottom < o.sill + o.height + 30 && o.sill - 30 < top
+            }
+        }
+        func niche(wall: Int, offset: Double, top: Double, name: String) -> KItem {
+            var n = KItem(kind: .niche, wall: wall, offset: offset)
+            n.name = name
+            n.height = top - n.mount
+            return n
+        }
+        let len = wallLength(vw)
+        let v = span(vanity, on: vw), t = span(toilet, on: vw)
+        let entranceAtLeft = neighbour(of: vw, atLeft: true)?.wall == entrance
+        let screen = span(shower, on: vw)
+        let screenAt = showerGlassMeets(wall: vw) ?? (entranceAtLeft ? screen.0 : screen.1)
+        let toiletFar = entranceAtLeft ? t.1 : t.0
+        let vanityFar = entranceAtLeft ? v.1 : v.0
+        let nicheTop = min(2200, ceiling - 150)
+
+        // Lit glass cabinet above the toilet, beside the mirror.
+        let cabW = 500.0, cabBottom = 1250.0, cabTop = min(2250, ceiling - 100)
+        let cabA = entranceAtLeft ? vanityFar + 20 : vanityFar - 20 - cabW
+        let cabB = cabA + cabW
+        if cabTop > cabBottom + 300, cabA > 0, cabB < len, !busy(vw, cabA, cabB, bottom: cabBottom, top: cabTop),
+           !wallSpanCrossesShowerGlass(wall: vw, a: cabA, b: cabB, depth: KitchenPlan.litCabinetDepth) {
+            var cab = KItem(kind: .wallCabinet, wall: vw, offset: cabA)
+            cab.name = KitchenPlan.litCabinetName
+            cab.width = cabW
+            cab.depth = KitchenPlan.litCabinetDepth
+            cab.mount = cabBottom
+            cab.height = cabTop - cabBottom
+            items.append(cab)
+        }
+
+        // Lit niche on the vanity wall between the toilet and the shower screen.
+        let gapA = min(toiletFar, screenAt), gapB = max(toiletFar, screenAt)
+        if gapB - gapA >= 420, nicheTop > 900 + 300 {
+            let mid = (gapA + gapB) / 2
+            if !busy(vw, mid - 180, mid + 180, bottom: 900, top: nicheTop),
+               !wallSpanCrossesShowerGlass(wall: vw, a: mid - 180, b: mid + 180, depth: KitchenPlan.nichePlanDepth) {
+                items.append(niche(wall: vw, offset: mid - 180, top: nicheTop, name: "Lit niche"))
+            }
+        }
+
+        // Lit niche in the shower, on the other long wall.
+        guard other >= 0, other < wallCount else { return }
+        let olen = wallLength(other)
+        let oLeftIsEntrance = neighbour(of: other, atLeft: true)?.wall == entrance
+        let nicheFrom = max(200, shower.depth / 2 - 180)
+        let fromEnd = olen - nicheFrom - 360
+        let nicheA = oLeftIsEntrance ? fromEnd : olen - fromEnd - 360
+        if olen - shower.depth > 0, nicheTop > 900 + 300, !busy(other, nicheA, nicheA + 360, bottom: 900, top: nicheTop),
+           !wallSpanCrossesShowerGlass(wall: other, a: nicheA, b: nicheA + 360, depth: KitchenPlan.nichePlanDepth) {
+            items.append(niche(wall: other, offset: nicheA, top: nicheTop, name: "Lit niche in the shower"))
+        }
+    }
+
+    /// The mirror above a vanity, unless a window is there (then it is not drawn).
+    func vanityMirror(_ it: KItem) -> (bottom: Double, top: Double)? {
+        guard let m = vanityMirrorHeights(it), let wall = it.wall else { return nil }
+        let overWindow = openings.contains { o in
+            o.kind == .window && o.wall == wall
+                && it.offset < o.offset + o.width - 5 && o.offset < it.offset + it.width - 5
+                && m.bottom < o.sill + o.height - 5 && o.sill < m.top - 5
+        }
+        return overWindow ? nil : m
+    }
+}
+
+/// Heights above the floor of the mirror drawn above a vanity in the modern
+/// bathroom look (see modernShape in Kitchen3D). nil when no mirror is drawn.
+func vanityMirrorHeights(_ it: KItem) -> (bottom: Double, top: Double)? {
+    guard it.kind == .vanity else { return nil }
+    let mirrorBottom = it.height + 200
+    let mirrorTop = min(it.height + 1150, 2050 - it.mount)
+    guard mirrorTop > mirrorBottom + 200 else { return nil }
+    return (it.mount + mirrorBottom, it.mount + mirrorTop)
+}
+
+extension KitchenPlan {
+    /// The glass screen of a shower: the front edge of its footprint, from one end to the other.
+    func showerGlass(_ shower: KItem) -> (a: P2, b: P2)? {
+        guard shower.kind == .shower else { return nil }
+        let fp = footprint(shower)
+        guard fp.count == 4 else { return nil }
+        return (fp[3], fp[2])
+    }
+
+    /// True when an outline is partly on the shower side of its glass screen and
+    /// partly outside it, across the screen itself (not past one of its ends).
+    func crossesShowerGlass(_ poly: [P2], of shower: KItem, slack: Double = 2) -> Bool {
+        guard let g = showerGlass(shower), poly.count >= 3 else { return false }
+        let d = g.b - g.a
+        let len = simd_length(d)
+        guard len > 1 else { return false }
+        let u = d / len
+        let n = P2(-u.y, u.x)
+        var minS = Double.infinity, maxS = -Double.infinity
+        var minT = Double.infinity, maxT = -Double.infinity
+        for p in poly {
+            let s = simd_dot(p - g.a, n), t = simd_dot(p - g.a, u)
+            minS = min(minS, s); maxS = max(maxS, s)
+            minT = min(minT, t); maxT = max(maxT, t)
+        }
+        return minS < -slack && maxS > slack && minT < len - slack && maxT > slack
+    }
+
+    /// True when something standing on a wall, from `a` to `b` along it and `depth`
+    /// out from it, is cut by a shower's glass screen.
+    func wallSpanCrossesShowerGlass(wall: Int, a: Double, b: Double, depth: Double) -> Bool {
+        guard wall >= 0, wall < wallCount else { return false }
+        let f = frame(wall)
+        let rect = [f.point(a, -5), f.point(b, -5), f.point(b, depth), f.point(a, depth)]
+        return items.contains { $0.kind == .shower && crossesShowerGlass(rect, of: $0) }
+    }
+
+    /// Where the glass screen of the shower meets a wall, as a distance along that
+    /// wall. nil when the screen does not run into the wall (for example when it
+    /// is parallel to it).
+    func showerGlassMeets(wall: Int) -> Double? {
+        guard wall >= 0, wall < wallCount, let shower = items.first(where: { $0.kind == .shower }),
+              let g = showerGlass(shower) else { return nil }
+        let f = frame(wall)
+        let ta = f.along(g.a), tb = f.along(g.b)
+        // The screen runs across the wall's direction: both ends land at the same place along it.
+        guard abs(ta - tb) < 50 else { return nil }
+        let oa = f.out(g.a), ob = f.out(g.b)
+        // One end of the screen is on this wall (or the screen reaches it).
+        guard min(abs(oa), abs(ob)) < 60 || (oa < 0) != (ob < 0) else { return nil }
+        return (ta + tb) / 2
     }
 }

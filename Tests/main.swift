@@ -918,6 +918,178 @@ if let made = mbath(1600, 3000).modernNarrowBathroom().plan, let data = try? JSO
     }
 }
 
+
+// Bathroom fixes: the mirror above the vanity stays clear of windows, and nothing is cut by the shower glass.
+func mirrorOverWindow(_ q: KitchenPlan) -> Bool {
+    guard let v = mitem(q, .vanity), let wall = v.wall, let m = vanityMirrorHeights(v) else { return false }
+    return q.openings.contains { o in
+        o.kind == .window && o.wall == wall && v.offset < o.offset + o.width - 5 && o.offset < v.offset + v.width - 5
+            && m.bottom < o.sill + o.height - 5 && o.sill < m.top - 5
+    }
+}
+func nicheCrossesGlass(_ q: KitchenPlan) -> Bool {
+    guard let vanity = q.items.first(where: { $0.kind == .vanity }), let vw = vanity.wall,
+          let toilet = q.items.first(where: { $0.kind == .toilet }),
+          let shower = q.items.first(where: { $0.kind == .shower }), let sw = shower.wall else { return true }
+    func span(_ it: KItem, _ wall: Int) -> (Double, Double) {
+        let xs = q.footprint(it).map { q.frame(wall).along($0) }
+        return (xs.min() ?? 0, xs.max() ?? 0)
+    }
+    let entrance = (sw + 2) % 4
+    let entranceAtLeft = q.neighbour(of: vw, atLeft: true)?.wall == entrance
+    guard let screenAt = q.showerGlassMeets(wall: vw) else { return true }
+    let t = span(toilet, vw)
+    let toiletFar = entranceAtLeft ? t.1 : t.0
+    let gapA = min(toiletFar, screenAt), gapB = max(toiletFar, screenAt)
+    if gapB - gapA >= 420 {
+        let mid = (gapA + gapB) / 2
+        if q.wallSpanCrossesShowerGlass(wall: vw, a: mid - 180, b: mid + 180, depth: 30) { return true }
+    }
+    if let other = (0..<q.wallCount).first(where: { $0 != vw && $0 != sw && $0 != entrance }) {
+        let olen = q.wallLength(other)
+        let oLeft = q.neighbour(of: other, atLeft: true)?.wall == entrance
+        let nicheFrom = max(200, shower.depth / 2 - 180)
+        let fromEnd = olen - nicheFrom - 360
+        let nicheA = oLeft ? fromEnd : olen - fromEnd - 360
+        if q.wallSpanCrossesShowerGlass(wall: other, a: nicheA, b: nicheA + 360, depth: 30) { return true }
+    }
+    return false
+}
+let windowRooms: [(String, Double, Double, [KOpening])] = [
+    ("window on long wall 2", 1800, 3200, [KOpening(kind: .door, wall: 0, offset: 500, width: 700, sill: 0, height: 2100),
+                                          KOpening(kind: .window, wall: 1, offset: 300, width: 1400, sill: 1000, height: 1000)]),
+    ("window on long wall 4", 1800, 3200, [KOpening(kind: .door, wall: 0, offset: 500, width: 700, sill: 0, height: 2100),
+                                          KOpening(kind: .window, wall: 3, offset: 0, width: 1200, sill: 1100, height: 900)]),
+    ("window on the shower wall", 1600, 3000, [KOpening(kind: .door, wall: 0, offset: 100, width: 700, sill: 0, height: 2100),
+                                              KOpening(kind: .window, wall: 2, offset: 400, width: 800, sill: 1200, height: 900)]),
+    ("window on the entrance wall", 2000, 3600, [KOpening(kind: .window, wall: 0, offset: 1200, width: 700, sill: 1000, height: 1000)]),
+    ("wide window on long wall 2, room turned", 3400, 1900, [KOpening(kind: .window, wall: 0, offset: 1800, width: 1400, sill: 900, height: 1100)]),
+    ("no window", 2000, 4000, []),
+]
+for (label, w, l, openings) in windowRooms {
+    var room = mbath(w, l)
+    room.openings = openings
+    let made = room.modernNarrowBathroom()
+    if let q = made.plan {
+        expect("bathroom fix: \(label): vanity and its mirror clear of every window", mirrorOverWindow(q), false)
+        expect("bathroom fix: \(label): no item cut by the shower glass", q.issues().contains { $0.text.contains("across its glass screen") }, false)
+        expect("bathroom fix: \(label): niches clear of the shower glass", nicheCrossesGlass(q), false)
+    } else {
+        expect("bathroom fix: \(label): fits or says why", made.problem.isEmpty, false)
+    }
+}
+// Windows along both long walls, sill above the vanity but below the top of its mirror: cannot fit, and says so.
+var bothWindows = mbath(1800, 3200)
+bothWindows.openings = [KOpening(kind: .door, wall: 0, offset: 500, width: 700, sill: 0, height: 2100),
+                        KOpening(kind: .window, wall: 1, offset: 0, width: 3200, sill: 1000, height: 1000),
+                        KOpening(kind: .window, wall: 3, offset: 0, width: 3200, sill: 1000, height: 1000)]
+let bothMade = bothWindows.modernNarrowBathroom()
+expect("bathroom fix: windows along both long walls is refused", bothMade.plan == nil, true)
+expect("bathroom fix: the refusal mentions the mirror", bothMade.problem.contains("mirror"), true)
+
+// The new checks, on a modern bathroom whose vanity was moved under a window.
+if var q = mbath(1800, 3200).modernNarrowBathroom().plan, let vi = q.items.firstIndex(where: { $0.kind == .vanity }) {
+    expect("bathroom fix: a clean modern bathroom has no error", q.issues().contains { $0.level == .error }, false)
+    q.openings = [KOpening(kind: .window, wall: 1, offset: 200, width: 1200, sill: 1000, height: 1000)]
+    q.items[vi].wall = 1
+    q.items[vi].offset = 300
+    expect("bathroom fix: the vanity itself is below the window sill", q.items[vi].top < 1000, true)
+    expect("bathroom fix: the mirror over the window is flagged", q.issues().contains { $0.text.contains("mirror above") && $0.level == .error }, true)
+    q.modernBath = nil
+    expect("bathroom fix: no mirror check when the modern look is not drawn", q.issues().contains { $0.text.contains("mirror above") }, false)
+} else { expect("bathroom fix: modern bathroom for the mirror check", false, true) }
+do {
+    var q = mbath(2000, 3000)
+    var shower = KItem(kind: .shower, wall: 2)
+    shower.width = 2000; shower.depth = 1000; shower.height = 2000
+    q.items = [shower]
+    // Wall 2 runs along y = 3000; the glass is at y = 2000. A cabinet on wall 1 across y = 2000.
+    var across = KItem(kind: .tall, wall: 1)
+    across.offset = 1800; across.width = 400; across.depth = 350; across.height = 2000
+    q.items.append(across)
+    expect("bathroom fix: a cabinet across the shower glass is flagged", q.issues().contains { $0.text.contains("across its glass screen") }, true)
+    q.items[1].offset = 200
+    expect("bathroom fix: a cabinet outside the shower is not flagged", q.issues().contains { $0.text.contains("across its glass screen") }, false)
+    q.items[1].wall = 2
+    q.items[1].offset = 100
+    q.items[1].depth = 300
+    expect("bathroom fix: a cabinet fully inside the shower is not flagged as across the glass", q.issues().contains { $0.text.contains("across its glass screen") }, false)
+}
+
+// Niches as real items, the lit glass cabinet, and the mirror and shower glass on the list.
+if let q = m1r.plan {
+    let niches = q.items.filter { $0.kind == .niche }
+    expect("niches: the 1.6 x 3.0 m modern bathroom has two niche items", Float(niches.count), 2)
+    expect("niches: one on the vanity wall and one in the shower on the other long wall",
+           niches.contains { $0.wall == mitem(q, .vanity)?.wall } && niches.contains { $0.name.contains("shower") && $0.wall != mitem(q, .vanity)?.wall }, true)
+    for n in niches {
+        expectD("niches: 36 cm wide", n.width, 360)
+        expectD("niches: starts 90 cm above the floor", n.mount, 900)
+        expectD("niches: ends at 220 cm", n.top, 2200)
+        expect("niches: not cut by the shower glass", q.issues().contains { $0.items.contains(n.id) && $0.text.contains("across its glass screen") }, false)
+        expect("niches: clear of doors and windows", q.issues().contains { $0.items.contains(n.id) && ($0.text.contains("window") || $0.text.contains("door")) }, false)
+    }
+    expect("niches: the lit glass cabinet above the toilet is an item", q.items.contains { $0.kind == .wallCabinet && $0.name == KitchenPlan.litCabinetName }, true)
+    let pieces = q.workshopPieces.filter { $0.item.kind == .niche }
+    expect("niches: both are on the workshop sheet", Float(pieces.count), 2)
+    expect("niches: the workshop sheet gives the wall position", pieces.allSatisfy { $0.notes.contains { $0.hasPrefix("Pared ") && $0.contains("esquina izquierda") } }, true)
+    expect("niches: the workshop sheet gives the shelf cut list", pieces.allSatisfy { $0.notes.contains("Repisas de madera: 3 piezas de 31 × 9 × 1.6 cm (ancho × fondo × espesor)") }, true)
+    expect("niches: the workshop sheet says the niche is built on site", pieces.allSatisfy { $0.notes.contains { $0.hasPrefix("Hecho en obra") } }, true)
+    expect("niches: on the list", q.schedule().filter { $0.label.contains("Lit niche") }.count == 2, true)
+    expect("niches: the list has the mirror with its position", q.schedule().contains { $0.label.hasPrefix("Mirror with light above") && $0.label.contains("105 cm to 200 cm") }, true)
+    expect("niches: the list has the shower glass screen", q.schedule().contains { $0.label.hasPrefix("Shower glass screen") && $0.width == 1600 }, true)
+    expect("niches: the shared list (CSV) has the niches", q.csv().contains("\"Lit niche\"") && q.csv().contains("\"Lit niche in the shower\""), true)
+    expect("niches: a clean generated bathroom has no errors", Float(merrors(q)), 0)
+    if let data = try? JSONEncoder().encode(q), let back = try? JSONDecoder().decode(KitchenPlan.self, from: data) {
+        expect("niches: niche items survive saving and loading", Float(back.items.filter { $0.kind == .niche }.count), 2)
+    }
+    // Checks.
+    if let ni = q.items.firstIndex(where: { $0.kind == .niche && $0.wall == mitem(q, .vanity)?.wall }),
+       let shower = mitem(q, .shower), let vw = q.items[ni].wall, let screenAt = q.showerGlassMeets(wall: vw) {
+        var moved = q
+        moved.items[ni].offset = screenAt - 180
+        expect("niches: a niche moved across the shower glass is flagged",
+               moved.issues().contains { $0.items.contains(moved.items[ni].id) && $0.text.contains("across its glass screen") }, true)
+        _ = shower
+    } else { expect("niches: vanity-wall niche for the glass check", false, true) }
+    if let ni = q.items.firstIndex(where: { $0.kind == .niche }) {
+        var deep = q
+        expect("niches: no wall-thickness check while the wall thickness is unknown", deep.issues().contains { $0.text.contains("wall it is built into") }, false)
+        deep.wallThickness = 80
+        expect("niches: a niche deeper than the wall is flagged", deep.issues().contains { $0.text.contains("more than the 8 cm wall") }, true)
+        deep.wallThickness = 120
+        expect("niches: a niche shallower than the wall is not flagged", deep.issues().contains { $0.text.contains("wall it is built into") }, false)
+        var onWindow = q
+        let n = onWindow.items[ni]
+        if let w = n.wall {
+            onWindow.openings.append(KOpening(kind: .window, wall: w, offset: n.offset, width: n.width, sill: 1000, height: 800))
+            expect("niches: a niche over a window is flagged", onWindow.issues().contains { $0.items.contains(n.id) && $0.text.contains("covers part of the window") }, true)
+            var onDoor = q
+            onDoor.openings.append(KOpening(kind: .door, wall: w, offset: n.offset, width: n.width, sill: 0, height: 2100))
+            expect("niches: a niche over a door is flagged", onDoor.issues().contains { $0.items.contains(n.id) && $0.text.contains("blocks the door") }, true)
+        }
+    }
+    // Generating again from the design does not double the niches.
+    let again = q.modernNarrowBathroom().plan
+    expect("niches: generating again keeps two niches", Float(again?.items.filter { $0.kind == .niche }.count ?? -1), 2)
+    expect("niches: generating again keeps one lit glass cabinet", Float(again?.items.filter { $0.name == KitchenPlan.litCabinetName }.count ?? -1), 1)
+}
+expect("niches: offered in a bathroom only", KItemKind.niche.offered(in: .bathroom) && !KItemKind.niche.offered(in: .kitchen), true)
+if let data = try? JSONEncoder().encode(mbath(1600, 3000)),
+   let back = try? JSONDecoder().decode(KitchenPlan.self, from: data) {
+    expect("niches: a room saved before wall thickness still loads", back.wallThickness == nil, true)
+}
+for (label, w, l, openings) in windowRooms {
+    var room = mbath(w, l)
+    room.openings = openings
+    if let q = room.modernNarrowBathroom().plan {
+        let niches = q.items.filter { $0.kind == .niche }
+        expect("niches: \(label): at least one niche item", niches.isEmpty, false)
+        expect("niches: \(label): no errors", Float(merrors(q)), 0)
+    }
+}
+
+
 if failures > 0 {
     print("\(failures) geometry check(s) failed")
     exit(1)
