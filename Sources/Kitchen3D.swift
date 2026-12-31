@@ -770,6 +770,19 @@ struct Room3DView: UIViewRepresentable {
             // Local z runs out from the wall only when "out" is a quarter turn clockwise from "along".
             let side: Float = simd_dot(normal, P2(-axis.y, axis.x)) >= 0 ? 1 : -1
 
+            if let shape = plan.cornerShape(it) {
+                // One piece round the corner: its outline from above, raised to its height.
+                let body = raised(shape.outline, bottom: it.mount, up: bodyHeight, mat)
+                body.name = it.id.uuidString
+                c.world.addChildNode(body)
+                if carries, let over = plan.cornerShape(it, overhang: 20) {
+                    let counter = raised(over.outline, bottom: it.mount + bodyHeight, up: 40, isPicked ? mat : top)
+                    counter.name = it.id.uuidString
+                    c.world.addChildNode(counter)
+                }
+                continue
+            }
+
             // A store product whose 3D model has been made is shown as that model, at its published size.
             if !solid, let sku = ProductModels.sku(of: it) {
                 ProductModels.shared.watch(c) { [weak c] arrived in
@@ -827,19 +840,6 @@ struct Room3DView: UIViewRepresentable {
                     group.addChildNode(part)
                 }
                 c.world.addChildNode(group)
-                continue
-            }
-
-            if let shape = plan.cornerShape(it) {
-                // One piece round the corner: its outline from above, raised to its height.
-                let body = raised(shape.outline, bottom: it.mount, up: bodyHeight, mat)
-                body.name = it.id.uuidString
-                c.world.addChildNode(body)
-                if carries, let over = plan.cornerShape(it, overhang: 20) {
-                    let counter = raised(over.outline, bottom: it.mount + bodyHeight, up: 40, isPicked ? mat : top)
-                    counter.name = it.id.uuidString
-                    c.world.addChildNode(counter)
-                }
                 continue
             }
 

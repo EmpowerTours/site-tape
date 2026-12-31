@@ -184,7 +184,7 @@ struct KitchenPlanCanvas: View {
                 ctx.stroke(shape, with: .color(bad ? .red : ink.opacity(0.7)), lineWidth: isPicked ? 3 : (bad ? 2 : 1))
             }
             if isPicked { ctx.stroke(shape, with: .color(.teal), lineWidth: 3) }
-            if it.corner?.toMeasure.contains(.curve) == true, let curve = plan.cornerShape(it)?.curve, curve.count > 1 {
+            if it.corner?.missing.contains(.curve) == true, let curve = plan.cornerShape(it)?.curve, curve.count > 1 {
                 // Its radius is not known yet: drawn as large as it fits, dashed.
                 var path = Path()
                 path.move(to: fit.pt(curve[0]))
