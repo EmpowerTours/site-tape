@@ -160,8 +160,11 @@ enum WorkshopSheet {
 
         for w in 0..<plan.wallCount {
             let f = plan.frame(w)
-            let outside = pt(f.point(f.length / 2, 0) - f.normal * (14 / Double(scale)))
-            write("Pared \(w + 1) · \(cm(f.length))", at: outside, size: 8, colour: .darkGray, centred: true)
+            // Far enough out that the words clear the wall, however it lies.
+            let text = "Pared \(w + 1) · \(cm(f.length))", took = (text as NSString).size(withAttributes: [.font: UIFont.systemFont(ofSize: 8)])
+            let clear = abs(f.normal.x) * Double(took.width) / 2 + abs(f.normal.y) * Double(took.height) / 2 + 6
+            let outside = pt(f.point(f.length / 2, 0) - f.normal * (clear / Double(scale)))
+            write(text, at: outside, size: 8, colour: .darkGray, centred: true)
         }
     }
 
@@ -221,6 +224,9 @@ enum WorkshopSheet {
                 g.setLineDash(phase: 0, lengths: [])
             }
             if let made {
+                // On its own colour, so the lines of the doors don't run through it.
+                g.setFillColor(madeFill.cgColor)
+                g.fill(CGRect(x: r.midX - min(r.width / 2 - 1, 30), y: r.midY - 13, width: min(r.width - 2, 60), height: 25))
                 write("\(made)", at: CGPoint(x: r.midX, y: r.midY - 6), size: 11, bold: true, centred: true)
                 if r.width > 30 {
                     write("\(lengthKnown ? cm(span.length) : "por medir") × \(missing.contains(.height) ? "alto por medir" : cm(it.height))",
@@ -468,13 +474,12 @@ enum WorkshopSheet {
     /// The boards to cut, the hardware and the notes of one cabinet.
     private static func cutPages(_ piece: WorkshopPiece, _ cabinet: KCabinet, plan: KitchenPlan, _ ctx: UIGraphicsPDFRendererContext) {
         let columns: [(String, CGFloat)] = [("", 40), ("Pieza", 58), ("Cant.", 212), ("Largo", 250), ("Ancho", 336), ("Material", 422), ("Cubrecanto", 510), ("Notas", 580)]
-        var y: CGFloat = 0
+        var y: CGFloat = 0, inTable = true
         func start(_ more: Bool) {
             ctx.beginPage()
-            let letters = cabinet.missing.isEmpty ? "" : " · " + (cabinet.isCorner ? "A y B largos desde la esquina, FA y FB sus fondos, R radio, H alto con cubierta" : "A ancho, FA fondo, H alto con cubierta")
-            heading("Pieza \(piece.number): lista de corte" + (more ? " (sigue)" : ""), "\(piece.what) · medidas de la pieza terminada\(letters)", plan: plan)
-            for (name, x) in columns { write(name, at: CGPoint(x: x, y: 72), size: 8, bold: true) }
-            y = 86
+            heading("Pieza \(piece.number): lista de corte" + (more ? " (sigue)" : ""), "\(piece.what) · medidas de la pieza terminada", plan: plan)
+            if inTable { for (name, x) in columns { write(name, at: CGPoint(x: x, y: 72), size: 8, bold: true) } }
+            y = inTable ? 86 : 74
         }
         start(false)
         func need(_ h: CGFloat) { if y + h > page.height - 40 { start(true) } }
@@ -502,10 +507,12 @@ enum WorkshopSheet {
             ctx.cgContext.addLine(to: CGPoint(x: page.width - 40, y: y - 1))
             ctx.cgContext.strokePath()
         }
+        inTable = false
         if cabinet.cutList.contains(where: { !$0.known }) {
-            need(26)
+            need(38)
             y += 3
-            y += paragraph("En rojo: depende de una medida que falta. Con ella, la cuenta da la pieza en centímetros. No cortar antes.", at: CGPoint(x: 40, y: y), width: page.width - 80, size: 8, bold: true, colour: .red) + 4
+            let letters = cabinet.isCorner ? "A y B son los largos desde la esquina, FA y FB sus fondos, R el radio de la curva y H el alto con cubierta" : "A es el ancho, FA el fondo y H el alto con cubierta"
+            y += paragraph("En rojo: depende de una medida que falta. Con ella, la cuenta da la pieza en centímetros. No cortar antes. \(letters).", at: CGPoint(x: 40, y: y), width: page.width - 80, size: 8, bold: true, colour: .red) + 4
         }
         let areas = cabinet.boardAreas
         if !areas.isEmpty {
@@ -523,7 +530,8 @@ enum WorkshopSheet {
                 y += 12
             }
         }
-        let said = piece.notes + cabinet.notes
+        // A corner cabinet's own sizes are on its drawings and in the list at the end.
+        let said = (cabinet.isCorner ? [] : piece.notes) + cabinet.notes
         if !said.isEmpty {
             need(28)
             write("Notas", at: CGPoint(x: 40, y: y + 4), size: 10, bold: true)
