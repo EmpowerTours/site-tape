@@ -275,6 +275,9 @@ struct KItem: Identifiable, Codable, Equatable {
     /// Set on a cabinet that turns a corner and carries on along the next wall, made as one piece.
     /// Optional so rooms saved before this still load.
     var corner: KCorner? = nil
+    /// Sizes of a plain cabinet that are only starting values: its width (`along`), depth or height.
+    /// A corner cabinet made two again leaves them here. nil when nobody ever asked.
+    var unmeasured: [KCornerSize]? = nil
 
     init(kind: KItemKind, wall: Int?, offset: Double = 0) {
         let d = kind.defaults
@@ -435,7 +438,10 @@ extension KitchenPlan {
             }
             if it.kind == .niche { notes.append(contentsOf: nicheWorkshopNotes(it)) }
             var what = it.name.isEmpty ? it.kind.nombre : "\(it.kind.nombre): \(it.name)"
-            var size = "\(cm(it.width)) × \(cm(it.depth)) × \(cm(it.height)) cm"
+            let missing = it.missingSizes
+            func given(_ mm: Double, _ which: KCornerSize) -> String { missing.contains(which) ? "POR MEDIR" : cm(mm) }
+            var size = "\(given(it.width, .along)) × \(given(it.depth, .depth)) × \(given(it.height, .height)) cm"
+            if it.corner == nil, !missing.isEmpty { notes.append("No cortar hasta tener lo que dice POR MEDIR") }
             if it.corner != nil, cornerSide(it) != nil {
                 what = "Gabinete de esquina, una sola pieza" + (it.name.isEmpty ? "" : ": \(it.name)")
                 size = "ver medidas y su hoja"
@@ -665,7 +671,9 @@ struct KitchenPlan: Identifiable, Codable, Equatable {
 
     /// The item turned by `degrees`, clockwise as the plan is drawn. One that
     /// stands against a wall comes off it and stands free where it was.
+    /// A corner cabinet stays as it is: its corner holds it.
     func turned(_ it: KItem, by degrees: Double) -> KItem {
+        if it.corner != nil { return it }
         var item = it
         if let w = it.wall, w >= 0, w < wallCount {
             let fp = footprint(it)
@@ -675,7 +683,6 @@ struct KitchenPlan: Identifiable, Codable, Equatable {
             item.angle = atan2(-n.x, n.y) * 180 / Double.pi
             item.wall = nil
             item.gap = 0
-            item.corner = nil
         }
         var a = (item.angle + degrees).truncatingRemainder(dividingBy: 360)
         if a < 0 { a += 360 }
@@ -950,13 +957,37 @@ struct KCorner: Codable, Equatable {
     var radius: Double?
     /// Sizes that are only starting values, or missing: nobody has measured or written them.
     var toMeasure: [KCornerSize] = []
+
+    /// The sizes still to be measured. A square inside corner has no radius to
+    /// measure; a curve without a radius always has.
+    var missing: [KCornerSize] {
+        KCornerSize.allCases.filter { $0 == .curve ? curved && (radius == nil || toMeasure.contains(.curve)) : toMeasure.contains($0) }
+    }
+}
+
+extension KItem {
+    /// The sizes nobody has measured or written, which no sheet may give as a number to cut from.
+    var missingSizes: [KCornerSize] { corner?.missing ?? unmeasured ?? [] }
+}
+
+/// One step of a wall's chain of lengths, and whether its length is known.
+struct KChainStep: Equatable {
+    var span: KSpan
+    var known: Bool
 }
 
 /// A corner cabinet from above.
 struct KCornerShape {
     /// All round it, the curve as short straight steps.
     var outline: [P2]
+    /// The room's corner, then the end of each part at the wall and at its front.
+    var corner: P2
+    var end: P2
+    var endFront: P2
+    var sideEnd: P2
+    var sideEndFront: P2
     /// The front edges on each side of the curve, from the curve to the cabinet's end.
+    /// One that lies inside the other part has no length.
     var front: (a: P2, b: P2)
     var sideFront: (a: P2, b: P2)
     /// The curve from one front to the other; empty when the inside corner is square.
@@ -1009,9 +1040,20 @@ extension KitchenPlan {
         let free = it.width - s, sideFree = corner.length - t
         let inside = c + out + u * s
         guard free > 0, sideFree > 0 else {
-            // One part is no longer than the other is deep: together they are a plain box.
-            let box = free <= 0 ? [c, sideEnd, sideEnd + sideOut, c + sideOut] : [c, end, end + out, c + out]
-            return KCornerShape(outline: box, front: (end + out, end + out), sideFront: (sideEnd + sideOut, sideEnd + sideOut),
+            var all: [P2]
+            if sideFree >= 0 {
+                // The part on its own wall is no longer than the other is deep: together they are a plain box.
+                all = [c, sideEnd, sideEnd + sideOut, c + sideOut]
+            } else if free >= 0 {
+                all = [c, end, end + out, c + out]
+            } else {
+                // Each is deeper than the other is long: the inside corner is where their ends cross.
+                let along = cross(end - sideEnd, out) / cross(sideOut, out)
+                all = [c, c + sideOut, sideEnd + sideOut, sideEnd + sideOut * along, end + out, c + out]
+            }
+            return KCornerShape(outline: all, corner: c, end: end, endFront: end + out, sideEnd: sideEnd, sideEndFront: sideEnd + sideOut,
+                                front: (sideFree <= 0 ? c + out : end + out, end + out),
+                                sideFront: (free <= 0 ? c + sideOut : sideEnd + sideOut, sideEnd + sideOut),
                                 curve: [], inside: inside, largestRadius: 0, radius: 0)
         }
         let half = acos(max(-1, min(1, simd_dot(u, v)))) / 2
@@ -1031,7 +1073,8 @@ extension KitchenPlan {
             }
         }
         let outline = [c, end, end + out] + (curve.isEmpty ? [inside] : curve) + [sideEnd + sideOut, sideEnd]
-        return KCornerShape(outline: outline, front: (from, end + out), sideFront: (to, sideEnd + sideOut),
+        return KCornerShape(outline: outline, corner: c, end: end, endFront: end + out, sideEnd: sideEnd, sideEndFront: sideEnd + sideOut,
+                            front: (from, end + out), sideFront: (to, sideEnd + sideOut),
                             curve: curve, inside: inside, largestRadius: largest, radius: radius)
     }
 
@@ -1044,7 +1087,8 @@ extension KitchenPlan {
               let shape = cornerShape(it) else { return [footprint(it)] }
         let f = frame(side.wall)
         var parts = [footprint(it), [f.point(span.a, 0), f.point(span.b, 0), f.point(span.b, corner.depth), f.point(span.a, corner.depth)]]
-        if let a = shape.curve.first, let b = shape.curve.last { parts.append([a, shape.inside, b]) }
+        // Between the inside corner and the curve, step by step: the floor on the curve's other side is free.
+        for k in shape.curve.indices.dropFirst() { parts.append([shape.inside, shape.curve[k - 1], shape.curve[k]]) }
         return parts
     }
 
@@ -1080,12 +1124,15 @@ extension KitchenPlan {
     /// lengths, now measured from the corner. False when it has no partner.
     @discardableResult
     mutating func joinCorner(_ id: UUID, toMeasure: [KCornerSize] = [.curve]) -> Bool {
-        guard let a = items.first(where: { $0.id == id }), let found = cornerPartner(of: a) else { return false }
-        let b = found.item
-        // The longer one carries on as the whole cabinet.
-        guard a.width >= b.width else {
+        guard var a = items.first(where: { $0.id == id }), let found = cornerPartner(of: a), let w = a.wall else { return false }
+        var b = found.item, atLeft = found.atLeft, missing = Set(toMeasure)
+        // The longer one carries on as the whole cabinet. It keeps this partner, whatever meets it at its other end.
+        if a.width < b.width {
+            guard let side = neighbour(of: w, atLeft: atLeft) else { return false }
             let turned: [KCornerSize: KCornerSize] = [.along: .sideAlong, .sideAlong: .along, .depth: .sideDepth, .sideDepth: .depth]
-            return joinCorner(b.id, toMeasure: toMeasure.map { turned[$0] ?? $0 })
+            swap(&a, &b)
+            atLeft = side.atItsLeft
+            missing = Set(missing.map { turned[$0] ?? $0 })
         }
         var whole = a
         // A corner filler becomes part of the cabinet it meets, and a base cabinet says how high it is.
@@ -1099,19 +1146,25 @@ extension KitchenPlan {
             ["corner", "esquin"].contains { name.lowercased().contains($0) }
         }
         whole.name = named ?? "Corner cabinet"
-        whole.corner = KCorner(atLeft: found.atLeft, length: b.width, depth: b.depth, toMeasure: toMeasure)
+        // What was still to be measured on either of them still is.
+        for size in a.missingSizes where size != .height { missing.insert(size) }
+        for size in b.missingSizes where size != .height { missing.insert(size == .along ? .sideAlong : .sideDepth) }
+        if lead.missingSizes.contains(.height) { missing.insert(.height) }
+        whole.unmeasured = nil
+        whole.corner = KCorner(atLeft: atLeft, length: b.width, depth: b.depth, toMeasure: KCornerSize.allCases.filter(missing.contains))
         whole.offset = offset(of: whole)
         items.removeAll { $0.id == b.id }
         if let i = items.firstIndex(where: { $0.id == a.id }) { items[i] = whole }
         return true
     }
 
-    /// The two plain cabinets a corner cabinet would be without the corner.
+    /// The two plain cabinets a corner cabinet would be without the corner. Each keeps what was still to be measured on its part.
     func splitCorner(_ it: KItem) -> [KItem] {
         guard let corner = it.corner else { return [it] }
         var own = it
         own.offset = offset(of: it)
         own.corner = nil
+        own.unmeasured = corner.missing.filter { [.along, .depth, .height].contains($0) }
         guard let side = cornerSide(it), let span = stretch(of: it, on: side.wall) else { return [own] }
         var other = own
         other.id = UUID()
@@ -1119,19 +1172,60 @@ extension KitchenPlan {
         other.offset = span.a
         other.width = corner.length
         other.depth = corner.depth
+        other.unmeasured = corner.missing.compactMap { size -> KCornerSize? in
+            switch size {
+            case .sideAlong: return .along
+            case .sideDepth: return .depth
+            case .height: return .height
+            default: return nil
+            }
+        }
         return [own, other]
+    }
+
+    // MARK: a wall's chain of lengths
+
+    /// The lengths along a wall from one edge to the next, for the pieces in
+    /// `row`. A length nobody has measured is not known, and neither is a gap
+    /// that ends where such a length does.
+    func chain(of row: [KItem], on wall: Int) -> [KChainStep] {
+        let length = wallLength(wall)
+        var edges: Set<Double> = [0, length], loose: Set<Double> = []
+        var spans: [KChainStep] = []
+        for it in row {
+            guard let span = stretch(of: it, on: wall) else { continue }
+            let a = max(0, min(length, span.a)), b = max(0, min(length, span.b))
+            let own = it.wall == wall
+            let known = !it.missingSizes.contains(own ? .along : .sideAlong)
+            edges.formUnion([a, b])
+            spans.append(KChainStep(span: KSpan(a: a, b: b), known: known))
+            // The end in the corner is sure; the other one moves with the length.
+            let fromLeft = own ? it.corner?.atLeft ?? true : cornerSide(it)?.atItsLeft ?? true
+            if !known { loose.insert(fromLeft ? b : a) }
+        }
+        loose.subtract([0, length])
+        let marks = edges.sorted()
+        return zip(marks, marks.dropFirst()).map { a, b in
+            let pieces = spans.filter { $0.span.a == a && $0.span.b == b }
+            let known = pieces.isEmpty ? !loose.contains(a) && !loose.contains(b) : pieces.allSatisfy(\.known)
+            return KChainStep(span: KSpan(a: a, b: b), known: known)
+        }
     }
 
     // MARK: a corner cabinet in words
 
     /// For the cabinet list and the shared spreadsheet: every size, and which are missing.
     func listName(_ it: KItem) -> String {
-        guard let corner = it.corner, let w = it.wall, let side = cornerSide(it) else { return it.title }
-        func size(_ mm: Double, _ which: KCornerSize) -> String { corner.toMeasure.contains(which) ? "to be measured" : cmText(mm) }
+        let missing = it.missingSizes
+        guard let corner = it.corner, let w = it.wall, let side = cornerSide(it) else {
+            let words = missing.map { $0 == .along ? "width" : $0.rawValue }
+            return words.isEmpty ? it.title : "\(it.title), still to be measured: \(words.joined(separator: ", "))"
+        }
+        func size(_ mm: Double, _ which: KCornerSize) -> String { missing.contains(which) ? "to be measured" : cmText(mm) }
         var text = "\(it.title), one piece round the corner: \(size(it.width, .along)) along wall \(w + 1), depth \(size(it.depth, .depth)); "
             + "\(size(corner.length, .sideAlong)) along wall \(side.wall + 1), depth \(size(corner.depth, .sideDepth)); height \(size(it.height, .height)); "
         if corner.curved {
-            text += "curved front, radius " + (corner.toMeasure.contains(.curve) ? "to be measured" : corner.radius.map(cmText) ?? "to be measured")
+            text += "curved front, radius " + (missing.contains(.curve) ? "to be measured" : corner.radius.map(cmText) ?? "to be measured")
         } else {
             text += "square inside corner"
         }
@@ -1141,19 +1235,20 @@ extension KitchenPlan {
     /// For the workshop sheet, in Spanish. A size nobody gave reads "POR MEDIR", never a number to cut from.
     func cornerWorkshopNotes(_ it: KItem) -> [String] {
         guard let corner = it.corner, let w = it.wall, let side = cornerSide(it) else { return [] }
-        func size(_ mm: Double, _ which: KCornerSize) -> String { corner.toMeasure.contains(which) ? "POR MEDIR" : tallerText(mm) }
+        let missing = corner.missing
+        func size(_ mm: Double, _ which: KCornerSize) -> String { missing.contains(which) ? "POR MEDIR" : tallerText(mm) }
         var notes = ["Una sola pieza que da vuelta en la esquina de las paredes \(w + 1) y \(side.wall + 1)"
                         + (corner.curved ? ", con frente curvo" : ", con esquina interior recta"),
                      "Sobre la pared \(w + 1): \(size(it.width, .along)) desde la esquina · fondo \(size(it.depth, .depth))",
                      "Sobre la pared \(side.wall + 1): \(size(corner.length, .sideAlong)) desde la esquina · fondo \(size(corner.depth, .sideDepth))"]
         if corner.curved {
-            let given = corner.toMeasure.contains(.curve) ? nil : corner.radius
+            let given = missing.contains(.curve) ? nil : corner.radius
             let largest = cornerShape(it)?.largestRadius ?? 0
-            let depthsKnown = !corner.toMeasure.contains(.depth) && !corner.toMeasure.contains(.sideDepth)
+            let depthsKnown = !missing.contains(.depth) && !missing.contains(.sideDepth)
             notes.append("Radio de la curva: " + (given.map(tallerText) ?? "POR MEDIR" + (depthsKnown ? ", caben \(tallerText(largest)) como máximo" : "")))
         }
         notes.append("Alto: \(size(it.height, .height))")
-        notes.append((corner.toMeasure.isEmpty ? "" : "No cortar hasta tener lo que dice POR MEDIR. ") + "Medir las paredes ya terminadas antes de cortar")
+        notes.append((missing.isEmpty ? "" : "No cortar hasta tener lo que dice POR MEDIR. ") + "Medir las paredes ya terminadas antes de cortar")
         return notes
     }
 }
@@ -1327,15 +1422,18 @@ extension KitchenPlan {
     /// middle and one 20 mm in from each end.
     func frontClearance(_ it: KItem) -> Double? {
         if let shape = cornerShape(it), let w = it.wall, let side = cornerSide(it) {
-            // Both straight fronts, from the curve to the cabinet's end.
+            // Both fronts, from the curve to the cabinet's end. A curve that takes a front up
+            // whole is looked at near the cabinet's end, away from what stands on the other wall.
             var best: Double?
             for (edge, wall) in [(shape.front, w), (shape.sideFront, side.wall)] {
-                let run = edge.b - edge.a
+                let taken = simd_distance(edge.a, edge.b) < 1 && !shape.curve.isEmpty
+                let start = taken ? shape.inside : edge.a
+                let run = edge.b - start
                 let len = simd_length(run)
                 if len < 1 { continue }
                 let inset = min(20, len / 4)
-                for along in [inset, len / 2, len - inset] {
-                    if let t = clearDistance(from: edge.a + run / len * along, toward: frame(wall).normal, ignoring: it.id, ownWall: wall),
+                for along in [inset, len / 2, len - inset] where !taken || along > 100 || along == len - inset {
+                    if let t = clearDistance(from: start + run / len * along, toward: frame(wall).normal, ignoring: it.id, ownWall: wall),
                        best == nil || t < best! { best = t }
                 }
             }
@@ -1402,10 +1500,6 @@ extension KitchenPlan {
         if corner.curved, let radius = corner.radius, radius > shape.largestRadius + 0.5 {
             add(.error, "A curve of \(cmText(radius)) does not fit \(it.title): with these lengths and depths it can be \(cmText(shape.largestRadius)) at most.", [it.id])
         }
-        if !corner.toMeasure.isEmpty {
-            let many = corner.toMeasure.count
-            add(.warning, "\(it.title) has \(many) size\(many == 1 ? "" : "s") still to be measured. The workshop sheet says so instead of giving a number.", [it.id])
-        }
     }
 
     func issues() -> [KIssue] {
@@ -1427,6 +1521,10 @@ extension KitchenPlan {
 
         // Each item against its wall, the ceiling and the room.
         for it in items {
+            let many = it.missingSizes.count
+            if many > 0 {
+                add(.warning, "\(it.title) has \(many) size\(many == 1 ? "" : "s") still to be measured. The workshop sheet says so instead of giving a number.", [it.id])
+            }
             if let w = it.wall {
                 if w < 0 || w >= wallCount {
                     add(.error, "\(it.title) is on a wall that no longer exists.", [it.id])

@@ -724,10 +724,10 @@ private struct KitchenEditorBody: View {
 
     private func duplicate(_ id: UUID) {
         guard let src = plan.items.first(where: { $0.id == id }) else { return }
-        var copy = src
+        // Of a corner cabinet, the part along its own wall.
+        var copy = plan.splitCorner(src).first ?? src
         copy.id = UUID()
         copy.scanned = false
-        copy.corner = nil
         if let w = copy.wall {
             copy.offset = plan.nextFreeOffset(wall: w, width: copy.width, mount: copy.mount, height: copy.height)
         } else {
@@ -1014,10 +1014,12 @@ private struct KitchenEditorBody: View {
             HStack(spacing: 8) {
                 if case .item(let id) = selection, let it = plan.items.first(where: { $0.id == id }) {
                     Text(it.title).font(.footnote.weight(.semibold)).lineLimit(1)
-                    Button { turn(id, -90) } label: { Image(systemName: "rotate.left") }
-                    Button { turn(id, -15) } label: { Text("−15°") }
-                    Button { turn(id, 15) } label: { Text("+15°") }
-                    Button { turn(id, 90) } label: { Image(systemName: "rotate.right") }
+                    if it.corner == nil {
+                        Button { turn(id, -90) } label: { Image(systemName: "rotate.left") }
+                        Button { turn(id, -15) } label: { Text("−15°") }
+                        Button { turn(id, 15) } label: { Text("+15°") }
+                        Button { turn(id, 90) } label: { Image(systemName: "rotate.right") }
+                    }
                     Button("Details") { editing = .item(id) }
                 }
                 Spacer()
@@ -1324,6 +1326,9 @@ private struct ItemSheet: View {
                         ? "These are the sizes the store's page publishes. Pages are sometimes wrong; check the box or the spec sheet."
                         : "Starting sizes are common ones, not a particular product. Type the real cabinet or appliance size."))
             }
+            if it.wrappedValue.corner == nil, it.wrappedValue.unmeasured != nil {
+                MeasuredSection(item: it)
+            }
             Section {
                 Button("Delete", role: .destructive) {
                     plan.items.removeAll { $0.id == id }
@@ -1361,6 +1366,31 @@ private struct ItemSheet: View {
     }
 }
 
+/// For a cabinet that was part of a corner cabinet: which of its sizes still have to be measured.
+private struct MeasuredSection: View {
+    @Binding var item: KItem
+
+    private func measured(_ size: KCornerSize) -> Binding<Bool> {
+        Binding(get: { item.unmeasured?.contains(size) != true },
+                set: { yes in
+                    item.unmeasured?.removeAll { $0 == size }
+                    if !yes { item.unmeasured?.append(size) }
+                })
+    }
+
+    var body: some View {
+        Section {
+            Toggle("Width", isOn: measured(.along))
+            Toggle("Depth", isOn: measured(.depth))
+            Toggle("Height", isOn: measured(.height))
+        } header: {
+            Text("Measured")
+        } footer: {
+            Text("Switch one on once you have measured it. Until then the workshop sheet says POR MEDIR instead of a number, so nobody cuts from a guess.")
+        }
+    }
+}
+
 /// A corner cabinet's own sizes, and which of them still have to be measured.
 private struct CornerSection: View {
     @Binding var plan: KitchenPlan
@@ -1383,7 +1413,7 @@ private struct CornerSection: View {
     }
 
     private func measured(_ size: KCornerSize) -> Binding<Bool> {
-        Binding(get: { !(item.corner?.toMeasure.contains(size) ?? false) },
+        Binding(get: { !(item.corner?.missing.contains(size) ?? false) },
                 set: { yes in
                     item.corner?.toMeasure.removeAll { $0 == size }
                     if !yes { item.corner?.toMeasure.append(size) }
@@ -1403,7 +1433,10 @@ private struct CornerSection: View {
             if corner.wrappedValue.curved {
                 NumberField(label: label(.curve, own, side), value: Binding(
                     get: { item.corner?.radius ?? 0 },
-                    set: { item.corner?.radius = $0 > 0 ? $0 : nil }))
+                    set: { new in
+                        item.corner?.radius = new > 0 ? new : nil
+                        if new <= 0, item.corner?.toMeasure.contains(.curve) == false { item.corner?.toMeasure.append(.curve) }
+                    }))
             }
         } header: {
             Text("One piece in the corner of walls \(own) and \(side)")
