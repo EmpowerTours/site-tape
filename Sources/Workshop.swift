@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import simd
 
 // MARK: reading a product's box
 
@@ -401,9 +402,10 @@ enum WorkshopSheet {
             let known = !corner.toMeasure.contains(which)
             let mid = pt((a + b) / 2), inner = pt(middle)
             // Outside the cabinet: away from its middle, square to the edge.
-            let along = P2(Double(pt(b).x - pt(a).x), Double(pt(b).y - pt(a).y))
+            let along = b - a
+            let toMiddle = P2(Double(inner.x - mid.x), Double(inner.y - mid.y))
             var away = P2(-along.y, along.x) / max(simd_length(along), 1e-6)
-            if away.x * Double(inner.x - mid.x) + away.y * Double(inner.y - mid.y) > 0 { away = -away }
+            if simd_dot(away, toMiddle) > 0 { away = P2(-away.x, -away.y) }
             write("\(what): " + (known ? tallerText(mm) : "POR MEDIR"),
                   at: CGPoint(x: mid.x + CGFloat(away.x) * off, y: mid.y + CGFloat(away.y) * off),
                   size: 10, bold: true, colour: known ? .black : .red, centred: true)
