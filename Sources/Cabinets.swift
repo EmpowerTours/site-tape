@@ -186,7 +186,7 @@ struct KSize: Equatable {
     func text(_ missing: [KCornerSize]) -> String {
         if isKnown(missing) { return tallerCm(mm) }
         if missing.contains(where: { after.contains($0) }) { return "POR MEDIR" }
-        var out = "", left = rest
+        var plus: [String] = [], minus: [String] = [], left = rest
         for which in KCornerSize.allCases {
             guard let k = share[which] else { continue }
             guard missing.contains(which) else {
@@ -199,9 +199,12 @@ struct KSize: Equatable {
                 let under = 1 / size
                 term = abs(under - under.rounded()) < 1e-6 ? "\(term)/\(Int(under.rounded()))" : String(format: "%.2f", size) + " × " + term
             }
-            out += out.isEmpty ? (k < 0 ? "−" + term : term) : (k < 0 ? " − " : " + ") + term
+            if k < 0 { minus.append(term) } else { plus.append(term) }
         }
-        if abs(left) >= 0.5 { out += (left < 0 ? " − " : " + ") + tallerCm(abs(left)) }
+        // What is added goes first, so it reads "49.2 − R/2" and not "−R/2 + 49.2".
+        if left >= 0.5 { plus.append(tallerCm(left)) } else if left <= -0.5 { minus.append(tallerCm(-left)) }
+        var out = plus.joined(separator: " + ")
+        for term in minus { out += out.isEmpty ? "−" + term : " − " + term }
         return out
     }
 }
@@ -331,7 +334,7 @@ struct KCabinet: Equatable {
     var notes: [String] = []
     var missing: [KCornerSize]
     var style: KCabinetStyle
-    /// Whole width, depth and height. A corner cabinet: along its own wall, and of the part there.
+    /// Whole width, height and depth, as x, y and z are. A corner cabinet: along its own wall, and of the part there.
     var size: SIMD3<Double>
     /// A corner cabinet's part along the other wall: how long and how deep.
     var side: P2? = nil
@@ -460,7 +463,7 @@ extension KCabinet {
         return n
     }
 
-    private static let banded = "todos"
+    private static let banded = "4 cantos"
 
     // MARK: along one wall
 
@@ -475,7 +478,7 @@ extension KCabinet {
         guard w.isFinite, d.isFinite, h.isFinite, w < 6000, h < 4000, d < 2000 else { return nil }
 
         var b = KBuilder(s)
-        var c = KCabinet(missing: it.missingSizes, style: s, size: SIMD3(w, d, h), bottom: y0, top: y1)
+        var c = KCabinet(missing: it.missingSizes, style: s, size: SIMD3(w, h, d), bottom: y0, top: y1)
         // A strip that closes a gap.
         if it.kind == .filler, w >= 10, w < 150, y1 - y0 > 100, d > 100 {
             b.put(.strip, "Ajuste (tira)", along: (0, w), up: (y0, y1 - 3), out: (d - s.front, d), BH - 3, W, s.front, .front, edges: "2 largos", note: "cortar en obra a la medida real del hueco")
@@ -660,7 +663,7 @@ extension KCabinet {
         let lead = hasDoors[0] && hasDoors[1] && r < KCabinetStyle.cornerClear ? KSize(KCabinetStyle.cornerClear) - R : KSize(0)
 
         var b = KBuilder(s, mirror: corner.atLeft ? nil : it.width)
-        var c = KCabinet(missing: corner.missing, style: s, size: SIMD3(it.width, it.depth, it.height), side: P2(corner.length, corner.depth),
+        var c = KCabinet(missing: corner.missing, style: s, size: SIMD3(it.width, it.height, it.depth), side: P2(corner.length, corner.depth),
                          atLeft: corner.atLeft, bottom: y0, top: y1)
         /// Along each part from the corner: where the box's front line is on the other part, where the curve ends.
         let box = [deep[0].mm - D, deep[1].mm - D]
@@ -914,6 +917,15 @@ extension KCabinet {
         return high > 0.7 ? 0.45 : high > 0.35 ? 0.75 : 1
     }
 
+    /// Whether a door is tall enough for an upright bar.
+    private func hasBar(_ p: KPanel) -> Bool { p.hi.y - p.lo.y > KCabinetStyle.handleLength + 120 }
+
+    /// Where a door's bar starts: high on a floor cabinet's door, low on a hung one's.
+    private func barLow(_ p: KPanel) -> Double {
+        let long = KCabinetStyle.handleLength
+        return p.hi.y - p.lo.y > 1200 ? p.lo.y + 800 : bottom > 0 || p.lo.y > 0 ? p.hi.y - 60 - long : p.lo.y + 60
+    }
+
     /// A bar on a door's free side, or across a drawer. Its two ends in the item's own frame, before anything opens.
     private func handle(of p: KPanel, open: Double) -> [KPart] {
         guard p.role == .door || p.role == .drawerFront, let move = p.move else { return [] }
@@ -922,10 +934,8 @@ extension KCabinet {
         var parts: [KPart] = []
         switch move {
         case .swing(_, let along, let out):
-            guard p.hi.y - p.lo.y > long + 120 else { return [] }
-            // High on a floor cabinet's door, low on a hung one's.
-            let high = p.hi.y - p.lo.y
-            let low = high > 1200 ? p.lo.y + 800 : bottom > 0 || p.lo.y > 0 ? p.hi.y - 60 - long : p.lo.y + 60
+            guard hasBar(p) else { return [] }
+            let low = barLow(p)
             guard p.outline.isEmpty, let at = KCabinet.handleSpot(p) else { return [] }
             let a = open * Double.pi / 2
             func placed(_ x: Double, _ z: Double) -> P2 {
@@ -1027,6 +1037,10 @@ extension KCabinet {
                 let h = across(arm, SIMD3(hinge.x, 0, hinge.y)), left = abs(h - r[0].x) < abs(h - r[1].x)
                 let near = left ? r[0].x : r[1].x, far = left ? r[1].x : r[0].x
                 d.shapes.append(.init(points: [P2(far, p.lo.y), P2(near, (p.lo.y + p.hi.y) / 2), P2(far, p.hi.y)], closed: false, look: .hidden))
+                if style.handle == .bar, hasBar(p), let at = KCabinet.handleSpot(p) {
+                    let x = near + (far > near ? at.along : -at.along), low = barLow(p)
+                    d.shapes.append(.init(points: [P2(x, low), P2(x, low + KCabinetStyle.handleLength)], closed: false, look: .front))
+                }
             }
         }
         if panels.allSatisfy({ !$0.role.isFront }) {
@@ -1675,7 +1689,7 @@ extension KitchenPlan {
                 "Zoclo de \(tallerCm(s.kickHeight)) cm de alto, remetido \(tallerCm(s.kickRecess)) cm, sobre patas niveladoras",
                 "Cubierta de \(tallerCm(s.worktop)) cm de grueso que vuela \(tallerCm(s.overhang)) cm; material por definir",
                 "Bisagras de cazoleta de 35 mm: centro a 2.2 cm del canto y a 10 cm de los extremos de la puerta, o como pida la bisagra que se compre",
-                s.handle == .bar ? "Jaladeras de barra de 16 cm" : "Sin jaladeras: tirador en el canto o de empujar",
+                s.handle == .bar ? "Jaladeras de barra de 16 cm entre extremos: paradas, a 4.5 cm del canto que abre y a 6 cm de la orilla de arriba de la puerta (de la de abajo en muebles colgados)" : "Sin jaladeras: tirador en el canto o de empujar",
                 "Las medidas de la lista de corte son de la pieza terminada, con su cubrecanto: descontar el grueso del canto al cortar"]
     }
 }

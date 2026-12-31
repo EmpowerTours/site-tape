@@ -1709,13 +1709,33 @@ func boardFaults(_ c: KCabinet) -> [String] {
     }
     return out
 }
+/// What is wrong with a cabinet's drawings: a number that is not the length it stands beside, a whole size that is not there, or a board past the edges.
+func drawingFaults(_ c: KCabinet, _ it: KItem) -> [String] {
+    var out: [String] = [], drawings = [(c.topDrawing(), "top")]
+    for arm in 0..<(c.isCorner ? 2 : 1) {
+        drawings += [(c.frontDrawing(arm), "front \(arm)"), (c.insideDrawing(arm), "inside \(arm)"), (c.sideDrawing(arm), "side \(arm)")]
+        let whole = tallerCm(it.height), deep = tallerCm(arm == 0 ? it.depth : it.corner?.depth ?? 0), long = tallerCm(arm == 0 ? it.width : it.corner?.length ?? 0)
+        let front = c.frontDrawing(arm).dims.filter { $0.known }.map(\.text)
+        if !c.missing.contains(.height), !front.contains(whole) { out.append("front \(arm) has no height \(whole)") }
+        if !c.missing.contains(arm == 0 ? .along : .sideAlong), !front.contains(long) { out.append("front \(arm) has no width \(long)") }
+        if !c.missing.contains(arm == 0 ? .depth : .sideDepth), !c.sideDrawing(arm).dims.contains(where: { $0.text == deep }) { out.append("side \(arm) has no depth \(deep)") }
+    }
+    for (d, name) in drawings + c.shapedDrawings.map({ ($0, $0.title) }) {
+        for m in d.dims where m.known {
+            guard let said = m.text.split(separator: " ").compactMap({ Double($0) }).first else { out.append("\(name): \(m.text) is no number"); continue }
+            if abs(said * 10 - simd_distance(m.a, m.b)) > 0.51 { out.append("\(name): \(m.text) stands beside \(simd_distance(m.a, m.b))") }
+        }
+        if !name.hasPrefix("top"), d.shapes.contains(where: { $0.look != .wall && $0.look != .hidden && $0.points.contains { $0.y > max(it.height, it.width, it.corner?.length ?? 0) + 0.01 } }) { out.append("\(name): something is past the cabinet") }
+    }
+    return out
+}
 func boards(_ c: KCabinet?, _ role: KPanel.Role) -> [KPanel] { c?.panels.filter { $0.role == role } ?? [] }
 
 // A size and the sum behind it.
 let bHigh = KSize(.height, 900), bRun = (KSize(.sideAlong, 1600) - KSize(.depth, 600) - KSize(.curve, 90)) * 0.5 - 3
 expect("sizes: a known one is a number", (bHigh - 140).text([]) == "76", true)
 expect("sizes: a missing one is a sum to finish on site", (bHigh - 140).text([.height]) == "H − 14", true)
-expect("sizes: only what is missing stays a letter", bRun.text([.curve]) == "−R/2 + 49.7" && bRun.text([.sideAlong, .depth, .curve]) == "−FA/2 + B/2 − R/2 − 0.3", true)
+expect("sizes: only what is missing stays a letter", bRun.text([.curve]) == "49.7 − R/2" && bRun.text([.sideAlong, .depth, .curve]) == "B/2 − FA/2 − R/2 − 0.3", true)
 expect("sizes: a size that does not hang on it is known", bRun.isKnown([.height]) && !bRun.isKnown([.curve]), true)
 expect("sizes: what cancels out is not missing", (bHigh - bHigh + 20).isKnown([.height]), true)
 
@@ -1746,7 +1766,7 @@ for kind in KItemKind.allCases where kind.isCabinetry {
                     it.build = KCabinetBuild(front: front, doors: doors, shelves: doors == 3 ? 3 : nil)
                     guard let c = KCabinet.plain(it, style: KCabinetStyle(), hinge: .right) else { continue }
                     bBuilt += 1
-                    for f in boardFaults(c) where bFaults.count < 12 { bFaults.append("\(kind.rawValue) \(front.rawValue) \(width) x \(depth) x \(height): \(f)") }
+                    for f in boardFaults(c) + (depth == 350 ? drawingFaults(c, it) : []) where bFaults.count < 12 { bFaults.append("\(kind.rawValue) \(front.rawValue) \(width) x \(depth) x \(height): \(f)") }
                     // Doors and the gaps between them fill the front.
                     let wide = c.doors.map { $0.width.mm + 3 }.reduce(0, +)
                     if !c.doors.isEmpty, abs(wide - width) > 0.01, bFaults.count < 12 { bFaults.append("\(kind.rawValue) \(width): doors add up to \(wide)") }
@@ -1771,9 +1791,10 @@ for left in [true, false] {
         for (radius, curved) in [(nil, true), (89, true), (30, true), (250, true), (440, true), (nil, false)] as [(Double?, Bool)] {
             for front in [nil, .drawers, .open] as [KFront?] {
                 for hang in [[true, true], [false, false]] {
-                    guard let c = KCabinet.cornered(bCorner(a, fa, b, fb, radius: radius, curved: curved, left: left, front: front), style: KCabinetStyle(), hangAtEnd: hang) else { continue }
+                    let it = bCorner(a, fa, b, fb, radius: radius, curved: curved, left: left, front: front)
+                    guard let c = KCabinet.cornered(it, style: KCabinetStyle(), hangAtEnd: hang) else { continue }
                     bBuilt += 1
-                    for f in boardFaults(c) where bFaults.count < 12 { bFaults.append("\(a) x \(b), radius \(radius ?? -1) \(curved), left \(left), \(front?.rawValue ?? "usual"): \(f)") }
+                    for f in boardFaults(c) + drawingFaults(c, it) where bFaults.count < 12 { bFaults.append("\(a) x \(b), radius \(radius ?? -1) \(curved), left \(left), \(front?.rawValue ?? "usual"): \(f)") }
                 }
             }
         }
@@ -1849,6 +1870,7 @@ if let saved = bKitchen(), let bSink = saved.items.first(where: { $0.kind == .si
         for it in plan.items where it.kind.isCabinetry && it.product == nil {
             guard let c = plan.cabinet(it) else { expect("room: \(it.title) is built", false, true); continue }
             expect("room: \(it.title), no board out of place \(boardFaults(c))", boardFaults(c).isEmpty, true)
+            expect("room: \(it.title), every number on its drawings is the length beside it \(drawingFaults(c, it))", drawingFaults(c, it).isEmpty, true)
             expect("room: \(it.title), every size is a number", c.cutList.allSatisfy(\.known), true)
             expect("room: \(it.title) has doors", c.doors.isEmpty, false)
             for door in c.doors { expectD("room: a door of \(it.title) opens all the way", plan.opens(door, of: c, it), 90) }
