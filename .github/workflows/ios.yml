@@ -21,8 +21,7 @@ jobs:
           xcrun simctl spawn "$ID" "$RUNNER_TEMP/two" "$RUNNER_TEMP/out"
           [ -x "$RUNNER_TEMP/three" ] && xcrun simctl spawn "$ID" "$RUNNER_TEMP/three" "$RUNNER_TEMP/out" || true
           ls -la "$RUNNER_TEMP/out"
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: shots
-          path: ${{ runner.temp }}/out
+      - name: Print the pictures
+        run: |
+          cd "$RUNNER_TEMP/out"
+          for f in *; do echo "@@BEGIN $f"; base64 -b 4000 -i "$f"; echo "@@END $f"; done

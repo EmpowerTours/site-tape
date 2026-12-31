@@ -29,12 +29,12 @@ MainActor.assumeIsolated {
     for (name, p) in [("drawing", drawing), ("plan", plan)] {
         let r = ImageRenderer(content: KitchenPlanCanvas(plan: p, selected: nil, flagged: [], dark: true, zoom: 1, pan: .zero)
             .frame(width: 420, height: 330).background(Color(white: 0.17)))
-        r.scale = 3
+        r.scale = 2
         save(r.uiImage, name + ".png")
     }
     for w in 1...2 {
         let r = ImageRenderer(content: WallElevationCanvas(plan: plan, wall: w, selected: nil, flagged: []).frame(width: 420, height: 330).background(Color(white: 0.17)))
-        r.scale = 3
+        r.scale = 2
         save(r.uiImage, "wall\(w + 1).png")
     }
 }
@@ -44,5 +44,5 @@ try! FileManager.default.copyItem(at: pdf, to: URL(fileURLWithPath: out + "/shee
 print("wrote sheet")
 #if THREED
 let views = [GuideView(id: 0, label: "", said: "", eye: start + across * 300 + down * 3600, target: start + across * 2300 + down * 500)]
-for (i, v) in views.enumerated() { save(Room3DView.guide(plan: plan, from: v), "room\(i).png") }
+print("3D"); for (i, v) in views.enumerated() { save(Room3DView.guide(plan: plan, from: v), "room\(i).png") }
 #endif
