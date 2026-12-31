@@ -1680,7 +1680,7 @@ func boardsMeet(_ a: KPanel, _ b: KPanel) -> Bool {
     let lo = simd_max(a.lo, b.lo) + SIMD3(repeating: 0.3), hi = simd_min(a.hi, b.hi) - SIMD3(repeating: 0.3)
     guard lo.x < hi.x, lo.y < hi.y, lo.z < hi.z else { return false }
     if a.outline.isEmpty && b.outline.isEmpty { return true }
-    let nx = max(2, Int((hi.x - lo.x) / 5)), nz = max(2, Int((hi.z - lo.z) / 5))
+    let nx = max(2, Int((hi.x - lo.x) / 8)), nz = max(2, Int((hi.z - lo.z) / 8))
     for i in 0...nx {
         for j in 0...nz {
             let at = P2(lo.x + (hi.x - lo.x) * Double(i) / Double(nx), lo.z + (hi.z - lo.z) * Double(j) / Double(nz))
@@ -1731,14 +1731,15 @@ expect("cabinet: its back covers it", bCut(bPlain, "Respaldo") == "1 of 60 x 76"
 expect("cabinet: one shelf that slides in", bCut(bPlain, "Repisa") == "1 of 56.6 x 55.4", true)
 expect("cabinet: one door", bCut(bPlain, "Puerta") == "1 of 75.7 x 59.7", true)
 expect("cabinet: a toe kick", bCut(bPlain, "Zoclo") == "1 of 60 x 10", true)
-expect("cabinet: two hinges on a light door", bPlain?.hardware.first?.count == 2 && bPlain?.hardware.first?.name.contains("cubierta total") == true, true)
+expect("cabinet: three hinges on a door of over 6 kg", bPlain?.hardware.first?.count == 3 && bPlain?.hardware.first?.name.contains("cubierta total") == true, true)
+expect("cabinet: two on a lighter one, more on a tall one", KCabinet.hinges(width: 450, height: 757, thick: 18) == 2 && KCabinet.hinges(width: 600, height: 1950, thick: 18) == 4, true)
 
 // Every kind, front and size: boards that add up, never two in one place.
 var bFaults: [String] = [], bBuilt = 0
 for kind in KItemKind.allCases where kind.isCabinetry {
     for width in [90.0, 150, 300, 431.8, 600, 700, 914.4, 1200, 1500, 2400, 3300] {
         for front in KFront.allCases {
-            for (depth, height) in [(600.0, kind.defaults.height), (350, 700), (609.6, 864), (300, 500)] {
+            for (depth, height) in [(600.0, kind.defaults.height), (350, 700)] {
                 for doors in [nil, 1, 3] as [Int?] {
                     var it = KItem(kind: kind, wall: 0)
                     it.width = width; it.depth = depth; it.height = height

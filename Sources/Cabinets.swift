@@ -666,6 +666,8 @@ extension KCabinet {
         let box = [deep[0].mm - D, deep[1].mm - D]
         let bend = [deep[1].mm + r, deep[0].mm + r]
         let centre = P2(deep[1].mm + r, deep[0].mm + r)
+        // Fine enough that a large curve's straight steps stay within a fraction of a millimetre of it.
+        let steps = max(16, min(96, Int(r / 20)))
 
         /// The edge at the inside corner of a level board that stays `set` behind the box's front: an arc about the curve's own
         /// centre, or a square corner. From the first part's front line to the second's, cut off where the board ends.
@@ -674,8 +676,8 @@ extension KCabinet {
             guard r > 0.5 else { return [P2(u, v)] }
             let q = r + D + set
             var points: [P2] = []
-            for k in 0...12 {
-                let a = Double.pi * 1.5 - Double(k) / 12 * Double.pi / 2
+            for k in 0...steps {
+                let a = Double.pi * 1.5 - Double(k) / Double(steps) * Double.pi / 2
                 points.append(centre + P2(cos(a), sin(a)) * q)
             }
             // Where the arc runs past the board's own end it is cut there.
@@ -731,11 +733,11 @@ extension KCabinet {
         if curved {
             var strip: [P2] = []
             for (k, q) in [(0, r), (1, r + s.front)] {
-                let steps = (0...16).map { n -> P2 in
-                    let a = Double.pi * 1.5 - Double(n) / 16 * Double.pi / 2
+                let arc = (0...steps).map { n -> P2 in
+                    let a = Double.pi * 1.5 - Double(n) / Double(steps) * Double.pi / 2
                     return centre + P2(cos(a), sin(a)) * q
                 }
-                strip += k == 0 ? steps : steps.reversed()
+                strip += k == 0 ? arc : arc.reversed()
             }
             let sweep = R * (Double.pi / 2), sweepBack = (R + s.front) * (Double.pi / 2)
             let said = "cara cóncava con radio \(R.text(c.missing)); desarrollo \(sweep.text(c.missing)) por la cara y \(sweepBack.text(c.missing)) por atrás"
@@ -1168,7 +1170,7 @@ extension KCabinet {
             d.dims.append(.init(a: P2(X(size.x), 0), b: P2(X(size.x), size.z), text: "FA = \(FA.1 ? FA.0 : "POR MEDIR")", known: FA.1, off: -1.2 * s))
             d.dims.append(.init(a: P2(min(X(0), X(side.y)), side.x), b: P2(max(X(0), X(side.y)), side.x), text: "FB = \(FB.1 ? FB.0 : "POR MEDIR")", known: FB.1, off: 1.2))
             if let curve = panels.first(where: { $0.role == .curve || ($0.role == .door && !$0.outline.isEmpty) }), !curve.outline.isEmpty {
-                let R = own(.curve, curve.width.mm / (Double.pi / 2)), middle = curve.outline[8]
+                let R = own(.curve, curve.width.mm / (Double.pi / 2)), middle = curve.outline[curve.outline.count / 4]
                 d.notes.append(.init(at: middle + P2(150 * s, 90), text: R.1 ? "R = \(R.0)" : R.0, known: R.1))
             }
             // Where the uprights stand, from the corner, and the doors.
@@ -1244,7 +1246,7 @@ extension KitchenPlan {
             guard let first = KCabinet.cornered(it, style: style) else { return nil }
             let hang = (0..<2).map { arm -> Bool in
                 guard let door = first.lastDoor(arm: arm) else { return true }
-                return opens(door, of: first, it) >= 85
+                return opens(door, of: first, it) >= 85 && !isBesideDeeper(it, arm: arm)
             }
             return hang.contains(false) ? KCabinet.cornered(it, style: style, hangAtEnd: hang) : first
         }
@@ -1258,6 +1260,20 @@ extension KitchenPlan {
         // Both open: the handle goes on the side of what stands out, so the open door is away from it.
         let out = standingOut(beside: it)
         return out.left > out.right + 5 ? other : one
+    }
+
+    /// Whether something at the far end of a corner cabinet's front stands out past it, as a fridge does: a door
+    /// hung there would open flat against it.
+    private func isBesideDeeper(_ it: KItem, arm: Int) -> Bool {
+        guard let corner = it.corner, let own = it.wall, let side = cornerSide(it) else { return false }
+        let wall = arm == 0 ? own : side.wall, deep = arm == 0 ? it.depth : corner.depth
+        guard let span = stretch(of: it, on: wall) else { return false }
+        let atRight = arm == 0 ? corner.atLeft : side.atItsLeft, end = atRight ? span.b : span.a
+        return items.contains { other in
+            guard other.id != it.id, other.wall == wall, other.corner == nil, other.mount < it.top - 1, it.mount < other.top - 1 else { return false }
+            let near = atRight ? other.offset - end : end - other.offset - other.width
+            return abs(near) < Self.widestFiller && other.gap + (other.own?.depthWithHandlesMM ?? other.depth) > deep + 20
+        }
     }
 
     /// How far what stands at each side of an item reaches past its front.
