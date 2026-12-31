@@ -29,100 +29,7 @@ enum BoxService {
     }
 }
 
-/// Photograph the box of something already bought; the AI reads its
-/// measurements and it goes into the room at that size.
-struct BoxScreen: View {
-    let onAdd: (KItem) -> Void
-    @Environment(\.dismiss) private var dismiss
-    @State private var image: UIImage?
-    @State private var reading: BoxReading?
-    @State private var busy = false
-    @State private var problem: String?
-
-    private func cm(_ mm: Double) -> String { mm > 0 ? cmText(mm) : "not printed" }
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    PhotoSource(image: $image)
-                } footer: {
-                    Text("Photograph the side of the box that shows the measurements, straight on and in good light.")
-                }
-                Section {
-                    Button {
-                        read()
-                    } label: {
-                        Label(reading == nil ? "Read the box" : "Read it again", systemImage: "text.viewfinder")
-                    }
-                    .disabled(image == nil || busy)
-                    if busy {
-                        HStack(spacing: 10) {
-                            ProgressView()
-                            Text("Reading the measurements")
-                        }
-                    }
-                    if let problem {
-                        Text(problem).foregroundStyle(.red)
-                    }
-                }
-                if let reading {
-                    let item = KItem(box: reading, wall: nil)
-                    Section {
-                        LabeledContent("What it is", value: reading.name.isEmpty ? item.kind.label : reading.name)
-                        if !reading.brand.isEmpty { LabeledContent("Brand", value: reading.brand) }
-                        if !reading.model.isEmpty { LabeledContent("Model", value: reading.model) }
-                        LabeledContent("Width", value: cm(reading.width))
-                        LabeledContent("Depth", value: cm(reading.depth))
-                        LabeledContent("Height", value: cm(reading.height))
-                        if reading.minBase > 0 { LabeledContent("Needs a cabinet at least", value: cmText(reading.minBase)) }
-                        if !reading.mounting.isEmpty { LabeledContent("Fitting", value: reading.mounting) }
-                        ForEach(reading.notes, id: \.self) { Text($0).font(.footnote).foregroundStyle(.secondary) }
-                    } header: {
-                        Text("Read from the box")
-                    } footer: {
-                        Text("Check these against the box. Only what is printed is used; nothing is estimated.")
-                    }
-                    Section {
-                        Button {
-                            onAdd(item)
-                            dismiss()
-                        } label: {
-                            Label("Add it to the room", systemImage: "plus")
-                        }
-                    } footer: {
-                        if item.kind == .sink || item.kind == .cooktop {
-                            Text("It goes in as the cabinet that carries it, \(cmText(item.width)) wide. A generated design keeps it and builds the other cabinets around it.")
-                        } else {
-                            Text("It goes in at its printed size. A generated design keeps it and builds the cabinets around it.")
-                        }
-                    }
-                }
-            }
-            .navigationTitle("Read a product's box")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
-            }
-        }
-    }
-
-    private func read() {
-        guard let image else { return }
-        busy = true
-        problem = nil
-        Task { @MainActor in
-            do {
-                reading = try await BoxService.read(image: image)
-            } catch {
-                problem = error.localizedDescription
-            }
-            busy = false
-        }
-    }
-}
-
-/// The item sheet's section for a piece that was read from its box.
+/// The item sheet's section for something the person owns.
 struct OwnPieceSection: View {
     let own: KOwnPiece
 
@@ -131,14 +38,28 @@ struct OwnPieceSection: View {
             if !own.brand.isEmpty { LabeledContent("Brand", value: own.brand) }
             if !own.model.isEmpty { LabeledContent("Model", value: own.model) }
             if own.widthMM > 0, own.depthMM > 0 {
-                LabeledContent("Its own size", value: "\(cmText(own.widthMM)) × \(cmText(own.depthMM))")
+                LabeledContent("Its own size", value: "\(cmText(own.widthMM)) × \(cmText(own.depthMM))" + (own.heightMM > 0 ? " × \(cmText(own.heightMM))" : ""))
+                ForEach(whence, id: \.self) { Text($0).font(.footnote).foregroundStyle(.secondary) }
             }
+            if let whole = own.depthWithHandlesMM { LabeledContent("Depth with handles", value: cmText(whole)) }
             if own.minBaseMM > 0 { LabeledContent("Needs a cabinet at least", value: cmText(own.minBaseMM)) }
             if !own.mounting.isEmpty { LabeledContent("Fitting", value: own.mounting) }
             ForEach(own.notes, id: \.self) { Text($0).font(.footnote).foregroundStyle(.secondary) }
+            if let url = own.url, let link = URL(string: url), link.scheme == "https" {
+                Link(destination: link) { Label("Open the page its sizes came from", systemImage: "safari") }
+            }
         } header: {
-            Text("Already bought, read from its box")
+            Text("Already bought")
+        } footer: {
+            if let source = own.source { Text(source + ".") }
         }
+    }
+
+    /// Where the sizes came from: one line when it is the same for all three.
+    private var whence: [String] {
+        guard let w = own.widthFrom, let d = own.depthFrom, let h = own.heightFrom else { return [] }
+        if w == d, d == h { return ["Its sizes are \(w.label)"] }
+        return ["Width: \(w.label)", "Depth: \(d.label)", "Height: \(h.label)"]
     }
 }
 

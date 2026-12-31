@@ -56,6 +56,17 @@ More stores: `tools/liverpool_catalog.py` (appliances, national price, no per-st
 `Sources/Catalog/liverpool-guerrero.json` and `interceramic-tiles.json`. Interceramic's fixtures are not read:
 their sizes are published only inside PDF sheets.
 
+Something already bought ("Something I own" in Add, or in an item's own sheet): photograph the label, the box
+or the product, or type its model. The phone reads the words and bar codes itself (`LabelScanner`, Apple's Vision,
+nothing is sent), and `LabelReader` matches them against `Sources/Catalog/known-products.json` (products whose
+makers' pages or boxes were read by hand) and then the store lists. The person sees the product in its shape with
+each size and where it came from (printed, maker, store, typed, estimated), corrects it, and it takes the place of
+the item drawn for it. Fridges, stoves, hobs, sinks, hoods, washers, dishwashers and microwaves are then drawn in
+the 3D view from that model's features at its exact size (`KItem.productParts` in `Sources/OwnProducts.swift`,
+`Sources/ProductShapes3D.swift`): doors, handles, dispenser, burners, dials, bowls. They are the app's own
+drawings, so logos and fine curves are missing. For a model in none of the lists, "Look it up online" asks the
+server's `/read-product` (asbuilt repository), and `/read-box` where the server does not have that yet.
+
 Product catalogue: `tools/hd_catalog.py` reads The Home Depot México's public product search for
 its two Acapulco stores and writes `Sources/Catalog/homedepot-acapulco.json` (bundled in the app):
 tubs, shower enclosures, toilets, vanities, sinks, stoves, cooktops, hoods, fridges and washers

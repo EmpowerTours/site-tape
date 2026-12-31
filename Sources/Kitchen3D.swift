@@ -96,8 +96,8 @@ extension KitchenPlan {
 }
 
 /// The room in 3D: floor, walls with their door and window openings cut out,
-/// and every item at its real size and height. Toilets, tubs and showers are
-/// built in their own shape, and a product whose 3D model has been made is shown as that
+/// and every item at its real size and height. Toilets, tubs, showers and known
+/// appliances are built in their own shape, and a product whose 3D model has been made is shown as that
 /// model. Drag to orbit, pinch to zoom, two fingers to pan, tap an item to open it.
 struct Room3DView: UIViewRepresentable {
     let plan: KitchenPlan
@@ -807,6 +807,16 @@ struct Room3DView: UIViewRepresentable {
                     c.world.addChildNode(group)
                     continue
                 }
+            }
+
+            // A known product in its own shape. The to-scale guide keeps plain boxes: its picture copies the real photo.
+            if !solid, let parts = it.productParts {
+                let group = frame()
+                for node in ProductShapes.nodes(parts, finish: it.look?.finish ?? .steel, side: side, picked: isPicked) {
+                    group.addChildNode(node)
+                }
+                c.world.addChildNode(group)
+                continue
             }
 
             if !modern, it.kind == .niche {
