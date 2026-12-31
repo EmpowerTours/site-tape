@@ -1153,7 +1153,7 @@ extension KCabinet {
         if size.y - top > 1 {
             d.dims.append(.init(a: P2(deep, size.y), b: P2(deep + style.overhang, size.y), text: tallerCm(style.overhang), off: -1))
         }
-        if bottom > 0 { d.notes.append(.init(at: P2(deep - style.kickRecess, bottom / 2), text: "zoclo a \(tallerCm(style.kickRecess))")) }
+        if bottom > 0 { d.notes.append(.init(at: P2(deep * 0.42, bottom / 2), text: "zoclo remetido \(tallerCm(style.kickRecess))")) }
         return d
     }
 
