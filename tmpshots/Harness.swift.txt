@@ -1,0 +1,108 @@
+import SwiftUI
+import UIKit
+import SceneKit
+import simd
+
+/// Temporary: opens one screen of the app, or writes pictures, for a look at it on a simulator.
+enum Shots {
+    static let env = ProcessInfo.processInfo.environment
+    static let out = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    static func save(_ image: UIImage?, _ name: String) {
+        guard let d = image?.pngData() else { print("no \(name)"); return }
+        try? d.write(to: out.appendingPathComponent(name))
+    }
+    static func known(_ typed: String) -> ProductFinding { ProductShelf.shared.find(typed: typed).first?.finding ?? ProductFinding() }
+    static let start = P2(0, 0)
+    static let turn = 38.6 * Double.pi / 180
+    static let across = P2(cos(turn), sin(turn)), down = P2(-sin(turn), cos(turn))
+    /// As the app saved it: 21 in and 32 in.
+    static let saved: KitchenPlan = {
+        func wall(_ d: String, _ mm: Double, _ m: Bool = true) -> SketchWall { SketchWall(direction: d, length: mm, measured: m) }
+        let reading = SketchReading(roomType: "kitchen",
+            walls: [wall("right", 2839), wall("down", 2563), wall("up", 1708, false)], openings: [],
+            items: [SketchItem(kind: "stove", label: "Stove", wall: 0, offset: 0.0, width: 762.0, measured: true),
+                    SketchItem(kind: "base", label: "Base cabinet", wall: 0, offset: 762.0, width: 533.4, measured: true),
+                    SketchItem(kind: "sink", label: "Single sink", wall: 0, offset: 1295.4, width: 812.8, measured: true),
+                    SketchItem(kind: "base", label: "Corner cabinet", wall: 0, offset: 2108.2, width: 698.5, measured: true),
+                    SketchItem(kind: "base", label: "Cabinet", wall: 1, offset: 0.0, width: 1600.2, measured: true),
+                    SketchItem(kind: "fridge", label: "Refrigerator", wall: 1, offset: 1625.6, width: 908.0, measured: true)],
+            questions: [])
+        var room = KitchenPlan(name: "Cocina", corners: [start + down * 1708, start, start + across * 2839, start + across * 2839 + down * 2563], closed: false)
+        room.source = "scan"
+        let drawing = KitchenPlan.fromSketch(reading, name: "K")!
+        var plan = room.taking(itemsOf: drawing, turns: room.turnsByFit(for: drawing)[0])
+        for (kind, model) in [(KItemKind.stove, "LRGL5841S"), (.sink, "DM 33.22 2C"), (.fridge, "GM28LIP")] {
+            plan.replace(plan.places(for: kind)[0].id, with: known(model))
+        }
+        return plan
+    }()
+    /// With room made for the sink, and the 24 in of depth G picked on the three cabinets.
+    static let mine: KitchenPlan = {
+        var plan = saved
+        if let id = plan.items.first(where: { $0.kind == .sink })?.id, let made = plan.widening(id)?.plan { plan = made }
+        for i in plan.items.indices where plan.items[i].kind == .base || plan.items[i].kind == .sink {
+            plan.items[i].depth = 609.6
+            plan.items[i].settle(.depth)
+            if plan.items[i].corner != nil { plan.items[i].corner?.depth = 609.6; plan.items[i].settle(.sideDepth) }
+        }
+        return plan
+    }()
+    static let plan = env["PLAN"] == "saved" ? saved : mine
+    static let pick: KSelection? = env["PICK"].flatMap { p in plan.items.first { p == "corner" ? $0.corner != nil : $0.kind.rawValue == p && $0.corner == nil }.map { .item($0.id) } }
+    static let edit: KSelection? = env["EDIT"].flatMap { p in plan.items.first { p == "corner" ? $0.corner != nil : $0.kind.rawValue == p && $0.corner == nil }.map { .item($0.id) } }
+
+    @MainActor static func pictures() async {
+        var log = ""
+        for (name, p) in [("saved", saved), ("mine", mine)] {
+            log += "== \(name)\n"
+            for it in p.items { log += "ITEM \(it.title) wall \(it.wall ?? -1) at \(p.offset(of: it)) \(it.width)x\(it.depth)x\(it.height)\n" }
+            for i in p.issues() { log += "ISSUE \(i.level) \(i.text)\n" }
+            for b in p.beforeCutting { log += "BEFORE \(b.en)\n" }
+        }
+        for piece in mine.workshopPieces {
+            guard let c = mine.cabinet(piece.item) else { log += "NO CABINET \(piece.what)\n"; continue }
+            log += "PIECE \(piece.number) \(piece.what)\n"
+            for r in c.cutList { log += "  \(r.mark) \(r.count) x \(r.name) \(r.length) x \(r.width) x \(r.thick) \(r.board) \(r.edges) \(r.note)\n" }
+            for h in c.hardware { log += "  + \(h.count) \(h.name) \(h.note)\n" }
+            for d in c.doors { let s = mine.swing(d, of: c, piece.item); log += "  door \(d.lo) \(d.hi) opens \(s.degrees) \(s.hits ?? "-")\n" }
+        }
+        let front = start + across * 100 + down * 3300, look = start + across * 2000 + down * 300
+        for (open, name) in [(false, "closed"), (true, "open")] {
+            save(Room3DView.tmpShot(plan: mine, open: open, eye: front, high: 1.6, target: look, low: 0.8, fov: 62), "kitchen-\(name).png")
+            save(Room3DView.tmpShot(plan: mine, open: open, eye: start + across * 900 + down * 2700, high: 1.75, target: start + across * 1900 + down * 500, low: 0.55, fov: 58), "sink-\(name).png")
+            save(Room3DView.tmpShot(plan: mine, open: open, eye: start + across * 500 + down * 1500, high: 1.5, target: start + across * 2500 + down * 1000, low: 0.45, fov: 62), "corner-\(name).png")
+            save(Room3DView.tmpShot(plan: mine, open: open, eye: start + across * 1700 + down * 1700, high: 3.6, target: start + across * 1800 + down * 900, low: 0.6, fov: 62), "above-\(name).png")
+        }
+        // Other fronts, to look at once: drawers, a drawer over a door, a wall cabinet, a corner with a curved door and a square one.
+        var row = KitchenPlan(name: "R", corners: [P2(0, 0), P2(5000, 0), P2(5000, 2600)], closed: false)
+        var a = KItem(kind: .base, wall: 0), b = KItem(kind: .base, wall: 0, offset: 700), w = KItem(kind: .wallCabinet, wall: 0, offset: 0), t = KItem(kind: .tall, wall: 0, offset: 1800)
+        a.width = 700; a.build = KCabinetBuild(front: .drawers); b.width = 1000; b.build = KCabinetBuild(front: .drawerDoor); w.width = 1500
+        var c = KItem(kind: .base, wall: 0); c.width = 1000; c.offset = 4000; c.corner = KCorner(atLeft: false, length: 1000, depth: 600, radius: 400)
+        row.items = [a, b, w, t, c]
+        for i in row.issues() { log += "ROW \(i.level) \(i.text)\n" }
+        for (open, name) in [(false, "closed"), (true, "open")] {
+            save(Room3DView.tmpShot(plan: row, open: open, eye: P2(1300, 3600), high: 1.7, target: P2(2300, 300), low: 0.8, fov: 70), "row-\(name).png")
+        }
+        if let pdf = try? WorkshopSheet.pdf(for: mine) { try? FileManager.default.copyItem(at: pdf, to: out.appendingPathComponent("sheet.pdf")) }
+        try? log.write(to: out.appendingPathComponent("log.txt"), atomically: true, encoding: .utf8)
+        try? "done".write(to: out.appendingPathComponent("done"), atomically: true, encoding: .utf8)
+    }
+}
+
+struct ShotRoot: View {
+    @StateObject private var store = KitchenStore()
+    @State private var plan = Shots.plan
+    @State private var id: UUID?
+    var body: some View {
+        Group {
+            switch Shots.env["SHOT"] ?? "none" {
+            case "pictures": Text("Drawing").task { await Shots.pictures() }
+            case "workshop": WorkshopScreen(plan: $plan)
+            default:
+                NavigationStack {
+                    if let id { KitchenEditor(kitchens: store, planID: id) }
+                }.onAppear { if id == nil { id = store.add(Shots.plan) } }
+            }
+        }
+    }
+}
