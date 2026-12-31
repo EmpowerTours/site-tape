@@ -1148,10 +1148,12 @@ extension KitchenPlan {
                      "Sobre la pared \(side.wall + 1): \(size(corner.length, .sideAlong)) desde la esquina · fondo \(size(corner.depth, .sideDepth))"]
         if corner.curved {
             let given = corner.toMeasure.contains(.curve) ? nil : corner.radius
-            notes.append("Radio de la curva: " + (given.map(tallerText) ?? "POR MEDIR"))
+            let largest = cornerShape(it)?.largestRadius ?? 0
+            let depthsKnown = !corner.toMeasure.contains(.depth) && !corner.toMeasure.contains(.sideDepth)
+            notes.append("Radio de la curva: " + (given.map(tallerText) ?? "POR MEDIR" + (depthsKnown ? ", caben \(tallerText(largest)) como máximo" : "")))
         }
         notes.append("Alto: \(size(it.height, .height))")
-        if !corner.toMeasure.isEmpty { notes.append("No cortar hasta medir en obra lo que dice POR MEDIR") }
+        notes.append((corner.toMeasure.isEmpty ? "" : "No cortar hasta tener lo que dice POR MEDIR. ") + "Medir las paredes ya terminadas antes de cortar")
         return notes
     }
 }

@@ -733,6 +733,17 @@ if let drawing = KitchenPlan.fromSketch(kOneReading, name: "K") {
         expect("corner: one row in the list, with what is missing", laid.csv().contains("one piece round the corner") && laid.csv().contains("radius to be measured"), true)
         expect("corner: the spreadsheet has both walls", laid.csv().contains("the same piece round the corner\",2,"), true)
 
+        // Depths typed, the radius not: the sheet says how large the curve can be.
+        var deep = laid
+        if let i = deep.items.firstIndex(where: { $0.id == whole.id }) {
+            deep.items[i].depth = 609.6
+            deep.items[i].corner?.depth = 609.6
+            deep.items[i].corner?.toMeasure = [.curve, .height]
+            let said = deep.cornerWorkshopNotes(deep.items[i])
+            expect("corner: 24 in deep, the sheet gives the largest curve", said.contains("Radio de la curva: POR MEDIR, caben 8.8 cm (3 1/2 pulg) como máximo"), true)
+            expect("corner: and always says to measure the finished walls", said.last?.hasSuffix("Medir las paredes ya terminadas antes de cortar") == true, true)
+        }
+
         // Once it is measured.
         var done = laid
         if let i = done.items.firstIndex(where: { $0.id == whole.id }) {
@@ -776,6 +787,37 @@ if let drawing = KitchenPlan.fromSketch(kOneReading, name: "K") {
     }
 } else {
     expect("corner: the drawing builds", false, true)
+}
+// The same kitchen with the sizes its appliances need: a 36 in sink base, and 63 in to the fridge.
+var kFitted = kOneReading
+let kInch = 25.4
+for (i, (offset, width)) in [(0.0, 30.0), (30, 17), (47, 36), (83, 27.5), (0, 63), (64, 35.75)].enumerated() {
+    kFitted.items[i].offset = offset * kInch
+    kFitted.items[i].width = width * kInch
+}
+if let drawing = KitchenPlan.fromSketch(kFitted, name: "K") {
+    let room = kTurnRoom(38.6)
+    var laid = room.taking(itemsOf: drawing, turns: room.turnsByFit(for: drawing)[0])
+    if let i = laid.items.firstIndex(where: { $0.corner != nil }), let f = laid.items.firstIndex(where: { $0.kind == .fridge }),
+       let s = laid.items.firstIndex(where: { $0.kind == .sink }) {
+        laid.items[i].depth = 24 * kInch
+        laid.items[i].corner?.depth = 24 * kInch
+        laid.items[f].depth = 857
+        laid.items[f].height = 1772
+        let whole = laid.items[i]
+        expectD("fitted: 63 in toward the fridge", whole.width, 1600.2)
+        expectD("fitted: 27 1/2 in along the sink wall", whole.corner?.length ?? -1, 698.5)
+        expectD("fitted: 24 in deep leaves a 3 1/2 in curve", laid.cornerShape(whole)?.largestRadius ?? -1, 88.9, tolerance: 0.1)
+        expectD("fitted: an inch between the cabinet and the fridge", laid.items[f].offset - whole.width, 25.4, tolerance: 1)
+        expect("fitted: the fridge ends before its wall does", laid.items[f].offset + laid.items[f].width < laid.wallLength(2), true)
+        expectD("fitted: what is left on the sink wall is between the sink and the corner cabinet",
+                (laid.stretch(of: whole, on: 1)?.a ?? 0) - laid.items[s].offset - laid.items[s].width, 2839 - 110.5 * kInch, tolerance: 1)
+    } else {
+        expect("fitted: corner cabinet, fridge and sink are there", false, true)
+    }
+    expect("fitted: nothing overlaps", laid.issues().contains { $0.level == .error }, false)
+} else {
+    expect("fitted: the drawing builds", false, true)
 }
 // By hand, the longer one on the first wall: it turns at its right end. Square inside corner.
 do {
