@@ -605,11 +605,14 @@ private struct KitchenEditorBody: View {
             HStack {
                 Text(it.title).font(.subheadline.weight(.semibold))
                 Spacer()
-                Text("\(cmText(it.width)) × \(cmText(it.depth)) × \(cmText(it.height))")
+                Text(it.corner.map { "\(cmText(it.width)) + \(cmText($0.length)), from the corner" }
+                     ?? "\(cmText(it.width)) × \(cmText(it.depth)) × \(cmText(it.height))")
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
             HStack(spacing: 8) {
-                if let w = it.wall, w < plan.wallCount {
+                if let w = it.wall, let side = plan.cornerSide(it) {
+                    Text("One piece in the corner of walls \(w + 1) and \(side.wall + 1)").font(.caption)
+                } else if let w = it.wall, w < plan.wallCount {
                     let right = plan.wallLength(w) - it.offset - it.width
                     Text("Wall \(w + 1): \(cmText(it.offset)) from left, \(cmText(right)) from right")
                         .font(.caption.monospacedDigit())
@@ -619,13 +622,15 @@ private struct KitchenEditorBody: View {
                 Spacer()
             }
             HStack(spacing: 8) {
-                if it.wall != nil {
+                if it.wall != nil, it.corner == nil {
                     Button { nudge(it.id, -10) } label: { Image(systemName: "arrow.left") }
                     Button { nudge(it.id, 10) } label: { Image(systemName: "arrow.right") }
                     Text("1 cm").font(.caption2).foregroundStyle(.secondary)
                 }
-                Button { turn(it.id, -90) } label: { Image(systemName: "rotate.left") }
-                Button { turn(it.id, 90) } label: { Image(systemName: "rotate.right") }
+                if it.corner == nil {
+                    Button { turn(it.id, -90) } label: { Image(systemName: "rotate.left") }
+                    Button { turn(it.id, 90) } label: { Image(systemName: "rotate.right") }
+                }
                 Spacer()
                 Button("Edit") { editing = .item(it.id) }
                 Button { duplicate(it.id) } label: { Image(systemName: "plus.square.on.square") }
@@ -719,7 +724,8 @@ private struct KitchenEditorBody: View {
 
     private func duplicate(_ id: UUID) {
         guard let src = plan.items.first(where: { $0.id == id }) else { return }
-        var copy = src
+        // Of a corner cabinet, the part along its own wall.
+        var copy = plan.splitCorner(src).first ?? src
         copy.id = UUID()
         copy.scanned = false
         if let w = copy.wall {
@@ -782,7 +788,7 @@ private struct KitchenEditorBody: View {
     }
 
     private func itemAt(_ p: P2) -> KItem? {
-        let hits = plan.items.filter { pointInside(p, plan.footprint($0)) }
+        let hits = plan.items.filter { pointInside(p, plan.outline(of: $0)) }
         if hits.isEmpty { return nil }
         if case .item(let id) = selection, let picked = hits.first(where: { $0.id == id }) { return picked }
         return hits.first(where: { $0.standsOnFloor }) ?? hits.first
@@ -793,6 +799,7 @@ private struct KitchenEditorBody: View {
     /// when it comes within 3 cm of one.
     private func moved(_ origin: KItem, by delta: P2) -> KItem {
         var it = origin
+        if origin.corner != nil { return origin }   // made for its corner
         guard let w = origin.wall, w < plan.wallCount else {
             let c = origin.centre + delta
             it.centre = P2((c.x / 10).rounded() * 10, (c.y / 10).rounded() * 10)
@@ -802,11 +809,12 @@ private struct KitchenEditorBody: View {
         var x = origin.offset + simd_dot(delta, f.axis)
         x = (x / 10).rounded() * 10
         var stops: [Double] = [0, f.length - it.width]
-        for other in plan.items where other.wall == w && other.id != it.id {
+        for other in plan.items where other.id != it.id {
+            guard let span = plan.stretch(of: other, on: w) else { continue }
             let sameBand = other.mount < it.top - 1 && it.mount < other.top - 1
             if sameBand {
-                stops.append(other.offset + other.width)
-                stops.append(other.offset - it.width)
+                stops.append(span.b)
+                stops.append(span.a - it.width)
             }
         }
         for o in plan.openings where o.wall == w {
@@ -832,7 +840,7 @@ private struct KitchenEditorBody: View {
                 return
             }
         }
-        let hits = plan.items.filter { pointInside(p, plan.footprint($0)) }
+        let hits = plan.items.filter { pointInside(p, plan.outline(of: $0)) }
         if !hits.isEmpty {
             // Tapping again where two things are stacked picks the next one.
             if case .item(let id) = selection, let at = hits.firstIndex(where: { $0.id == id }) {
@@ -947,8 +955,11 @@ private struct KitchenEditorBody: View {
             if hypot(s.offset - p.along, s.height - p.up) <= grab { selection = .service(s.id); return }
         }
         // What is drawn on top (hung highest) is tried first.
-        let onWall = plan.items.filter { $0.wall == w }.sorted { $0.mount > $1.mount }
-        if let it = onWall.first(where: { p.along >= $0.offset && p.along <= $0.offset + $0.width && p.up >= $0.mount && p.up <= $0.top }) {
+        let here = plan.items.sorted { $0.mount > $1.mount }.first { it in
+            guard let span = plan.stretch(of: it, on: w) else { return false }
+            return p.along >= span.a && p.along <= span.b && p.up >= it.mount && p.up <= it.top
+        }
+        if let it = here {
             selection = .item(it.id)
             return
         }
@@ -1003,10 +1014,12 @@ private struct KitchenEditorBody: View {
             HStack(spacing: 8) {
                 if case .item(let id) = selection, let it = plan.items.first(where: { $0.id == id }) {
                     Text(it.title).font(.footnote.weight(.semibold)).lineLimit(1)
-                    Button { turn(id, -90) } label: { Image(systemName: "rotate.left") }
-                    Button { turn(id, -15) } label: { Text("−15°") }
-                    Button { turn(id, 15) } label: { Text("+15°") }
-                    Button { turn(id, 90) } label: { Image(systemName: "rotate.right") }
+                    if it.corner == nil {
+                        Button { turn(id, -90) } label: { Image(systemName: "rotate.left") }
+                        Button { turn(id, -15) } label: { Text("−15°") }
+                        Button { turn(id, 15) } label: { Text("+15°") }
+                        Button { turn(id, 90) } label: { Image(systemName: "rotate.right") }
+                    }
                     Button("Details") { editing = .item(id) }
                 }
                 Spacer()
@@ -1196,12 +1209,31 @@ private struct ItemSheet: View {
                 Picker("Kind", selection: it.kind) {
                     ForEach(KItemKind.allCases) { Text($0.label).tag($0) }
                 }
-                Picker("Stands", selection: placement(it)) {
-                    Text("Free in the room").tag(-1)
-                    ForEach(0..<plan.wallCount, id: \.self) { Text("Against wall \($0 + 1)").tag($0) }
+                if it.wrappedValue.corner == nil {
+                    Picker("Stands", selection: placement(it)) {
+                        Text("Free in the room").tag(-1)
+                        ForEach(0..<plan.wallCount, id: \.self) { Text("Against wall \($0 + 1)").tag($0) }
+                    }
                 }
             }
-            if let w = it.wrappedValue.wall, w < plan.wallCount {
+            if it.wrappedValue.corner != nil {
+                CornerSection(plan: $plan, item: it)
+            } else if let partner = plan.cornerPartner(of: it.wrappedValue)?.item {
+                Section {
+                    Button {
+                        let one = it.wrappedValue.width >= partner.width ? id : partner.id
+                        plan.joinCorner(id)
+                        if one != id { dismiss() }
+                    } label: {
+                        Label("Make it one cabinet with \(partner.title)", systemImage: "arrow.turn.down.right")
+                    }
+                } footer: {
+                    Text("The two meet in the corner and take up the same place there, so they can only be built as one piece.")
+                }
+            }
+            if it.wrappedValue.corner != nil {
+                EmptyView()
+            } else if let w = it.wrappedValue.wall, w < plan.wallCount {
                 Section {
                     NumberField(label: "From the left corner", value: it.offset)
                     LabeledContent("From the right corner", value: cmText(plan.wallLength(w) - it.wrappedValue.offset - it.wrappedValue.width))
@@ -1218,7 +1250,7 @@ private struct ItemSheet: View {
                     NumberField(label: "Turned", value: it.angle, unit: "°", factor: 1)
                 }
             }
-            Section {
+            if it.wrappedValue.corner == nil { Section {
                 HStack(spacing: 10) {
                     Button { it.wrappedValue = plan.turned(it.wrappedValue, by: -90) } label: { Label("90°", systemImage: "rotate.left") }
                     Button { it.wrappedValue = plan.turned(it.wrappedValue, by: -15) } label: { Text("−15°") }
@@ -1232,7 +1264,7 @@ private struct ItemSheet: View {
                 Text(it.wrappedValue.wall != nil
                      ? "Turning takes it off the wall: it then stands free where it was, and \"Stands\" above puts it back against a wall."
                      : "It turns about its own middle.")
-            }
+            } }
             ProductModelSection(item: it.wrappedValue)
             if let own = it.wrappedValue.own {
                 OwnPieceSection(own: own)
@@ -1279,8 +1311,10 @@ private struct ItemSheet: View {
                 }
             }
             Section {
-                NumberField(label: "Width", value: it.width)
-                NumberField(label: "Depth", value: it.depth)
+                if it.wrappedValue.corner == nil {
+                    NumberField(label: "Width", value: it.width)
+                    NumberField(label: "Depth", value: it.depth)
+                }
                 NumberField(label: "Height", value: it.height)
                 NumberField(label: "Bottom above floor", value: it.mount)
             } header: {
@@ -1291,6 +1325,9 @@ private struct ItemSheet: View {
                      : (it.wrappedValue.product != nil
                         ? "These are the sizes the store's page publishes. Pages are sometimes wrong; check the box or the spec sheet."
                         : "Starting sizes are common ones, not a particular product. Type the real cabinet or appliance size."))
+            }
+            if it.wrappedValue.corner == nil, it.wrappedValue.unmeasured != nil {
+                MeasuredSection(item: it)
             }
             Section {
                 Button("Delete", role: .destructive) {
@@ -1326,6 +1363,107 @@ private struct ItemSheet: View {
                 it.wrappedValue = item
             }
         )
+    }
+}
+
+/// For a cabinet that was part of a corner cabinet: which of its sizes still have to be measured.
+private struct MeasuredSection: View {
+    @Binding var item: KItem
+
+    private func measured(_ size: KCornerSize) -> Binding<Bool> {
+        Binding(get: { item.unmeasured?.contains(size) != true },
+                set: { yes in
+                    item.unmeasured?.removeAll { $0 == size }
+                    if !yes { item.unmeasured?.append(size) }
+                })
+    }
+
+    var body: some View {
+        Section {
+            Toggle("Width", isOn: measured(.along))
+            Toggle("Depth", isOn: measured(.depth))
+            Toggle("Height", isOn: measured(.height))
+        } header: {
+            Text("Measured")
+        } footer: {
+            Text("Switch one on once you have measured it. Until then the workshop sheet says POR MEDIR instead of a number, so nobody cuts from a guess.")
+        }
+    }
+}
+
+/// A corner cabinet's own sizes, and which of them still have to be measured.
+private struct CornerSection: View {
+    @Binding var plan: KitchenPlan
+    @Binding var item: KItem
+
+    private var corner: Binding<KCorner> {
+        Binding(get: { item.corner ?? KCorner(atLeft: true, length: 0, depth: 0) },
+                set: { if item.corner != nil { item.corner = $0 } })
+    }
+
+    private func label(_ size: KCornerSize, _ own: Int, _ side: Int) -> String {
+        switch size {
+        case .along: return "Length along wall \(own)"
+        case .depth: return "Depth on wall \(own)"
+        case .sideAlong: return "Length along wall \(side)"
+        case .sideDepth: return "Depth on wall \(side)"
+        case .curve: return "Radius of the curve"
+        case .height: return "Height"
+        }
+    }
+
+    private func measured(_ size: KCornerSize) -> Binding<Bool> {
+        Binding(get: { !(item.corner?.missing.contains(size) ?? false) },
+                set: { yes in
+                    item.corner?.toMeasure.removeAll { $0 == size }
+                    if !yes { item.corner?.toMeasure.append(size) }
+                })
+    }
+
+    var body: some View {
+        let own = (item.wall ?? 0) + 1
+        let side = (plan.cornerSide(item)?.wall ?? 0) + 1
+        let largest = plan.cornerShape(item)?.largestRadius ?? 0
+        Section {
+            NumberField(label: label(.along, own, side), value: $item.width)
+            NumberField(label: label(.depth, own, side), value: $item.depth)
+            NumberField(label: label(.sideAlong, own, side), value: corner.length)
+            NumberField(label: label(.sideDepth, own, side), value: corner.depth)
+            Toggle("Curved front", isOn: corner.curved)
+            if corner.wrappedValue.curved {
+                NumberField(label: label(.curve, own, side), value: Binding(
+                    get: { item.corner?.radius ?? 0 },
+                    set: { new in
+                        item.corner?.radius = new > 0 ? new : nil
+                        if new <= 0, item.corner?.toMeasure.contains(.curve) == false { item.corner?.toMeasure.append(.curve) }
+                    }))
+            }
+        } header: {
+            Text("One piece in the corner of walls \(own) and \(side)")
+        } footer: {
+            Text("Lengths are measured from the corner."
+                 + (corner.wrappedValue.curved ? " With these sizes the curve's radius can be \(cmText(largest)) at most." : ""))
+        }
+        Section {
+            ForEach(KCornerSize.allCases.filter { $0 != .curve || corner.wrappedValue.curved }) { size in
+                Toggle(label(size, own, side), isOn: measured(size))
+                    .disabled(size == .curve && item.corner?.radius == nil)
+            }
+        } header: {
+            Text("Measured")
+        } footer: {
+            Text("Switch one on once you have measured it. Until then the workshop sheet says POR MEDIR instead of a number, so nobody cuts from a guess.")
+        }
+        Section {
+            Button {
+                let two = plan.splitCorner(item)
+                let id = item.id
+                plan.items.append(contentsOf: two.dropFirst())
+                if let first = two.first, let i = plan.items.firstIndex(where: { $0.id == id }) { plan.items[i] = first }
+            } label: {
+                Label("Make it two cabinets", systemImage: "square.split.2x1")
+            }
+        }
     }
 }
 

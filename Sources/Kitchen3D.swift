@@ -91,7 +91,7 @@ extension KitchenPlan {
     /// Whether a person can stand here: inside the room and not inside something on the floor.
     func canStand(_ p: P2) -> Bool {
         if closed, corners.count >= 3, !pointInside(p, corners) { return false }
-        return !items.contains { $0.standsOnFloor && pointInside(p, footprint($0)) }
+        return !items.contains { $0.standsOnFloor && pointInside(p, outline(of: $0)) }
     }
 }
 
@@ -595,6 +595,23 @@ struct Room3DView: UIViewRepresentable {
         return node
     }
 
+    /// An outline on the plan (mm) raised into a solid, for what is not a box.
+    private static func raised(_ outline: [P2], bottom: Double, up: Double, _ mat: SCNMaterial) -> SCNNode {
+        let path = UIBezierPath()
+        for (i, p) in outline.enumerated() {
+            let at = CGPoint(x: p.x / 1000, y: p.y / 1000)
+            if i == 0 { path.move(to: at) } else { path.addLine(to: at) }
+        }
+        path.close()
+        let solid = SCNShape(path: path, extrusionDepth: CGFloat(up / 1000))
+        solid.materials = [mat]
+        let node = SCNNode(geometry: solid)
+        // The outline is drawn upright; a quarter turn lays it flat, with its y along the plan's y (SceneKit's z).
+        node.eulerAngles = SCNVector3(Float.pi / 2, 0, 0)
+        node.position = SCNVector3(0, Float((bottom + up / 2) / 1000), 0)
+        return node
+    }
+
     private static func colour(_ kind: KItemKind) -> UIColor {
         switch kind {
         case .base, .filler, .tall, .island, .wallCabinet, .other, .vanity, .niche:
@@ -752,6 +769,19 @@ struct Room3DView: UIViewRepresentable {
             }
             // Local z runs out from the wall only when "out" is a quarter turn clockwise from "along".
             let side: Float = simd_dot(normal, P2(-axis.y, axis.x)) >= 0 ? 1 : -1
+
+            if let shape = plan.cornerShape(it) {
+                // One piece round the corner: its outline from above, raised to its height.
+                let body = raised(shape.outline, bottom: it.mount, up: bodyHeight, mat)
+                body.name = it.id.uuidString
+                c.world.addChildNode(body)
+                if carries, let over = plan.cornerShape(it, overhang: 20) {
+                    let counter = raised(over.outline, bottom: it.mount + bodyHeight, up: 40, isPicked ? mat : top)
+                    counter.name = it.id.uuidString
+                    c.world.addChildNode(counter)
+                }
+                continue
+            }
 
             // A store product whose 3D model has been made is shown as that model, at its published size.
             if !solid, let sku = ProductModels.sku(of: it) {

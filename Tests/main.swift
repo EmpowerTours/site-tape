@@ -611,7 +611,7 @@ let kTurnReading = SketchReading(
             SketchItem(kind: "base", label: "Corner cabinet", wall: 0, offset: 2108, width: 698, measured: true),
             SketchItem(kind: "base", label: "Cabinet", wall: 1, offset: 0, width: 1626, measured: true),
             SketchItem(kind: "fridge", label: "Refrigerator", wall: 1, offset: 1626, width: 914, measured: true)],
-    questions: [])
+    questions: [], cornersApart: true)
 func kTurnRoom(_ degrees: Double, backwards: Bool = false, top: Double = 2839, right: Double = 2563) -> KitchenPlan {
     let a = degrees * Double.pi / 180
     let across = kp(cos(a), sin(a)), down = kp(-sin(a), cos(a)), start = kp(777, -1234)
@@ -693,6 +693,270 @@ do {
     expectD("turned scan: a free-standing table squares up with the room", table.angle, 30)
     expectD("turned scan: and a quarter turn turns it too", kTurnRoom(30).taking(itemsOf: drawing, turns: 1).items[0].angle, 120)
 }
+
+// The same kitchen with its two corner cabinets made one piece, as they have to be built.
+var kOneReading = kTurnReading
+kOneReading.cornersApart = nil
+if let drawing = KitchenPlan.fromSketch(kOneReading, name: "K") {
+    expect("corner: six things on the drawing are five to build", Float(drawing.items.count), 5)
+    let room = kTurnRoom(38.6)
+    let laid = room.taking(itemsOf: drawing, turns: room.turnsByFit(for: drawing)[0])
+    if let whole = laid.items.first(where: { $0.corner != nil }), let corner = whole.corner {
+        expect("corner: it keeps the drawing's name", whole.name == "Corner cabinet", true)
+        expect("corner: it stands on the 2.56 m wall and turns at its left end", whole.wall == 2 && corner.atLeft, true)
+        expectD("corner: 64 in along that wall", whole.width, 1626)
+        expectD("corner: 27 1/2 in along the 2.84 m wall", corner.length, 698)
+        expectD("corner: tight in the corner on its own wall", laid.stretch(of: whole, on: 2)?.a ?? -1, 0)
+        expectD("corner: and on the other", laid.stretch(of: whole, on: 1)?.b ?? -1, laid.wallLength(1))
+        expect("corner: nothing on the first wall", laid.stretch(of: whole, on: 0) == nil, true)
+        expect("corner: depths, height and curve are not on the drawing",
+               Set(corner.toMeasure) == Set([.depth, .sideDepth, .curve, .height]), true)
+        if let shape = laid.cornerShape(whole) {
+            // 698 along the wall less the 600 the other part is deep.
+            expectD("corner: the largest curve that fits", shape.largestRadius, 98, tolerance: 0.1)
+            var twice = 0.0
+            for i in shape.outline.indices {
+                let a = shape.outline[i], b = shape.outline[(i + 1) % shape.outline.count]
+                twice += a.x * b.y - b.x * a.y
+            }
+            // Two parts of 600 deep, the corner counted once, and what the curve fills: r squared less a quarter circle.
+            expectD("corner: its area", abs(twice) / 2, 1626 * 600 + 98 * 600 + 98 * 98 * (1 - Double.pi / 4), tolerance: 40)
+            let apart = shape.curve.map { simd_distance($0, shape.inside) }
+            expect("corner: the curve sweeps past the inside corner without touching it", (apart.min() ?? 0) > 35, true)
+        } else {
+            expect("corner: it has a shape", false, true)
+        }
+        let notes = laid.workshopPieces.first { $0.item.id == whole.id }?.notes.joined(separator: "\n") ?? ""
+        expect("corner: the workshop sheet gives the written lengths", notes.contains("162.6 cm (64 pulg)") && notes.contains("69.8 cm (27 1/2 pulg)"), true)
+        expect("corner: and no number for what nobody measured", notes.contains("Radio de la curva: POR MEDIR") && notes.contains("Alto: POR MEDIR")
+               && notes.contains("fondo POR MEDIR") && !notes.contains("60 cm") && !notes.contains("90 cm"), true)
+        expect("corner: one row in the list, with what is missing", laid.csv().contains("one piece round the corner") && laid.csv().contains("radius to be measured"), true)
+        expect("corner: the spreadsheet has both walls", laid.csv().contains("the same piece round the corner\",2,"), true)
+
+        // Depths typed, the radius not: the sheet says how large the curve can be.
+        var deep = laid
+        if let i = deep.items.firstIndex(where: { $0.id == whole.id }) {
+            deep.items[i].depth = 609.6
+            deep.items[i].corner?.depth = 609.6
+            deep.items[i].corner?.toMeasure = [.curve, .height]
+            let said = deep.cornerWorkshopNotes(deep.items[i])
+            expect("corner: 24 in deep, the sheet gives the largest curve", said.contains("Radio de la curva: POR MEDIR, caben 8.8 cm (3 1/2 pulg) como máximo"), true)
+            expect("corner: and always says to measure the finished walls", said.last?.hasSuffix("Medir las paredes ya terminadas antes de cortar") == true, true)
+        }
+
+        // Once it is measured.
+        var done = laid
+        if let i = done.items.firstIndex(where: { $0.id == whole.id }) {
+            done.items[i].corner?.toMeasure = []
+            done.items[i].corner?.radius = 90
+            expect("corner: measured, the sheet gives the radius", done.cornerWorkshopNotes(done.items[i]).contains { $0.hasPrefix("Radio de la curva: 9 cm") }, true)
+            expect("corner: and a curve that fits is no error", done.issues().contains { $0.level == .error }, false)
+            done.items[i].corner?.radius = 300
+            expect("corner: a curve that does not fit is an error", done.issues().contains { $0.level == .error && $0.text.contains("does not fit") }, true)
+        }
+        // Saved and loaded again.
+        if let data = try? JSONEncoder().encode(laid), let back = try? JSONDecoder().decode(KitchenPlan.self, from: data) {
+            expect("corner: survives saving", back.items == laid.items, true)
+        } else {
+            expect("corner: survives saving", false, true)
+        }
+    } else {
+        expect("corner: the laid room has the corner cabinet", false, true)
+    }
+    expect("corner: nothing overlaps any more", Float(laid.issues().filter { $0.level == .error }.count), 0)
+    let straight = laid.items.filter { $0.corner == nil }
+    let wanted: [(String, Int, Double)] = [("Stove", 1, 0), ("Space", 1, 762), ("Single sink", 1, 1295), ("Refrigerator", 2, 1626)]
+    for want in wanted {
+        let got = straight.first { $0.name == want.0 }
+        expect("corner: \(want.0) stays where it was drawn", got?.wall == want.1 && abs((got?.offset ?? -1) - want.2) < 0.5, true)
+    }
+    var wrong: [Int] = []
+    for degrees in stride(from: 0, to: 360, by: 5) {
+        for backwards in [false, true] {
+            let r = kTurnRoom(Double(degrees), backwards: backwards)
+            let l = r.taking(itemsOf: drawing, turns: r.turnsByFit(for: drawing)[0])
+            if l.items.count != 5 || l.issues().contains(where: { $0.level == .error }) { wrong.append(degrees) }
+        }
+    }
+    expect("corner: one piece at every angle, with nothing overlapping \(wrong)", wrong.isEmpty, true)
+    // Turned the wrong way the room has no such corner: nothing is lost, it is two cabinets again.
+    for t in 1...3 {
+        let l = room.taking(itemsOf: drawing, turns: t)
+        let pieces = l.items.count + l.items.filter { $0.corner != nil }.count
+        expect("corner: turned \(t), every cabinet is still there", Float(pieces), 6)
+    }
+} else {
+    expect("corner: the drawing builds", false, true)
+}
+// The same kitchen with the sizes its appliances need: a 36 in sink base, and 63 in to the fridge.
+var kFitted = kOneReading
+let kInch = 25.4
+for (i, (offset, width)) in [(0.0, 30.0), (30, 17), (47, 36), (83, 27.5), (0, 63), (64, 35.75)].enumerated() {
+    kFitted.items[i].offset = offset * kInch
+    kFitted.items[i].width = width * kInch
+}
+if let drawing = KitchenPlan.fromSketch(kFitted, name: "K") {
+    let room = kTurnRoom(38.6)
+    var laid = room.taking(itemsOf: drawing, turns: room.turnsByFit(for: drawing)[0])
+    if let i = laid.items.firstIndex(where: { $0.corner != nil }), let f = laid.items.firstIndex(where: { $0.kind == .fridge }),
+       let s = laid.items.firstIndex(where: { $0.kind == .sink }) {
+        laid.items[i].depth = 24 * kInch
+        laid.items[i].corner?.depth = 24 * kInch
+        laid.items[f].depth = 857
+        laid.items[f].height = 1772
+        let whole = laid.items[i]
+        expectD("fitted: 63 in toward the fridge", whole.width, 1600.2)
+        expectD("fitted: 27 1/2 in along the sink wall", whole.corner?.length ?? -1, 698.5)
+        expectD("fitted: 24 in deep leaves a 3 1/2 in curve", laid.cornerShape(whole)?.largestRadius ?? -1, 88.9, tolerance: 0.1)
+        expectD("fitted: an inch between the cabinet and the fridge", laid.items[f].offset - whole.width, 25.4, tolerance: 1)
+        expect("fitted: the fridge ends before its wall does", laid.items[f].offset + laid.items[f].width < laid.wallLength(2), true)
+        expectD("fitted: what is left on the sink wall is between the sink and the corner cabinet",
+                (laid.stretch(of: whole, on: 1)?.a ?? 0) - laid.items[s].offset - laid.items[s].width, 2839 - 110.5 * kInch, tolerance: 1)
+    } else {
+        expect("fitted: corner cabinet, fridge and sink are there", false, true)
+    }
+    expect("fitted: nothing overlaps", laid.issues().contains { $0.level == .error }, false)
+} else {
+    expect("fitted: the drawing builds", false, true)
+}
+// By hand, the longer one on the first wall: it turns at its right end. Square inside corner.
+do {
+    var plan = KitchenPlan(name: "J", corners: [kp(0, 0), kp(3000, 0), kp(3000, 2400), kp(0, 2400)], closed: true)
+    plan.items = [kitem(.filler, wall: 1, at: 0, width: 900), kitem(.base, wall: 0, at: 1500, width: 1500), kitem(.base, wall: 0, at: 0, width: 600)]
+    expect("corner: a cabinet away from the corner has no partner", plan.cornerPartner(of: plan.items[2]) == nil, true)
+    expect("corner: joined from either one", plan.joinCorner(plan.items[0].id), true)
+    expect("corner: two pieces are left", Float(plan.items.count), 2)
+    if let i = plan.items.firstIndex(where: { $0.corner != nil }) {
+        plan.items[i].corner?.curved = false
+        let it = plan.items[i]
+        expect("corner: the longer one turns at its right end", it.wall == 0 && it.corner?.atLeft == false && it.kind == .base, true)
+        let want = [kp(3000, 0), kp(1500, 0), kp(1500, 600), kp(2400, 600), kp(2400, 900), kp(3000, 900)]
+        let got = plan.outline(of: it)
+        expect("corner: an L from above", got.count == 6 && zip(got, want).allSatisfy { simd_distance($0, $1) < 0.01 }, true)
+        expect("corner: the floor inside its bend is free", pointInside(kp(2300, 700), got) || !pointInside(kp(2500, 700), got), false)
+        expectD("corner: next to it on the second wall", plan.nextFreeOffset(wall: 1, width: 600, mount: 0, height: 900), 900)
+        expectD("corner: and before it on the first", plan.nextFreeOffset(wall: 0, width: 600, mount: 0, height: 900), 600)
+        let two = plan.splitCorner(it)
+        expect("corner: split again, both are back where they were",
+               two.count == 2 && two[0].wall == 0 && two[0].offset == 1500 && two[1].wall == 1 && two[1].offset == 0 && two[1].width == 900, true)
+        // The first wall typed 20 cm longer: the cabinet stays in the corner.
+        plan.setLength(wall: 0, to: 3200)
+        expectD("corner: it follows the corner", plan.stretch(of: plan.items[i], on: 0)?.b ?? -1, 3200)
+    } else {
+        expect("corner: joined by hand", false, true)
+    }
+    var apart = KitchenPlan(name: "J", corners: [kp(0, 0), kp(3000, 0), kp(3000, 2400), kp(0, 2400)], closed: true)
+    apart.items = [kitem(.base, wall: 0, at: 2400, width: 600), kitem(.base, wall: 1, at: 600, width: 900)]
+    expect("corner: side by side round the corner stay two", apart.cornerPartner(of: apart.items[0]) == nil, true)
+    apart.items = [kitem(.stove, wall: 0, at: 2240, width: 760), kitem(.base, wall: 1, at: 0, width: 900)]
+    expect("corner: a stove is never made part of a cabinet", apart.cornerPartner(of: apart.items[1]) == nil, true)
+}
+// One piece round the corner: what turning, splitting, odd sizes and missing measurements do to it.
+do {
+    let square = [kp(0, 0), kp(3000, 0), kp(3000, 2400), kp(0, 2400)]
+    /// A cabinet at the first wall's right end, `width` long, meeting one of `side` on the second wall.
+    func bend(_ width: Double, _ depth: Double, _ side: Double, _ sideDepth: Double, missing: [KCornerSize] = []) -> KitchenPlan {
+        var plan = KitchenPlan(name: "J", corners: square, closed: true)
+        var it = kitem(.base, wall: 0, at: 3000 - width, width: width)
+        it.depth = depth
+        it.corner = KCorner(atLeft: false, length: side, depth: sideDepth, toMeasure: missing)
+        plan.items = [it]
+        return plan
+    }
+    func area(_ p: [P2]) -> Double {
+        var twice = 0.0
+        for i in p.indices { let a = p[i], b = p[(i + 1) % p.count]; twice += a.x * b.y - b.x * a.y }
+        return abs(twice) / 2
+    }
+
+    let plain = bend(1500, 600, 900, 600)
+    expect("corner piece: turning leaves it in its corner", plain.turned(plain.items[0], by: 90) == plain.items[0], true)
+
+    let deep = bend(600, 900, 500, 800)
+    expectD("corner piece: deeper than long both ways, all of it is there", area(deep.outline(of: deep.items[0])), 640_000)
+    let box = bend(1200, 600, 600, 600)
+    expectD("corner piece: a filler at the end makes a plain box", area(box.outline(of: box.items[0])), 720_000)
+    expectD("corner piece: the box has clear floor to the far wall", box.frontClearance(box.items[0]) ?? -1, 1800)
+
+    var round = bend(1200, 600, 1200, 600)
+    round.items[0].corner?.radius = 400
+    var table = KItem(kind: .island, wall: nil)
+    table.width = 600
+    table.depth = 600
+    table.centre = P2(1950, 1050)
+    expect("corner piece: the floor in front of its curve is free", round.overlap(round.items[0], table), false)
+    table.width = 60
+    table.depth = 60
+    table.centre = P2(2360, 640)
+    expect("corner piece: what the curve fills is not", round.overlap(round.items[0], table), true)
+
+    var tight = bend(900, 600, 900, 600)
+    var block = KItem(kind: .island, wall: nil)
+    block.width = 600
+    block.depth = 600
+    block.centre = P2(2100, 1200)
+    tight.items.append(block)
+    expectD("corner piece: all curve, its front is still checked", tight.frontClearance(tight.items[0]) ?? -1, 300)
+
+    // The long cabinet meets another at each end. Joined from the short one, it is that pair that becomes one.
+    var three = KitchenPlan(name: "J", corners: square, closed: true)
+    three.items = [kitem(.base, wall: 2, at: 0, width: 600), kitem(.base, wall: 1, at: 0, width: 2400), kitem(.base, wall: 0, at: 2400, width: 600)]
+    let other = three.items[2].id
+    expect("corner piece: joined from the short one", three.joinCorner(three.items[0].id, toMeasure: [.along]), true)
+    expect("corner piece: the third cabinet is left alone", three.items.count == 2 && three.items.contains { $0.id == other && $0.corner == nil }, true)
+    if let whole = three.items.first(where: { $0.corner != nil }) {
+        expect("corner piece: it turns onto the short one's wall", whole.wall == 1 && three.cornerSide(whole)?.wall == 2, true)
+        expect("corner piece: and the short one's length is the one to measure", whole.corner?.toMeasure == [.sideAlong], true)
+    }
+
+    // Two cabinets again: what nobody measured stays marked, and is still marked when they are joined again.
+    var split = bend(1500, 600, 900, 600, missing: [.sideAlong, .depth, .sideDepth, .curve, .height])
+    split.items = split.splitCorner(split.items[0])
+    let sizes = split.workshopPieces.map(\.size)
+    expect("corner piece: split, the sheet has no guessed size \(sizes)",
+           sizes == ["150 × POR MEDIR × POR MEDIR cm", "POR MEDIR × POR MEDIR × POR MEDIR cm"], true)
+    expect("corner piece: split, Checks says so", Float(split.issues().filter { $0.text.contains("still to be measured") }.count), 2)
+    expect("corner piece: joined again", split.joinCorner(split.items[1].id, toMeasure: []), true)
+    expect("corner piece: joined again, the same are missing",
+           Set(split.items.first?.missingSizes ?? []) == Set([.sideAlong, .depth, .sideDepth, .curve, .height]), true)
+
+    // Two wall cabinets, the shorter one hung too low over the stove. Made one piece, the warning stays.
+    var hung = KitchenPlan(name: "J", corners: square, closed: true)
+    let stove = kitem(.stove, wall: 1, at: 0, width: 500)
+    var long = kitem(.wallCabinet, wall: 0, at: 1800, width: 1200), short = kitem(.wallCabinet, wall: 1, at: 0, width: 600)
+    long.mount = stove.top + 550
+    short.mount = stove.top + 550
+    hung.items = [stove, long, short]
+    func low(_ p: KitchenPlan) -> Int { p.issues().filter { $0.level == .warning && $0.text.contains("less than most manuals allow") }.count }
+    expect("corner piece: a wall cabinet too low over the stove", Float(low(hung)), 1)
+    expect("corner piece: two wall cabinets joined", hung.joinCorner(short.id) && hung.items.contains { $0.corner != nil && $0.wall == 0 }, true)
+    expect("corner piece: joined, it is still too low over the stove", Float(low(hung)), 1)
+    hung.items[0].wall = 0
+    hung.items[0].offset = 2000
+    expect("corner piece: and on its own wall", Float(low(hung)), 1)
+    hung.items[0].offset = 600
+    expect("corner piece: but not beside it", Float(low(hung)), 0)
+    hung.items[0].wall = 1
+    hung.items[0].offset = 700
+    expect("corner piece: nor past its end on the other wall", Float(low(hung)), 0)
+
+    var bare = bend(1500, 600, 900, 600, missing: [.curve])
+    bare.items[0].corner?.curved = false
+    expect("corner piece: a square corner has no radius to measure",
+           bare.items[0].missingSizes.isEmpty && bare.cornerWorkshopNotes(bare.items[0]).last == "Medir las paredes ya terminadas antes de cortar", true)
+    bare.items[0].corner?.curved = true
+    bare.items[0].corner?.toMeasure = []
+    expect("corner piece: a curve without a radius always has one", bare.items[0].missingSizes == [.curve], true)
+
+    var guess = bend(1500, 600, 900, 600, missing: [.along])
+    guess.items.append(kitem(.base, wall: 0, at: 0, width: 600))
+    let steps = guess.chain(of: guess.items, on: 0)
+    expect("corner piece: a guessed length is no number on the wall, nor is the gap beside it",
+           steps == [KChainStep(span: KSpan(a: 0, b: 600), known: true), KChainStep(span: KSpan(a: 600, b: 1500), known: false),
+                     KChainStep(span: KSpan(a: 1500, b: 3000), known: false)], true)
+    expect("corner piece: the other wall's lengths are known", guess.chain(of: guess.items, on: 1).allSatisfy(\.known), true)
+}
+expect("inches: an eighth", tallerText(3.175) == "0.3 cm (1/8 pulg)", true)
 
 // An arched door: 1000 wide, 2200 to the top, a half circle.
 var kArch = KOpening(kind: .door, wall: 0, offset: 0, width: 1000, sill: 0, height: 2200)

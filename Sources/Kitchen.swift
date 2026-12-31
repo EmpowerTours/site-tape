@@ -272,6 +272,12 @@ struct KItem: Identifiable, Codable, Equatable {
     var product: KProductRef?
     /// Set when it carries a piece the person already owns, read from its box.
     var own: KOwnPiece? = nil
+    /// Set on a cabinet that turns a corner and carries on along the next wall, made as one piece.
+    /// Optional so rooms saved before this still load.
+    var corner: KCorner? = nil
+    /// Sizes of a plain cabinet that are only starting values: its width (`along`), depth or height.
+    /// A corner cabinet made two again leaves them here. nil when nobody ever asked.
+    var unmeasured: [KCornerSize]? = nil
 
     init(kind: KItemKind, wall: Int?, offset: Double = 0) {
         let d = kind.defaults
@@ -415,7 +421,7 @@ extension KitchenPlan {
             let wa = a.wall ?? Int.max, wb = b.wall ?? Int.max
             if wa != wb { return wa < wb }
             if a.standsOnFloor != b.standsOnFloor { return a.standsOnFloor }
-            return a.offset < b.offset
+            return offset(of: a) < offset(of: b)
         }
         var pieces: [WorkshopPiece] = []
         for it in made {
@@ -431,9 +437,17 @@ extension KitchenPlan {
                 notes.append(contentsOf: own.notes)
             }
             if it.kind == .niche { notes.append(contentsOf: nicheWorkshopNotes(it)) }
-            let what = it.name.isEmpty ? it.kind.nombre : "\(it.kind.nombre): \(it.name)"
-            pieces.append(WorkshopPiece(number: pieces.count + 1, item: it, what: what,
-                                        size: "\(cm(it.width)) × \(cm(it.depth)) × \(cm(it.height)) cm", notes: notes))
+            var what = it.name.isEmpty ? it.kind.nombre : "\(it.kind.nombre): \(it.name)"
+            let missing = it.missingSizes
+            func given(_ mm: Double, _ which: KCornerSize) -> String { missing.contains(which) ? "POR MEDIR" : cm(mm) }
+            var size = "\(given(it.width, .along)) × \(given(it.depth, .depth)) × \(given(it.height, .height)) cm"
+            if it.corner == nil, !missing.isEmpty { notes.append("No cortar hasta tener lo que dice POR MEDIR") }
+            if it.corner != nil, cornerSide(it) != nil {
+                what = "Gabinete de esquina, una sola pieza" + (it.name.isEmpty ? "" : ": \(it.name)")
+                size = "ver medidas y su hoja"
+                notes.append(contentsOf: cornerWorkshopNotes(it))
+            }
+            pieces.append(WorkshopPiece(number: pieces.count + 1, item: it, what: what, size: size, notes: notes))
         }
         return pieces
     }
@@ -634,15 +648,17 @@ struct KitchenPlan: Identifiable, Codable, Equatable {
     // MARK: footprints
 
     /// Corners of the item seen from above: back-left, back-right,
-    /// front-right, front-left.
+    /// front-right, front-left. For a corner cabinet, of the part along its
+    /// own wall: `outline(of:)` is the whole of it.
     func footprint(_ it: KItem) -> [P2] {
         if let w = it.wall, w >= 0, w < wallCount {
             let f = frame(w)
             let depth = it.kind == .niche ? min(it.depth, KitchenPlan.nichePlanDepth) : it.depth
-            return [f.point(it.offset, it.gap),
-                    f.point(it.offset + it.width, it.gap),
-                    f.point(it.offset + it.width, it.gap + depth),
-                    f.point(it.offset, it.gap + depth)]
+            let left = offset(of: it)
+            return [f.point(left, it.gap),
+                    f.point(left + it.width, it.gap),
+                    f.point(left + it.width, it.gap + depth),
+                    f.point(left, it.gap + depth)]
         }
         let a = it.angle * Double.pi / 180
         let u = P2(cos(a), sin(a)), v = P2(-sin(a), cos(a))
@@ -655,7 +671,9 @@ struct KitchenPlan: Identifiable, Codable, Equatable {
 
     /// The item turned by `degrees`, clockwise as the plan is drawn. One that
     /// stands against a wall comes off it and stands free where it was.
+    /// A corner cabinet stays as it is: its corner holds it.
     func turned(_ it: KItem, by degrees: Double) -> KItem {
+        if it.corner != nil { return it }
         var item = it
         if let w = it.wall, w >= 0, w < wallCount {
             let fp = footprint(it)
@@ -696,12 +714,18 @@ struct KitchenPlan: Identifiable, Codable, Equatable {
     /// First free spot on a wall for something `width` wide in the height
     /// band [mount, mount + height]: just right of what is already there.
     func nextFreeOffset(wall: Int, width: Double, mount: Double, height: Double) -> Double {
-        var x = 0.0
-        for it in items where it.wall == wall {
-            let overlapsBand = it.mount < mount + height - 1 && mount < it.top - 1
-            if overlapsBand { x = max(x, it.offset + it.width) }
+        var x = 0.0, cornerStart = Double.infinity, cornerEnd = 0.0
+        for it in items {
+            guard let span = stretch(of: it, on: wall), it.mount < mount + height - 1, mount < it.top - 1 else { continue }
+            if it.corner != nil, span.a > 0 {
+                // A corner cabinet at the wall's right end: there may be room before it.
+                cornerStart = min(cornerStart, span.a)
+                cornerEnd = max(cornerEnd, span.b)
+            } else {
+                x = max(x, span.b)
+            }
         }
-        return x
+        return x + width <= cornerStart + 0.5 ? x : max(x, cornerEnd)
     }
 
     // MARK: typed lengths
@@ -910,6 +934,334 @@ func cmText(_ mm: Double) -> String {
 /// "3.42 m".
 func metresText(_ mm: Double) -> String { String(format: "%.2f m", mm / 1000) }
 
+// MARK: a cabinet that turns a corner
+
+/// A size of a corner cabinet that somebody has to give.
+enum KCornerSize: String, Codable, CaseIterable, Identifiable {
+    case along, depth, sideAlong, sideDepth, curve, height
+    var id: String { rawValue }
+}
+
+/// Makes an item one piece that turns the corner at an end of its wall and
+/// carries on along the next wall. The item's own width and depth are the
+/// part along its own wall; both parts are measured from the corner.
+struct KCorner: Codable, Equatable {
+    /// It turns at its wall's left end, as you face the wall. Otherwise at the right end.
+    var atLeft: Bool
+    /// The part along the next wall: how far it reaches from the corner, and how deep it is.
+    var length: Double
+    var depth: Double
+    /// The two fronts meet in a curve instead of a square inside corner.
+    var curved = true
+    /// The curve's radius, or nil while nobody has given it.
+    var radius: Double?
+    /// Sizes that are only starting values, or missing: nobody has measured or written them.
+    var toMeasure: [KCornerSize] = []
+
+    /// The sizes still to be measured. A square inside corner has no radius to
+    /// measure; a curve without a radius always has.
+    var missing: [KCornerSize] {
+        KCornerSize.allCases.filter { $0 == .curve ? curved && (radius == nil || toMeasure.contains(.curve)) : toMeasure.contains($0) }
+    }
+}
+
+extension KItem {
+    /// The sizes nobody has measured or written, which no sheet may give as a number to cut from.
+    var missingSizes: [KCornerSize] { corner?.missing ?? unmeasured ?? [] }
+}
+
+/// One step of a wall's chain of lengths, and whether its length is known.
+struct KChainStep: Equatable {
+    var span: KSpan
+    var known: Bool
+}
+
+/// A corner cabinet from above.
+struct KCornerShape {
+    /// All round it, the curve as short straight steps.
+    var outline: [P2]
+    /// The room's corner, then the end of each part at the wall and at its front.
+    var corner: P2
+    var end: P2
+    var endFront: P2
+    var sideEnd: P2
+    var sideEndFront: P2
+    /// The front edges on each side of the curve, from the curve to the cabinet's end.
+    /// One that lies inside the other part has no length.
+    var front: (a: P2, b: P2)
+    var sideFront: (a: P2, b: P2)
+    /// The curve from one front to the other; empty when the inside corner is square.
+    var curve: [P2]
+    /// Where the fronts would meet without a curve.
+    var inside: P2
+    /// The largest radius these lengths and depths leave room for, and the one drawn.
+    var largestRadius: Double
+    var radius: Double
+}
+
+extension KitchenPlan {
+    /// The wall a corner cabinet turns onto, and whether they meet at that wall's left end.
+    func cornerSide(_ it: KItem) -> (wall: Int, atItsLeft: Bool)? {
+        guard let corner = it.corner, let w = it.wall, w >= 0, w < wallCount else { return nil }
+        return neighbour(of: w, atLeft: corner.atLeft)
+    }
+
+    /// Left edge along the item's own wall. A corner cabinet always sits tight in its corner.
+    func offset(of it: KItem) -> Double {
+        guard let corner = it.corner, let w = it.wall, w >= 0, w < wallCount else { return it.offset }
+        return corner.atLeft ? 0 : wallLength(w) - it.width
+    }
+
+    /// What an item takes up along a wall: its own, or the one a corner cabinet turns onto.
+    func stretch(of it: KItem, on wall: Int) -> KSpan? {
+        if it.wall == wall {
+            let a = offset(of: it)
+            return KSpan(a: a, b: a + it.width)
+        }
+        guard let corner = it.corner, let side = cornerSide(it), side.wall == wall else { return nil }
+        let length = wallLength(wall)
+        return side.atItsLeft ? KSpan(a: 0, b: corner.length) : KSpan(a: length - corner.length, b: length)
+    }
+
+    /// The shape of a corner cabinet. With `overhang`, both fronts stand that much further out, as a worktop does.
+    func cornerShape(_ it: KItem, overhang: Double = 0) -> KCornerShape? {
+        guard let corner = it.corner, let w = it.wall, let side = cornerSide(it) else { return nil }
+        func cross(_ a: P2, _ b: P2) -> Double { a.x * b.y - a.y * b.x }
+        let own = frame(w), next = frame(side.wall)
+        let c = own.point(corner.atLeft ? 0 : own.length, 0)
+        // From the corner along each wall, and out from each wall.
+        let u = corner.atLeft ? own.axis : -own.axis, v = side.atItsLeft ? next.axis : -next.axis
+        let out = own.normal * (it.depth + overhang), sideOut = next.normal * (corner.depth + overhang)
+        let end = c + u * it.width, sideEnd = c + v * corner.length
+        let turn = cross(u, v)
+        guard abs(turn) > 0.1 else { return nil }
+        // How far from the corner each front starts to be free of the other part.
+        let s = cross(sideOut - out, v) / turn, t = cross(out - sideOut, u) / -turn
+        let free = it.width - s, sideFree = corner.length - t
+        let inside = c + out + u * s
+        guard free > 0, sideFree > 0 else {
+            var all: [P2]
+            if free > 0 || (free == 0 && sideFree <= 0) {
+                // One part is no longer than the other is deep: together they are a plain box.
+                all = [c, end, end + out, c + out]
+            } else if sideFree >= 0 {
+                all = [c, sideEnd, sideEnd + sideOut, c + sideOut]
+            } else {
+                // Each is deeper than the other is long: the inside corner is where their ends cross.
+                let along = cross(end - sideEnd, out) / cross(sideOut, out)
+                all = [c, c + sideOut, sideEnd + sideOut, sideEnd + sideOut * along, end + out, c + out]
+            }
+            return KCornerShape(outline: all, corner: c, end: end, endFront: end + out, sideEnd: sideEnd, sideEndFront: sideEnd + sideOut,
+                                front: (sideFree <= 0 ? c + out : end + out, end + out),
+                                sideFront: (free <= 0 ? c + sideOut : sideEnd + sideOut, sideEnd + sideOut),
+                                curve: [], inside: inside, largestRadius: 0, radius: 0)
+        }
+        let half = acos(max(-1, min(1, simd_dot(u, v)))) / 2
+        let largest = min(free, sideFree) * tan(half)
+        let radius = corner.curved ? max(0, min(corner.radius ?? largest, largest)) : 0
+        let from = inside + u * (radius / tan(half)), to = inside + v * (radius / tan(half))
+        var curve: [P2] = []
+        if radius > 0.5 {
+            let centre = inside + simd_normalize(u + v) * (radius / sin(half))
+            let start = atan2(from.y - centre.y, from.x - centre.x)
+            var sweep = atan2(to.y - centre.y, to.x - centre.x) - start
+            if sweep > Double.pi { sweep -= 2 * Double.pi }
+            if sweep < -Double.pi { sweep += 2 * Double.pi }
+            for k in 0...16 {
+                let a = start + sweep * Double(k) / 16
+                curve.append(centre + P2(cos(a), sin(a)) * radius)
+            }
+        }
+        let outline = [c, end, end + out] + (curve.isEmpty ? [inside] : curve) + [sideEnd + sideOut, sideEnd]
+        return KCornerShape(outline: outline, corner: c, end: end, endFront: end + out, sideEnd: sideEnd, sideEndFront: sideEnd + sideOut,
+                            front: (from, end + out), sideFront: (to, sideEnd + sideOut),
+                            curve: curve, inside: inside, largestRadius: largest, radius: radius)
+    }
+
+    /// The item from above, all round. The same as its footprint for everything but a corner cabinet.
+    func outline(of it: KItem) -> [P2] { cornerShape(it)?.outline ?? footprint(it) }
+
+    /// Convex pieces that together cover the item: one, or for a corner cabinet each part and what the curve fills.
+    func parts(of it: KItem) -> [[P2]] {
+        guard let corner = it.corner, let side = cornerSide(it), let span = stretch(of: it, on: side.wall),
+              let shape = cornerShape(it) else { return [footprint(it)] }
+        let f = frame(side.wall)
+        var parts = [footprint(it), [f.point(span.a, 0), f.point(span.b, 0), f.point(span.b, corner.depth), f.point(span.a, corner.depth)]]
+        // Between the inside corner and the curve, step by step: the floor on the curve's other side is free.
+        for k in shape.curve.indices.dropFirst() { parts.append([shape.inside, shape.curve[k - 1], shape.curve[k]]) }
+        return parts
+    }
+
+    /// Whether two items stand in the same place, seen from above.
+    func overlap(_ a: KItem, _ b: KItem) -> Bool {
+        let mine = parts(of: a), theirs = parts(of: b)
+        return mine.contains { p in theirs.contains { outlinesOverlap(p, $0) } }
+    }
+
+    // MARK: two cabinets made into one
+
+    /// The cabinet that meets this one in a corner of the room and takes up the
+    /// same place there, so that the two can only be built as one piece.
+    func cornerPartner(of a: KItem) -> (item: KItem, atLeft: Bool)? {
+        let reach = 60.0
+        func joins(_ it: KItem) -> Bool {
+            [.base, .filler, .tall, .other, .wallCabinet].contains(it.kind) && it.corner == nil && it.product == nil && it.own == nil
+        }
+        guard joins(a), let w = a.wall, w >= 0, w < wallCount else { return nil }
+        for atLeft in [true, false] {
+            let gap = atLeft ? a.offset : wallLength(w) - a.offset - a.width
+            guard abs(gap) <= reach, let nb = neighbour(of: w, atLeft: atLeft) else { continue }
+            for b in items where b.id != a.id && b.wall == nb.wall && joins(b) {
+                let other = nb.atItsLeft ? b.offset : wallLength(nb.wall) - b.offset - b.width
+                let sameHeight = a.mount < b.top - 1 && b.mount < a.top - 1
+                if abs(other) <= reach, sameHeight, overlap(a, b) { return (b, atLeft) }
+            }
+        }
+        return nil
+    }
+
+    /// Makes an item and its partner in the corner one cabinet. Both keep their
+    /// lengths, now measured from the corner. False when it has no partner.
+    @discardableResult
+    mutating func joinCorner(_ id: UUID, toMeasure: [KCornerSize] = [.curve]) -> Bool {
+        guard var a = items.first(where: { $0.id == id }), let found = cornerPartner(of: a), let w = a.wall else { return false }
+        var b = found.item, atLeft = found.atLeft, missing = Set(toMeasure)
+        // The longer one carries on as the whole cabinet. It keeps this partner, whatever meets it at its other end.
+        if a.width < b.width {
+            guard let side = neighbour(of: w, atLeft: atLeft) else { return false }
+            let turned: [KCornerSize: KCornerSize] = [.along: .sideAlong, .sideAlong: .along, .depth: .sideDepth, .sideDepth: .depth]
+            swap(&a, &b)
+            atLeft = side.atItsLeft
+            missing = Set(missing.map { turned[$0] ?? $0 })
+        }
+        var whole = a
+        // A corner filler becomes part of the cabinet it meets, and a base cabinet says how high it is.
+        let lead = b.kind == .base || a.kind == .filler ? b : a
+        whole.kind = lead.kind
+        whole.height = lead.height
+        whole.mount = lead.mount
+        whole.gap = 0
+        whole.scanned = false
+        let named = [a.name, b.name].first { name in
+            ["corner", "esquin"].contains { name.lowercased().contains($0) }
+        }
+        whole.name = named ?? "Corner cabinet"
+        // What was still to be measured on either of them still is.
+        for size in a.missingSizes where size != .height { missing.insert(size) }
+        for size in b.missingSizes where size != .height { missing.insert(size == .along ? .sideAlong : .sideDepth) }
+        if lead.missingSizes.contains(.height) { missing.insert(.height) }
+        whole.unmeasured = nil
+        whole.corner = KCorner(atLeft: atLeft, length: b.width, depth: b.depth, toMeasure: KCornerSize.allCases.filter(missing.contains))
+        whole.offset = offset(of: whole)
+        items.removeAll { $0.id == b.id }
+        if let i = items.firstIndex(where: { $0.id == a.id }) { items[i] = whole }
+        return true
+    }
+
+    /// The two plain cabinets a corner cabinet would be without the corner. Each keeps what was still to be measured on its part.
+    func splitCorner(_ it: KItem) -> [KItem] {
+        guard let corner = it.corner else { return [it] }
+        var own = it
+        own.offset = offset(of: it)
+        own.corner = nil
+        own.unmeasured = corner.missing.filter { [.along, .depth, .height].contains($0) }
+        guard let side = cornerSide(it), let span = stretch(of: it, on: side.wall) else { return [own] }
+        var other = own
+        other.id = UUID()
+        other.wall = side.wall
+        other.offset = span.a
+        other.width = corner.length
+        other.depth = corner.depth
+        other.unmeasured = corner.missing.compactMap { size -> KCornerSize? in
+            switch size {
+            case .sideAlong: return .along
+            case .sideDepth: return .depth
+            case .height: return .height
+            default: return nil
+            }
+        }
+        return [own, other]
+    }
+
+    // MARK: a wall's chain of lengths
+
+    /// The lengths along a wall from one edge to the next, for the pieces in
+    /// `row`. A length nobody has measured is not known, and neither is a gap
+    /// that ends where such a length does.
+    func chain(of row: [KItem], on wall: Int) -> [KChainStep] {
+        let length = wallLength(wall)
+        var edges: Set<Double> = [0, length], loose: Set<Double> = []
+        var spans: [KChainStep] = []
+        for it in row {
+            guard let span = stretch(of: it, on: wall) else { continue }
+            let a = max(0, min(length, span.a)), b = max(0, min(length, span.b))
+            let own = it.wall == wall
+            let known = !it.missingSizes.contains(own ? .along : .sideAlong)
+            edges.formUnion([a, b])
+            spans.append(KChainStep(span: KSpan(a: a, b: b), known: known))
+            // The end in the corner is sure; the other one moves with the length.
+            let fromLeft = own ? it.corner?.atLeft ?? true : cornerSide(it)?.atItsLeft ?? true
+            if !known { loose.insert(fromLeft ? b : a) }
+        }
+        loose.subtract([0, length])
+        let marks = edges.sorted()
+        return zip(marks, marks.dropFirst()).map { a, b in
+            let pieces = spans.filter { $0.span.a == a && $0.span.b == b }
+            let known = pieces.isEmpty ? !loose.contains(a) && !loose.contains(b) : pieces.allSatisfy(\.known)
+            return KChainStep(span: KSpan(a: a, b: b), known: known)
+        }
+    }
+
+    // MARK: a corner cabinet in words
+
+    /// For the cabinet list and the shared spreadsheet: every size, and which are missing.
+    func listName(_ it: KItem) -> String {
+        let missing = it.missingSizes
+        guard let corner = it.corner, let w = it.wall, let side = cornerSide(it) else {
+            let words = missing.map { $0 == .along ? "width" : $0.rawValue }
+            return words.isEmpty ? it.title : "\(it.title), still to be measured: \(words.joined(separator: ", "))"
+        }
+        func size(_ mm: Double, _ which: KCornerSize) -> String { missing.contains(which) ? "to be measured" : cmText(mm) }
+        var text = "\(it.title), one piece round the corner: \(size(it.width, .along)) along wall \(w + 1), depth \(size(it.depth, .depth)); "
+            + "\(size(corner.length, .sideAlong)) along wall \(side.wall + 1), depth \(size(corner.depth, .sideDepth)); height \(size(it.height, .height)); "
+        if corner.curved {
+            text += "curved front, radius " + (missing.contains(.curve) ? "to be measured" : corner.radius.map(cmText) ?? "to be measured")
+        } else {
+            text += "square inside corner"
+        }
+        return text
+    }
+
+    /// For the workshop sheet, in Spanish. A size nobody gave reads "POR MEDIR", never a number to cut from.
+    func cornerWorkshopNotes(_ it: KItem) -> [String] {
+        guard let corner = it.corner, let w = it.wall, let side = cornerSide(it) else { return [] }
+        let missing = corner.missing
+        func size(_ mm: Double, _ which: KCornerSize) -> String { missing.contains(which) ? "POR MEDIR" : tallerText(mm) }
+        var notes = ["Una sola pieza que da vuelta en la esquina de las paredes \(w + 1) y \(side.wall + 1)"
+                        + (corner.curved ? ", con frente curvo" : ", con esquina interior recta"),
+                     "Sobre la pared \(w + 1): \(size(it.width, .along)) desde la esquina · fondo \(size(it.depth, .depth))",
+                     "Sobre la pared \(side.wall + 1): \(size(corner.length, .sideAlong)) desde la esquina · fondo \(size(corner.depth, .sideDepth))"]
+        if corner.curved {
+            let given = missing.contains(.curve) ? nil : corner.radius
+            let largest = cornerShape(it)?.largestRadius ?? 0
+            let depthsKnown = !missing.contains(.depth) && !missing.contains(.sideDepth)
+            notes.append("Radio de la curva: " + (given.map(tallerText) ?? "POR MEDIR" + (depthsKnown ? ", caben \(tallerText(largest)) como máximo" : "")))
+        }
+        notes.append("Alto: \(size(it.height, .height))")
+        notes.append((missing.isEmpty ? "" : "No cortar hasta tener lo que dice POR MEDIR. ") + "Medir las paredes ya terminadas antes de cortar")
+        return notes
+    }
+}
+
+/// Centimetres with the inches a tape or a drawing would show: "69.8 cm (27 1/2 pulg)".
+func tallerText(_ mm: Double) -> String {
+    let eighths = Int((mm / 25.4 * 8).rounded())
+    var top = eighths % 8, bottom = 8
+    while top > 0, top % 2 == 0 { top /= 2; bottom /= 2 }
+    let inches = top == 0 ? "\(eighths / 8)" : (eighths < 8 ? "\(top)/\(bottom)" : "\(eighths / 8) \(top)/\(bottom)")
+    return "\(cmText(mm)) (\(inches) pulg)"
+}
+
 // MARK: worktop
 
 struct KSpan: Equatable {
@@ -923,9 +1275,9 @@ extension KitchenPlan {
     /// `landingOnly` leaves out sinks and cooktops.
     func counterSpans(wall: Int, landingOnly: Bool) -> [KSpan] {
         var spans: [KSpan] = []
-        for it in items where it.wall == wall && it.standsOnFloor {
-            if landingOnly ? it.kind.isLanding : it.kind.hasCounter {
-                spans.append(KSpan(a: it.offset, b: it.offset + it.width))
+        for it in items where it.standsOnFloor {
+            if landingOnly ? it.kind.isLanding : it.kind.hasCounter, let span = stretch(of: it, on: wall) {
+                spans.append(span)
             }
         }
         spans.sort { $0.a < $1.a }
@@ -982,7 +1334,15 @@ extension KitchenPlan {
     /// Right when nothing overlaps, which the checks report separately.
     var counterSquareMetres: Double {
         var total = 0.0
-        for it in items where it.kind.hasCounter && it.standsOnFloor { total += it.width * it.depth }
+        for it in items where it.kind.hasCounter && it.standsOnFloor {
+            let edge = outline(of: it)
+            var twice = 0.0
+            for i in edge.indices {
+                let a = edge[i], b = edge[(i + 1) % edge.count]
+                twice += a.x * b.y - b.x * a.y
+            }
+            total += abs(twice) / 2
+        }
         return total / 1_000_000
     }
 }
@@ -1052,8 +1412,8 @@ extension KitchenPlan {
             take(rayHit(o, d, e.a, e.b))
         }
         for other in items where other.id != ignoring && other.standsOnFloor {
-            let fp = footprint(other)
-            for i in 0..<4 { take(rayHit(o, d, fp[i], fp[(i + 1) % 4])) }
+            let edge = outline(of: other)
+            for i in edge.indices { take(rayHit(o, d, edge[i], edge[(i + 1) % edge.count])) }
         }
         return best
     }
@@ -1061,6 +1421,24 @@ extension KitchenPlan {
     /// Clear floor in front of an item: the least of three rays, one in the
     /// middle and one 20 mm in from each end.
     func frontClearance(_ it: KItem) -> Double? {
+        if let shape = cornerShape(it), let w = it.wall, let side = cornerSide(it) {
+            // Both fronts, from the curve to the cabinet's end. A curve that takes a front up
+            // whole is looked at near the cabinet's end, away from what stands on the other wall.
+            var best: Double?
+            for (edge, wall) in [(shape.front, w), (shape.sideFront, side.wall)] {
+                let taken = simd_distance(edge.a, edge.b) < 1 && !shape.curve.isEmpty
+                let start = taken ? shape.inside : edge.a
+                let run = edge.b - start
+                let len = simd_length(run)
+                if len < 1 { continue }
+                let inset = min(20, len / 4)
+                for along in [inset, len / 2, len - inset] where !taken || along > 100 || along == len - inset {
+                    if let t = clearDistance(from: start + run / len * along, toward: frame(wall).normal, ignoring: it.id, ownWall: wall),
+                       best == nil || t < best! { best = t }
+                }
+            }
+            return best
+        }
         let fp = footprint(it)
         let f = front(it)
         let edge = fp[2] - fp[3]
@@ -1105,6 +1483,25 @@ extension KitchenPlan {
         return (front(s).mid, front(c).mid, front(f).mid)
     }
 
+    private func cornerIssues(_ it: KItem, _ corner: KCorner, _ add: (KIssueLevel, String, [UUID]) -> Void) {
+        guard let w = it.wall, let side = cornerSide(it), let shape = cornerShape(it) else {
+            add(.error, "\(it.title) turns a corner, but there is no wall for it to turn onto.", [it.id])
+            return
+        }
+        for (wall, length) in [(w, it.width), (side.wall, corner.length)] where length > wallLength(wall) + 0.5 {
+            add(.error, "\(it.title) is \(cmText(length - wallLength(wall))) longer than wall \(wall + 1).", [it.id])
+        }
+        if it.top > ceiling + 0.5 {
+            add(.error, "\(it.title) is \(cmText(it.top - ceiling)) taller than the ceiling.", [it.id])
+        }
+        if min(it.width, it.depth, it.height, corner.length, corner.depth) < 1 {
+            add(.error, "\(it.title) has a size of zero.", [it.id])
+        }
+        if corner.curved, let radius = corner.radius, radius > shape.largestRadius + 0.5 {
+            add(.error, "A curve of \(cmText(radius)) does not fit \(it.title): with these lengths and depths it can be \(cmText(shape.largestRadius)) at most.", [it.id])
+        }
+    }
+
     func issues() -> [KIssue] {
         var out: [KIssue] = []
         func add(_ level: KIssueLevel, _ text: String, _ ids: [UUID] = []) {
@@ -1124,12 +1521,20 @@ extension KitchenPlan {
 
         // Each item against its wall, the ceiling and the room.
         for it in items {
+            let many = it.missingSizes.count
+            if many > 0 {
+                add(.warning, "\(it.title) has \(many) size\(many == 1 ? "" : "s") still to be measured. The workshop sheet says so instead of giving a number.", [it.id])
+            }
             if let w = it.wall {
                 if w < 0 || w >= wallCount {
                     add(.error, "\(it.title) is on a wall that no longer exists.", [it.id])
                     continue
                 }
                 let len = wallLength(w)
+                if let corner = it.corner {
+                    cornerIssues(it, corner, add)
+                    continue
+                }
                 if it.offset < -0.5 {
                     add(.error, "\(it.title) starts \(cmText(-it.offset)) before the left end of wall \(w + 1).", [it.id])
                 }
@@ -1156,7 +1561,7 @@ extension KitchenPlan {
                 let vertical = a.mount < b.top - 1 && b.mount < a.top - 1
                 // A niche inside the shower shares its space; only crossing the glass is a problem (checked below).
                 if (a.kind == .niche && b.kind == .shower) || (b.kind == .niche && a.kind == .shower) { continue }
-                if vertical && outlinesOverlap(footprint(a), footprint(b)) {
+                if vertical && overlap(a, b) {
                     add(.error, "\(a.title) and \(b.title) overlap.", [a.id, b.id])
                 }
             }
@@ -1168,8 +1573,9 @@ extension KitchenPlan {
             let swing = [f.point(o.offset, 0), f.point(o.offset + o.width, 0),
                          f.point(o.offset + o.width, o.width), f.point(o.offset, o.width)]
             for it in items {
-                let sameWall = it.wall == o.wall
-                let sideways = it.offset < o.offset + o.width - 5 && o.offset < it.offset + it.width - 5
+                let span = stretch(of: it, on: o.wall)
+                let sameWall = span != nil
+                let sideways = span.map { $0.a < o.offset + o.width - 5 && o.offset < $0.b - 5 } ?? false
                 let vertical = it.mount < o.sill + o.height - 5 && o.sill < it.top - 5
                 if sameWall && sideways && vertical {
                     switch o.kind {
@@ -1177,7 +1583,7 @@ extension KitchenPlan {
                     case .door: add(.error, "\(it.title) blocks the door on wall \(o.wall + 1).", [it.id])
                     case .passage: add(.error, "\(it.title) blocks the passage on wall \(o.wall + 1).", [it.id])
                     }
-                } else if o.kind == .door && it.standsOnFloor && outlinesOverlap(swing, footprint(it)) {
+                } else if o.kind == .door && it.standsOnFloor && parts(of: it).contains(where: { outlinesOverlap(swing, $0) }) {
                     add(.warning, "\(it.title) is where the door on wall \(o.wall + 1) swings if it opens into the room.", [it.id])
                 }
             }
@@ -1299,7 +1705,7 @@ extension KitchenPlan {
                     add(.warning, "Work triangle: \(name) is \(metresText(d)); the guideline is at most \(metresText(KRule.triangleLegMax)).")
                 }
                 for it in items where it.standsOnFloor && !corner3.contains(it.id) && (it.wall == nil || it.kind == .tall) {
-                    let cut = lengthInside(a, b, footprint(it))
+                    let cut = parts(of: it).map { lengthInside(a, b, $0) }.max() ?? 0
                     if cut > KRule.triangleCrossMax {
                         add(.warning, "Work triangle: the walk from \(name) passes \(cmText(cut)) through \(it.title).", [it.id])
                     }
@@ -1339,8 +1745,10 @@ extension KitchenPlan {
 
         // What hangs over the cooking.
         for cook in items where (cook.kind == .cooktop || cook.kind == .stove) && cook.wall != nil {
-            for over in items where over.wall == cook.wall && over.id != cook.id && over.mount >= cook.top - 1 {
-                let sideways = over.offset < cook.offset + cook.width - 5 && cook.offset < over.offset + over.width - 5
+            for over in items where over.id != cook.id && over.mount >= cook.top - 1 {
+                // A corner cabinet hangs along both of its walls.
+                guard let wall = cook.wall, let span = stretch(of: over, on: wall) else { continue }
+                let sideways = span.a < cook.offset + cook.width - 5 && cook.offset < span.b - 5
                 let room = over.mount - cook.top
                 if sideways && room < KRule.hoodAboveCooking - 0.5 {
                     add(.warning, "\(over.title) is \(cmText(room)) above \(cook.title). Under \(cmText(KRule.hoodAboveCooking)) is less than most manuals allow; check both manuals.", [over.id, cook.id])
@@ -1401,15 +1809,16 @@ extension KitchenPlan {
             let group = items.filter { $0.kind == kind }
             var seen: [String] = []
             for it in group {
-                let key = "\(it.title)|\(Int(it.width.rounded()))|\(Int(it.depth.rounded()))|\(Int(it.height.rounded()))"
+                let label = listName(it)
+                let key = "\(label)|\(Int(it.width.rounded()))|\(Int(it.depth.rounded()))|\(Int(it.height.rounded()))"
                 if seen.contains(key) { continue }
                 seen.append(key)
                 let same = group.filter {
-                    $0.title == it.title && Int($0.width.rounded()) == Int(it.width.rounded())
+                    listName($0) == label && Int($0.width.rounded()) == Int(it.width.rounded())
                         && Int($0.depth.rounded()) == Int(it.depth.rounded())
                         && Int($0.height.rounded()) == Int(it.height.rounded())
                 }
-                rows.append(KScheduleRow(label: it.title, width: it.width, depth: it.depth, height: it.height, count: same.count))
+                rows.append(KScheduleRow(label: label, width: it.width, depth: it.depth, height: it.height, count: same.count))
             }
         }
         if modernBath == true {
@@ -1439,7 +1848,10 @@ extension KitchenPlan {
         for it in items {
             let wall = it.wall.map { String($0 + 1) } ?? "free"
             let price = it.product?.priceMXN.map { String(format: "%.0f", $0) } ?? ""
-            lines.append("\(cell(it.title)),\(wall),\(cm(it.offset)),\(cm(it.width)),\(cm(it.mount)),\(it.product?.sku ?? ""),\(price),\(it.product?.url ?? "")")
+            lines.append("\(cell(it.title)),\(wall),\(cm(offset(of: it))),\(cm(it.width)),\(cm(it.mount)),\(it.product?.sku ?? ""),\(price),\(it.product?.url ?? "")")
+            if let side = cornerSide(it), let span = stretch(of: it, on: side.wall) {
+                lines.append("\(cell("+ the same piece round the corner")),\(side.wall + 1),\(cm(span.a)),\(cm(span.length)),\(cm(it.mount)),,,")
+            }
             // What is bought with it gets a line of its own, so the shopping list is complete.
             for part in it.product?.parts ?? [] {
                 let partPrice = part.priceMXN.map { String(format: "%.0f", $0) } ?? ""
@@ -1676,6 +2088,8 @@ struct SketchReading: Codable, Equatable {
     var openings: [SketchOpening]
     var items: [SketchItem]
     var questions: [String]
+    /// The person said that two cabinets meeting in a corner are not one piece. Never sent by the server.
+    var cornersApart: Bool? = nil
 
     static let empty = SketchReading(roomType: "kitchen", walls: [], openings: [], items: [], questions: [])
 
@@ -1762,6 +2176,7 @@ extension KitchenPlan {
             lo = P2(min(lo.x, p.x), min(lo.y, p.y))
             hi = P2(max(hi.x, p.x), max(hi.y, p.y))
         }
+        var guessed = Set<UUID>()
         for s in r.items {
             let onWall = r.walls.indices.contains(s.wall)
             var item = KItem(kind: KItemKind(rawValue: s.kind) ?? .other, wall: onWall ? s.wall : nil)
@@ -1773,6 +2188,17 @@ extension KitchenPlan {
                 item.centre = (lo + hi) / 2
             }
             plan.items.append(item)
+            if !s.measured { guessed.insert(item.id) }
+        }
+        if r.cornersApart != true {
+            for it in plan.items {
+                guard let partner = plan.cornerPartner(of: it)?.item else { continue }
+                // A drawing gives lengths along the walls, never depths or heights.
+                var unknown: [KCornerSize] = [.depth, .sideDepth, .curve, .height]
+                if guessed.contains(it.id) { unknown.append(.along) }
+                if guessed.contains(partner.id) { unknown.append(.sideAlong) }
+                plan.joinCorner(it.id, toMeasure: unknown)
+            }
         }
         return plan
     }
@@ -1878,19 +2304,25 @@ extension KitchenPlan {
     /// shorter than drawn they close up instead of overlapping, and only
     /// overlap when together they are longer than the wall.
     private func offsets(for w: Int, of drawing: KitchenPlan, on wall: Int) -> [UUID: Double] {
-        let row = drawing.items.filter { $0.wall == w }.sorted { $0.offset < $1.offset }
         let drawn = drawing.wallLength(w), length = wallLength(wall)
-        func sideBySide(_ i: Int, _ j: Int) -> Bool { row[i].offset + row[i].width <= row[j].offset + 1 }
+        // A corner cabinet, or its part on this wall, stays tight in its corner.
+        var row: [(id: UUID, span: KSpan, pinned: Bool)] = []
+        for it in drawing.items {
+            if let span = drawing.stretch(of: it, on: w) { row.append((id: it.id, span: span, pinned: it.corner != nil)) }
+        }
+        row.sort { $0.span.a < $1.span.a }
+        func sideBySide(_ i: Int, _ j: Int) -> Bool { row[i].span.b <= row[j].span.a + 1 }
         var at: [Double] = row.map { it in
-            let middle = (it.offset + it.width / 2) / drawn * length
-            return max(0, middle - it.width / 2)
+            if it.pinned { return it.span.a < 1 ? 0 : length - it.span.length }
+            let middle = (it.span.a + it.span.b) / 2 / drawn * length
+            return max(0, middle - it.span.length / 2)
         }
-        for j in row.indices {
-            for i in 0..<j where sideBySide(i, j) { at[j] = max(at[j], at[i] + row[i].width) }
+        for j in row.indices where !row[j].pinned {
+            for i in 0..<j where sideBySide(i, j) { at[j] = max(at[j], at[i] + row[i].span.length) }
         }
-        for i in row.indices.reversed() {
-            at[i] = min(at[i], length - row[i].width)
-            for j in (i + 1)..<row.count where sideBySide(i, j) { at[i] = min(at[i], at[j] - row[i].width) }
+        for i in row.indices.reversed() where !row[i].pinned {
+            at[i] = min(at[i], length - row[i].span.length)
+            for j in (i + 1)..<row.count where sideBySide(i, j) { at[i] = min(at[i], at[j] - row[i].span.length) }
             at[i] = max(at[i], 0)
         }
         var out: [UUID: Double] = [:]
@@ -1902,14 +2334,25 @@ extension KitchenPlan {
     /// doors and windows stay this room's: they were measured. Each item
     /// keeps its size and goes to the measured wall that stands for the one
     /// it was drawn on, at the same share of the way along.
-    func taking(itemsOf drawing: KitchenPlan, turns: Int) -> KitchenPlan {
+    func taking(itemsOf original: KitchenPlan, turns: Int) -> KitchenPlan {
         var out = self
+        var drawing = original
         let matches = wallMatches(for: drawing, turns: turns)
+        func standsFor(_ w: Int) -> Int? {
+            guard let only = matches[w].first, matches[w].count == 1, matches.filter({ $0.contains(only) }).count == 1 else { return nil }
+            return only
+        }
+        // A corner cabinet stays one piece where this room has the same corner. Elsewhere it is two cabinets again.
+        drawing.items = original.items.flatMap { it -> [KItem] in
+            guard let corner = it.corner, let w = it.wall, w >= 0, w < original.wallCount else { return [it] }
+            if let side = original.cornerSide(it), let here = standsFor(w), let next = standsFor(side.wall),
+               neighbour(of: here, atLeft: corner.atLeft)?.wall == next { return [it] }
+            return original.splitCorner(it)
+        }
         // Drawn walls that one measured wall stands for, and nothing else: their things go along it as drawn.
         var along: [Int: (wall: Int, offsets: [UUID: Double])] = [:]
         for (w, walls) in matches.enumerated() {
-            guard let only = walls.first, walls.count == 1, drawing.wallLength(w) > 1e-6,
-                  matches.filter({ $0.contains(only) }).count == 1 else { continue }
+            guard !walls.isEmpty, let only = standsFor(w), drawing.wallLength(w) > 1e-6 else { continue }
             along[w] = (only, offsets(for: w, of: drawing, on: only))
         }
         for source in drawing.items {
@@ -2104,8 +2547,9 @@ extension KitchenPlan {
                                                   width: $0.width.rounded(), sill: $0.sill, height: $0.height,
                                                   arched: $0.archRise > 0) },
             services: services.map { BriefService(kind: $0.kind.rawValue, wall: $0.wall, offset: $0.offset.rounded()) },
-            items: items.map { BriefItem(id: $0.id.uuidString, kind: $0.kind.rawValue, name: $0.title,
-                                         sku: $0.product?.sku ?? "", wall: $0.wall ?? -1, offset: $0.offset.rounded(),
+            items: items.map { BriefItem(id: $0.id.uuidString, kind: $0.kind.rawValue,
+                                         name: $0.corner == nil ? $0.title : listName($0) + ". Fixed: it stays in its corner",
+                                         sku: $0.product?.sku ?? "", wall: $0.wall ?? -1, offset: offset(of: $0).rounded(),
                                          width: $0.width, depth: $0.depth, height: $0.height, mount: $0.mount,
                                          parts: ($0.product?.parts ?? []).map { BriefPart(sku: $0.sku, name: $0.name) },
                                          image: $0.product?.image ?? "", own: $0.own != nil,
@@ -2138,6 +2582,8 @@ extension KitchenPlan {
         for a in layout.items {
             let onWall = a.wall >= 0 && a.wall < wallCount
             if let i = p.items.firstIndex(where: { $0.id.uuidString == a.id }) {
+                // A corner cabinet is made for its corner.
+                if p.items[i].corner != nil { continue }
                 if onWall {
                     p.items[i].wall = a.wall
                     p.items[i].offset = fitted(a.wall, a.offset, p.items[i].width)

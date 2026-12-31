@@ -29,7 +29,7 @@ struct StandMap: View {
                 ctx.stroke(outline, with: .color(.white), lineWidth: 2)
 
                 for item in plan.items {
-                    let foot = plan.footprint(item)
+                    let foot = plan.outline(of: item)
                     var shape = Path()
                     shape.move(to: fit.pt(foot[0]))
                     for corner in foot.dropFirst() { shape.addLine(to: fit.pt(corner)) }
