@@ -612,10 +612,10 @@ let kTurnReading = SketchReading(
             SketchItem(kind: "base", label: "Cabinet", wall: 1, offset: 0, width: 1626, measured: true),
             SketchItem(kind: "fridge", label: "Refrigerator", wall: 1, offset: 1626, width: 914, measured: true)],
     questions: [])
-func kTurnRoom(_ degrees: Double, backwards: Bool = false) -> KitchenPlan {
+func kTurnRoom(_ degrees: Double, backwards: Bool = false, top: Double = 2839, right: Double = 2563) -> KitchenPlan {
     let a = degrees * Double.pi / 180
     let across = kp(cos(a), sin(a)), down = kp(-sin(a), cos(a)), start = kp(777, -1234)
-    let pts: [P2] = [start + down * 1708, start, start + across * 2839, start + across * 2839 + down * 2563]
+    let pts: [P2] = [start + down * 1708, start, start + across * top, start + across * top + down * right]
     var room = KitchenPlan(name: "S", corners: backwards ? Array(pts.reversed()) : pts, closed: false)
     room.source = "scan"
     return room
@@ -647,6 +647,13 @@ if let drawing = KitchenPlan.fromSketch(kTurnReading, name: "K") {
         }
     }
     expect("turned scan: right at every angle, whichever way its walls run \(wrong)", wrong.isEmpty, true)
+    // Walls measured a few cm shorter than drawn: everything still fits, so it closes up and stays in order.
+    let shorter = kTurnRoom(38.6, top: 2810, right: 2545)
+    let snug = shorter.taking(itemsOf: drawing, turns: shorter.turnsByFit(for: drawing)[0])
+    expect("turned scan: on shorter walls nothing new overlaps", Float(snug.issues().filter { $0.level == .error }.count), 1)
+    expect("turned scan: and the order is kept", snug.items.map { $0.wall ?? -1 } == [1, 1, 1, 1, 2, 2]
+           && snug.items[0].offset < snug.items[1].offset && snug.items[1].offset < snug.items[2].offset
+           && snug.items[2].offset < snug.items[3].offset && snug.items[4].offset < snug.items[5].offset, true)
     // The button steps through four different ways and comes back.
     let order = room.turnsByFit(for: drawing)
     expect("turned scan: the button offers each quarter turn once", order.sorted() == [0, 1, 2, 3], true)
@@ -668,6 +675,15 @@ for (label, walls) in [("left wall missing", Array(kTurnReading.walls.prefix(2))
     } else {
         expect("turned scan: \(label) builds", false, true)
     }
+}
+// A wall half as long as drawn: 300 wide then 1500 wide, side by side, stay side by side.
+do {
+    var drawing = KitchenPlan(name: "D", corners: [kp(0, 0), kp(4000, 0), kp(4000, 2000), kp(0, 2000)], closed: true)
+    drawing.items = [kitem(.base, wall: 0, at: 200, width: 300), kitem(.base, wall: 0, at: 500, width: 1500)]
+    let room = KitchenPlan(name: "S", corners: [kp(0, 0), kp(2000, 0), kp(2000, 2000), kp(0, 2000)], closed: true)
+    let laid = room.taking(itemsOf: drawing, turns: 0)
+    expectD("lay: on a much shorter wall the first keeps its share", laid.items[0].offset, 25)
+    expectD("lay: and the second starts where it ends", laid.items[1].offset, 325)
 }
 // Something standing free turns with the drawing.
 do {

@@ -1872,6 +1872,32 @@ extension KitchenPlan {
         }
     }
 
+    /// Where the things drawn along wall `w` of the drawing go on this room's
+    /// wall `wall`: each at the same share of the way along, then moved no more
+    /// than it takes for things drawn side by side to stay so. On a wall
+    /// shorter than drawn they close up instead of overlapping, and only
+    /// overlap when together they are longer than the wall.
+    private func offsets(for w: Int, of drawing: KitchenPlan, on wall: Int) -> [UUID: Double] {
+        let row = drawing.items.filter { $0.wall == w }.sorted { $0.offset < $1.offset }
+        let drawn = drawing.wallLength(w), length = wallLength(wall)
+        func sideBySide(_ i: Int, _ j: Int) -> Bool { row[i].offset + row[i].width <= row[j].offset + 1 }
+        var at: [Double] = row.map { it in
+            let middle = (it.offset + it.width / 2) / drawn * length
+            return max(0, middle - it.width / 2)
+        }
+        for j in row.indices {
+            for i in 0..<j where sideBySide(i, j) { at[j] = max(at[j], at[i] + row[i].width) }
+        }
+        for i in row.indices.reversed() {
+            at[i] = min(at[i], length - row[i].width)
+            for j in (i + 1)..<row.count where sideBySide(i, j) { at[i] = min(at[i], at[j] - row[i].width) }
+            at[i] = max(at[i], 0)
+        }
+        var out: [UUID: Double] = [:]
+        for i in row.indices { out[row[i].id] = at[i] }
+        return out
+    }
+
     /// This room with the drawing's fixtures and furniture added. The walls,
     /// doors and windows stay this room's: they were measured. Each item
     /// keeps its size and goes to the measured wall that stands for the one
@@ -1879,26 +1905,28 @@ extension KitchenPlan {
     func taking(itemsOf drawing: KitchenPlan, turns: Int) -> KitchenPlan {
         var out = self
         let matches = wallMatches(for: drawing, turns: turns)
+        // Drawn walls that one measured wall stands for, and nothing else: their things go along it as drawn.
+        var along: [Int: (wall: Int, offsets: [UUID: Double])] = [:]
+        for (w, walls) in matches.enumerated() {
+            guard let only = walls.first, walls.count == 1, drawing.wallLength(w) > 1e-6,
+                  matches.filter({ $0.contains(only) }).count == 1 else { continue }
+            along[w] = (only, offsets(for: w, of: drawing, on: only))
+        }
         for source in drawing.items {
             var item = source
             item.id = UUID()
             item.scanned = false
             if let w = source.wall, w >= 0, w < drawing.wallCount {
-                let drawn = drawing.frame(w)
-                let middle = source.offset + source.width / 2
-                var hit: (wall: Int, along: Double)?
-                if let only = matches[w].first, matches[w].count == 1, drawn.length > 1e-6,
-                   matches.filter({ $0.contains(only) }).count == 1 {
-                    // One drawn wall, one measured wall.
-                    hit = (only, middle / drawn.length * frame(only).length)
+                if let row = along[w], let offset = row.offsets[source.id] {
+                    item.wall = row.wall
+                    item.offset = offset
                 } else {
                     // The two outlines step differently, or no wall faces that way: go by where it was drawn.
-                    let at = placed(drawn.point(middle, 0), from: drawing, turns: turns)
-                    hit = wallPoint(nearest: at, facing: facing(w, of: drawing, turns: turns)) ?? wallPoint(nearest: at)
+                    let at = placed(drawing.frame(w).point(source.offset + source.width / 2, 0), from: drawing, turns: turns)
+                    guard let hit = wallPoint(nearest: at, facing: facing(w, of: drawing, turns: turns)) ?? wallPoint(nearest: at) else { continue }
+                    item.wall = hit.wall
+                    item.offset = max(0, min(hit.along - item.width / 2, frame(hit.wall).length - item.width))
                 }
-                guard let hit else { continue }
-                item.wall = hit.wall
-                item.offset = max(0, min(hit.along - item.width / 2, frame(hit.wall).length - item.width))
             } else {
                 item.wall = nil
                 item.centre = placed(source.centre, from: drawing, turns: turns)
