@@ -1782,22 +1782,49 @@ extension KitchenPlan {
 
 extension KitchenPlan {
     /// The lowest and highest corner.
-    var extent: (lo: P2, hi: P2) {
-        guard var lo = corners.first else { return (P2(0, 0), P2(0, 0)) }
-        var hi = lo
-        for c in corners {
+    var extent: (lo: P2, hi: P2) { extent(turnedBy: 0) }
+
+    /// The lowest and highest corner once the room is turned by `radians`,
+    /// clockwise as the plan is drawn.
+    func extent(turnedBy radians: Double) -> (lo: P2, hi: P2) {
+        guard let first = corners.first else { return (P2(0, 0), P2(0, 0)) }
+        var lo = KitchenPlan.spin(first, radians), hi = lo
+        for corner in corners {
+            let c = KitchenPlan.spin(corner, radians)
             lo = P2(min(lo.x, c.x), min(lo.y, c.y))
             hi = P2(max(hi.x, c.x), max(hi.y, c.y))
         }
         return (lo, hi)
     }
 
+    private static func spin(_ p: P2, _ radians: Double) -> P2 {
+        let c = cos(radians), s = sin(radians)
+        return P2(p.x * c - p.y * s, p.x * s + p.y * c)
+    }
+
+    /// How far the walls are turned from square to the page, in radians, at
+    /// most an eighth of a turn either way. A scan's axes come from the way
+    /// the phone pointed when it started, so a scanned room sits at any angle.
+    var skew: Double {
+        var sum = P2(0, 0)
+        for i in 0..<wallCount {
+            let f = frame(i)
+            // Times four, the directions of all the walls of a square-cornered room agree.
+            let a = 4 * atan2(f.axis.y, f.axis.x)
+            sum += P2(cos(a), sin(a)) * f.length
+        }
+        guard simd_length(sum) > 1e-6 else { return 0 }
+        let a = atan2(sum.y, sum.x) / 4
+        return abs(a) < 1e-6 ? 0 : a
+    }
+
     /// A point of `drawing` on this room's plan: the drawing is turned by
-    /// quarter turns clockwise, then stretched so its outline covers this
-    /// room's. A drawing is rarely to scale, so each direction is stretched
-    /// on its own.
+    /// quarter turns clockwise, stretched so its outline covers this room's,
+    /// and turned to this room's own angle. A drawing is rarely to scale, so
+    /// each direction is stretched on its own, along the room's walls.
     func placed(_ p: P2, from drawing: KitchenPlan, turns: Int) -> P2 {
-        let d = drawing.extent, r = extent
+        let angle = skew
+        let d = drawing.extent, r = extent(turnedBy: -angle)
         var v = p - (d.lo + d.hi) / 2
         var size = d.hi - d.lo
         for _ in 0..<(((turns % 4) + 4) % 4) {
@@ -1806,14 +1833,21 @@ extension KitchenPlan {
         }
         let mine = r.hi - r.lo
         let scale = P2(size.x > 1e-6 ? mine.x / size.x : 1, size.y > 1e-6 ? mine.y / size.y : 1)
-        return (r.lo + r.hi) / 2 + v * scale
+        return KitchenPlan.spin((r.lo + r.hi) / 2 + v * scale, angle)
     }
 
-    /// The wall of this room nearest to a point, and how far along it.
-    func wallPoint(nearest p: P2) -> (wall: Int, along: Double)? {
+    /// The way a wall of the drawing faces once the drawing lies on this room.
+    private func facing(_ wall: Int, of drawing: KitchenPlan, turns: Int) -> P2 {
+        KitchenPlan.spin(drawing.frame(wall).normal, skew + Double(turns) * Double.pi / 2)
+    }
+
+    /// The wall of this room nearest to a point, and how far along it. With
+    /// `way`, only walls that face that way, give or take an eighth of a turn.
+    func wallPoint(nearest p: P2, facing way: P2? = nil) -> (wall: Int, along: Double)? {
         var best: (wall: Int, along: Double, distance: Double)?
         for i in 0..<wallCount {
             let f = frame(i)
+            if let way, simd_dot(f.normal, way) < 0.7 { continue }
             let t = max(0, min(f.along(p), f.length))
             let distance = simd_length(p - f.point(t, 0))
             if best == nil || distance < best!.distance { best = (i, t, distance) }
@@ -1821,42 +1855,87 @@ extension KitchenPlan {
         return best.map { ($0.wall, $0.along) }
     }
 
+    /// For each wall of the drawing, the walls of this room it stands for:
+    /// those that face the same way and are nearest to it. More than one when
+    /// this room has a step the drawing leaves out, none when no wall here
+    /// faces that way.
+    func wallMatches(for drawing: KitchenPlan, turns: Int) -> [Set<Int>] {
+        (0..<drawing.wallCount).map { w in
+            let f = drawing.frame(w)
+            let way = facing(w, of: drawing, turns: turns)
+            var found = Set<Int>()
+            for share in [0.1, 0.3, 0.5, 0.7, 0.9] {
+                let at = placed(f.point(f.length * share, 0), from: drawing, turns: turns)
+                if let hit = wallPoint(nearest: at, facing: way) { found.insert(hit.wall) }
+            }
+            return found
+        }
+    }
+
     /// This room with the drawing's fixtures and furniture added. The walls,
     /// doors and windows stay this room's: they were measured. Each item
-    /// keeps its size and goes to the measured wall nearest to where the
-    /// drawing had it.
+    /// keeps its size and goes to the measured wall that stands for the one
+    /// it was drawn on, at the same share of the way along.
     func taking(itemsOf drawing: KitchenPlan, turns: Int) -> KitchenPlan {
         var out = self
+        let matches = wallMatches(for: drawing, turns: turns)
         for source in drawing.items {
             var item = source
             item.id = UUID()
             item.scanned = false
-            if let w = source.wall, w < drawing.wallCount {
-                let at = placed(drawing.frame(w).point(source.offset + source.width / 2, 0), from: drawing, turns: turns)
-                guard let hit = wallPoint(nearest: at) else { continue }
-                let length = frame(hit.wall).length
+            if let w = source.wall, w >= 0, w < drawing.wallCount {
+                let drawn = drawing.frame(w)
+                let middle = source.offset + source.width / 2
+                var hit: (wall: Int, along: Double)?
+                if let only = matches[w].first, matches[w].count == 1, drawn.length > 1e-6,
+                   matches.filter({ $0.contains(only) }).count == 1 {
+                    // One drawn wall, one measured wall.
+                    hit = (only, middle / drawn.length * frame(only).length)
+                } else {
+                    // The two outlines step differently, or no wall faces that way: go by where it was drawn.
+                    let at = placed(drawn.point(middle, 0), from: drawing, turns: turns)
+                    hit = wallPoint(nearest: at, facing: facing(w, of: drawing, turns: turns)) ?? wallPoint(nearest: at)
+                }
+                guard let hit else { continue }
                 item.wall = hit.wall
-                item.offset = max(0, min(hit.along - item.width / 2, length - item.width))
+                item.offset = max(0, min(hit.along - item.width / 2, frame(hit.wall).length - item.width))
             } else {
                 item.wall = nil
                 item.centre = placed(source.centre, from: drawing, turns: turns)
+                item = turned(item, by: skew * 180 / Double.pi + Double(turns) * 90)
             }
             out.items.append(item)
         }
         return out
     }
 
-    /// How badly the drawing, turned that way, disagrees with this room:
-    /// its proportions, and how far its doors and windows land from this
-    /// room's. Lower is better.
+    /// How badly the drawing, turned that way, disagrees with this room: its
+    /// proportions, its walls, and how far its doors and windows land from
+    /// this room's. Lower is better.
     func mismatch(of drawing: KitchenPlan, turns: Int) -> Double {
-        let d = drawing.extent, r = extent
+        let d = drawing.extent, r = extent(turnedBy: -skew)
         var size = d.hi - d.lo
         if turns % 2 != 0 { size = P2(size.y, size.x) }
         let mine = r.hi - r.lo
         var total = 0.0
         if size.x > 1, size.y > 1, mine.x > 1, mine.y > 1 {
             total += abs(log((size.x / size.y) / (mine.x / mine.y))) * 1000
+        }
+        // Walls: 2 m for a drawn wall with nothing here to stand for it, and 1 m
+        // more for each thing on it. The rest are compared by length, at one
+        // scale for the whole drawing.
+        var pairs: [(drawn: Double, real: Double)] = []
+        for (w, walls) in wallMatches(for: drawing, turns: turns).enumerated() {
+            if walls.isEmpty {
+                total += 2000 + 1000 * Double(drawing.items.filter { $0.wall == w }.count)
+            } else {
+                pairs.append((drawing.wallLength(w), walls.map { wallLength($0) }.reduce(0, +)))
+            }
+        }
+        let drawnTotal = pairs.map({ $0.drawn }).reduce(0, +)
+        if drawnTotal > 1e-6 {
+            let scale = pairs.map({ $0.real }).reduce(0, +) / drawnTotal
+            total += pairs.map { abs($0.drawn * scale - $0.real) }.reduce(0, +) / Double(pairs.count)
         }
         for o in drawing.openings {
             guard let ends = drawing.footprintOf(o) else { continue }
@@ -1867,9 +1946,12 @@ extension KitchenPlan {
         return total
     }
 
-    /// The four ways to turn the drawing, the best fit first.
+    /// The four ways to turn the drawing, the best fit first. Ways that fit
+    /// equally well to the millimetre keep their order.
     func turnsByFit(for drawing: KitchenPlan) -> [Int] {
-        [0, 1, 2, 3].map { ($0, mismatch(of: drawing, turns: $0)) }.sorted { $0.1 < $1.1 }.map(\.0)
+        [0, 1, 2, 3].map { ($0, mismatch(of: drawing, turns: $0).rounded()) }
+            .sorted { $0.1 != $1.1 ? $0.1 < $1.1 : $0.0 < $1.0 }
+            .map(\.0)
     }
 
     /// One line for the drawing reader: what the scan measured.

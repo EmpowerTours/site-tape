@@ -253,7 +253,7 @@ struct LaidOntoRoom: View {
         } header: {
             Text("\(drawing.items.count) from the drawing, on the measured walls")
         } footer: {
-            Text("The walls, doors and windows are the measured room's. Each thing from the drawing keeps its size and goes to the nearest measured wall, at the same share of the way along. The drawing was lined up by its shape and its doors and windows: if it is the wrong way round, turn it."
+            Text("The walls, doors and windows are the measured room's. Each thing from the drawing keeps its size and goes to the measured wall that matches the one it was drawn on, at the same share of the way along. The drawing was lined up by its walls and its doors and windows: if it is the wrong way round, turn it."
                  + (room.items.isEmpty ? "" : " What was already in the room is kept: delete what the new design replaces.")
                  + (errors > 0 ? " \(errors) thing\(errors == 1 ? "" : "s") overlap or do not fit: move them on the plan afterwards." : ""))
         }
