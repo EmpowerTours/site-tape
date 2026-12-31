@@ -7,20 +7,28 @@ func wall(_ d: String, _ mm: Double, _ m: Bool = true) -> SketchWall { SketchWal
 let reading = SketchReading(
     roomType: "kitchen",
     walls: [wall("right", 2839), wall("down", 2563), wall("up", 1708, false)], openings: [],
-    items: [SketchItem(kind: "stove", label: "Stove", wall: 0, offset: 0, width: 762, measured: true),
-            SketchItem(kind: "base", label: "Space", wall: 0, offset: 762, width: 533, measured: true),
-            SketchItem(kind: "sink", label: "Single sink", wall: 0, offset: 1295, width: 813, measured: true),
-            SketchItem(kind: "base", label: "Corner cabinet", wall: 0, offset: 2108, width: 698, measured: true),
-            SketchItem(kind: "base", label: "Cabinet", wall: 1, offset: 0, width: 1626, measured: true),
-            SketchItem(kind: "fridge", label: "Refrigerator", wall: 1, offset: 1626, width: 914, measured: true)],
+    items: [SketchItem(kind: "stove", label: "Stove", wall: 0, offset: 0.0, width: 762.0, measured: true),
+            SketchItem(kind: "base", label: "Space", wall: 0, offset: 762.0, width: 431.8, measured: true),
+            SketchItem(kind: "sink", label: "Single sink", wall: 0, offset: 1193.8, width: 914.4, measured: true),
+            SketchItem(kind: "base", label: "Corner cabinet", wall: 0, offset: 2108.2, width: 698.5, measured: true),
+            SketchItem(kind: "base", label: "Cabinet", wall: 1, offset: 0.0, width: 1600.2, measured: true),
+            SketchItem(kind: "fridge", label: "Refrigerator", wall: 1, offset: 1625.6, width: 908.0, measured: true)],
     questions: [])
 let a = 38.6 * Double.pi / 180
 let across = P2(cos(a), sin(a)), down = P2(-sin(a), cos(a)), start = P2(0, 0)
 var room = KitchenPlan(name: "Cocina", corners: [start + down * 1708, start, start + across * 2839, start + across * 2839 + down * 2563], closed: false)
 room.source = "scan"
 let drawing = KitchenPlan.fromSketch(reading, name: "K")!
-let plan = room.taking(itemsOf: drawing, turns: room.turnsByFit(for: drawing)[0])
+var plan = room.taking(itemsOf: drawing, turns: room.turnsByFit(for: drawing)[0])
 
+for i in plan.items.indices {
+    if plan.items[i].corner != nil {
+        plan.items[i].depth = 609.6
+        plan.items[i].corner?.depth = 609.6
+        plan.items[i].corner?.toMeasure = [.curve, .height]
+    }
+    if plan.items[i].kind == .fridge { plan.items[i].depth = 857; plan.items[i].height = 1772 }
+}
 func save(_ image: UIImage?, _ name: String) {
     guard let data = image?.pngData() else { print("no \(name)"); return }
     try! data.write(to: URL(fileURLWithPath: out + "/" + name)); print("wrote \(name)")
@@ -43,6 +51,6 @@ try? FileManager.default.removeItem(atPath: out + "/sheet.pdf")
 try! FileManager.default.copyItem(at: pdf, to: URL(fileURLWithPath: out + "/sheet.pdf"))
 print("wrote sheet")
 #if THREED
-let views = [GuideView(id: 0, label: "", said: "", eye: start + across * 300 + down * 3600, target: start + across * 2300 + down * 500)]
+let views = [GuideView(id: 0, label: "", said: "", eye: start + across * 100 + down * 3300, target: start + across * 2000 + down * 300)]
 print("3D"); for (i, v) in views.enumerated() { save(Room3DView.guide(plan: plan, from: v), "room\(i).png") }
 #endif

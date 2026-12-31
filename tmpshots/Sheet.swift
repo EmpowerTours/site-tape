@@ -184,8 +184,9 @@ enum WorkshopSheet {
             for k in 1..<marks.count {
                 let length = marks[k] - marks[k - 1]
                 let wide = CGFloat(length) * scale
-                if length >= 5, wide > 14 {
-                    write(cm(length), at: CGPoint(x: left + CGFloat(marks[k - 1]) * scale + wide / 2, y: y + 10), size: 7, centred: true)
+                if length >= 5 {
+                    // A gap too narrow for its number has it one line lower.
+                    write(cm(length), at: CGPoint(x: left + CGFloat(marks[k - 1]) * scale + wide / 2, y: y + (wide > 14 ? 10 : 19)), size: 7, centred: true)
                 }
             }
         }
