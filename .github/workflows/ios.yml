@@ -3,7 +3,7 @@ on:
   push:
     branches: [tmp/cabinet-pictures]
 concurrency:
-  group: tmp-cabinets
+  group: tmp-cabinets-${{ github.run_id }}
   cancel-in-progress: true
 jobs:
   logic:

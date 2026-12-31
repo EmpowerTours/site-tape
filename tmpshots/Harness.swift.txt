@@ -6,6 +6,7 @@ import simd
 /// Temporary: opens one screen of the app, or writes pictures, for a look at it on a simulator.
 enum Shots {
     static let env = ProcessInfo.processInfo.environment
+    static var anchor: UnitPoint { env["LOW"] == "low" ? .bottom : env["LOW"] == "mid" ? .center : .top }
     static let out = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
     static func save(_ image: UIImage?, _ name: String) {
         guard let d = image?.pngData() else { print("no \(name)"); return }
@@ -102,6 +103,13 @@ struct ShotRoot: View {
                 NavigationStack {
                     if let id { KitchenEditor(kitchens: store, planID: id) }
                 }.onAppear { if id == nil { id = store.add(Shots.plan) } }
+                .task {
+                    // Opening a sheet must change nothing.
+                    guard let what = Shots.env["EDIT"] else { return }
+                    try? await Task.sleep(for: .seconds(5))
+                    let now = store.plans.first { $0.id == id }?.items ?? [], same = now == Shots.plan.items
+                    try? "@@SAME \(what) \(Shots.env["PLAN"] ?? "mine") \(same) \(now.map { $0.given?.count ?? 0 })".write(to: Shots.out.appendingPathComponent("same-\(what)-\(Shots.env["LOW"] ?? "t").txt"), atomically: true, encoding: .utf8)
+                }
             }
         }
     }
