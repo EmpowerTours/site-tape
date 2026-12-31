@@ -27,6 +27,8 @@ struct NumberField: View {
         }
         .onAppear { text = Self.show(value / factor) }
         .onChange(of: text) { _, new in
+            // Showing a size rounds it: only what somebody types may change it, or count as measured.
+            guard focused || new != Self.show(value / factor) else { return }
             if let v = Self.parse(new), abs(v * factor - value) > 0.01 { value = v * factor }
         }
         .onChange(of: value) { _, new in
