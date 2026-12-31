@@ -29,6 +29,18 @@ for i in plan.items.indices {
     }
     if plan.items[i].kind == .fridge { plan.items[i].depth = 857; plan.items[i].height = 1772 }
 }
+// The hood goes in the way the app's own Add button puts it: the first free stretch of the wall at its height.
+var hood = KItem(kind: .hood, wall: 1)
+hood.offset = plan.nextFreeOffset(wall: 1, width: 760, mount: hood.mount, height: hood.height)
+hood.width = 745; hood.depth = 470; hood.height = 315
+plan.items.append(hood)
+let st = plan.items.first { $0.kind == .stove }!
+print("HOOD offset \(hood.offset) mount \(hood.mount) top \(hood.top); stove \(st.wall!) \(st.offset) \(st.width) top \(st.top)")
+for m in [1600.0, 1510.0, 1490.0] {
+    var t = plan; t.items[t.items.count - 1].mount = m
+    print("ISSUES at \(m):"); for i in t.issues() { print("  \(i.level) \(i.text)") }
+}
+for piece in plan.workshopPieces { print("PIECE \(piece.number) \(piece.what) \(piece.size)") }
 func save(_ image: UIImage?, _ name: String) {
     guard let data = image?.pngData() else { print("no \(name)"); return }
     try! data.write(to: URL(fileURLWithPath: out + "/" + name)); print("wrote \(name)")
@@ -50,14 +62,7 @@ let pdf = try! WorkshopSheet.pdf(for: plan)
 try? FileManager.default.removeItem(atPath: out + "/sheet.pdf")
 try! FileManager.default.copyItem(at: pdf, to: URL(fileURLWithPath: out + "/sheet.pdf"))
 print("wrote sheet")
-var odd = KitchenPlan(name: "Box", corners: [P2(0, 0), P2(3000, 0), P2(3000, 2400), P2(0, 2400)], closed: true)
-var piece = KItem(kind: .base, wall: 0, offset: 1800)
-piece.width = 1200; piece.depth = 600
-piece.corner = KCorner(atLeft: false, length: 600, depth: 600, toMeasure: [.along, .height])
-odd.items = [piece]
-let second = try! WorkshopSheet.pdf(for: odd)
-try? FileManager.default.removeItem(atPath: out + "/box.pdf")
-try! FileManager.default.copyItem(at: second, to: URL(fileURLWithPath: out + "/box.pdf"))
+
 #if THREED
 let views = [GuideView(id: 0, label: "", said: "", eye: start + across * 100 + down * 3300, target: start + across * 2000 + down * 300)]
 print("3D"); for (i, v) in views.enumerated() { save(Room3DView.guide(plan: plan, from: v), "room\(i).png") }
