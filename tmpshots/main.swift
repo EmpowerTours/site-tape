@@ -50,6 +50,14 @@ let pdf = try! WorkshopSheet.pdf(for: plan)
 try? FileManager.default.removeItem(atPath: out + "/sheet.pdf")
 try! FileManager.default.copyItem(at: pdf, to: URL(fileURLWithPath: out + "/sheet.pdf"))
 print("wrote sheet")
+var odd = KitchenPlan(name: "Box", corners: [P2(0, 0), P2(3000, 0), P2(3000, 2400), P2(0, 2400)], closed: true)
+var piece = KItem(kind: .base, wall: 0, offset: 1800)
+piece.width = 1200; piece.depth = 600
+piece.corner = KCorner(atLeft: false, length: 600, depth: 600, toMeasure: [.along, .height])
+odd.items = [piece]
+let second = try! WorkshopSheet.pdf(for: odd)
+try? FileManager.default.removeItem(atPath: out + "/box.pdf")
+try! FileManager.default.copyItem(at: second, to: URL(fileURLWithPath: out + "/box.pdf"))
 #if THREED
 let views = [GuideView(id: 0, label: "", said: "", eye: start + across * 100 + down * 3300, target: start + across * 2000 + down * 300)]
 print("3D"); for (i, v) in views.enumerated() { save(Room3DView.guide(plan: plan, from: v), "room\(i).png") }

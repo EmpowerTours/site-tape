@@ -133,7 +133,7 @@ enum WorkshopSheet {
         for it in here {
             guard let span = plan.stretch(of: it, on: w) else { continue }
             let r = box(span.a, it.mount, span.length, it.height)
-            let missing = it.corner?.toMeasure ?? []
+            let missing = it.missingSizes
             let lengthKnown = !missing.contains(it.wall == w ? .along : .sideAlong)
             let made = numbers[it.id]
             g.setFillColor((made != nil ? madeFill : otherFill).cgColor)
@@ -163,31 +163,25 @@ enum WorkshopSheet {
         // The run along the ground and the run hung above it, each as a chain of lengths.
         func chain(_ row: [KItem], y: CGFloat) {
             guard !row.isEmpty else { return }
-            var edges: Set<Double> = [0, f.length]
-            for it in row {
-                guard let span = plan.stretch(of: it, on: w) else { continue }
-                edges.insert(max(0, min(f.length, span.a)))
-                edges.insert(max(0, min(f.length, span.b)))
-            }
-            let marks = edges.sorted()
+            let steps = plan.chain(of: row, on: w)
             g.setStrokeColor(UIColor.black.cgColor)
             g.setLineWidth(0.5)
             g.beginPath()
             g.move(to: CGPoint(x: left, y: y))
             g.addLine(to: CGPoint(x: left + CGFloat(f.length) * scale, y: y))
-            for m in marks {
+            for m in [0] + steps.map(\.span.b) {
                 let x = left + CGFloat(m) * scale
                 g.move(to: CGPoint(x: x, y: y - 4))
                 g.addLine(to: CGPoint(x: x, y: y + 4))
             }
             g.strokePath()
-            for k in 1..<marks.count {
-                let length = marks[k] - marks[k - 1]
-                let wide = CGFloat(length) * scale
-                if length >= 5 {
-                    // A gap too narrow for its number has it one line lower.
-                    write(cm(length), at: CGPoint(x: left + CGFloat(marks[k - 1]) * scale + wide / 2, y: y + (wide > 14 ? 10 : 19)), size: 7, centred: true)
-                }
+            for step in steps where step.span.length >= 5 {
+                let wide = CGFloat(step.span.length) * scale
+                // A gap too narrow for its number has it one line lower.
+                let room: CGFloat = step.known ? 14 : 40
+                write(step.known ? cm(step.span.length) : "POR MEDIR",
+                      at: CGPoint(x: left + CGFloat(step.span.a) * scale + wide / 2, y: y + (wide > room ? 10 : 19)),
+                      size: 7, colour: step.known ? .black : .red, centred: true)
             }
         }
         chain(here.filter { $0.standsOnFloor }, y: ground + 12)
@@ -195,7 +189,7 @@ enum WorkshopSheet {
 
         // Heights at the left edge: the ceiling, and the tops and bottoms of what is there.
         var levels: Set<Double> = [plan.ceiling]
-        for it in here where it.corner?.toMeasure.contains(.height) != true {
+        for it in here where !it.missingSizes.contains(.height) {
             levels.insert(it.top)
             if it.mount > 0 { levels.insert(it.mount) }
         }
@@ -211,8 +205,8 @@ enum WorkshopSheet {
     /// A corner cabinet by itself from above, with every size on it. One that nobody
     /// has measured is written in red as POR MEDIR, and its curve is dashed.
     private static func drawCorner(_ it: KItem, _ plan: KitchenPlan, in area: CGRect, _ g: CGContext) {
-        guard let corner = it.corner, let w = it.wall, let side = plan.cornerSide(it), let shape = plan.cornerShape(it),
-              shape.outline.count > 4 else { return }
+        guard let corner = it.corner, let w = it.wall, let side = plan.cornerSide(it), let shape = plan.cornerShape(it) else { return }
+        let missing = corner.missing
         // Turned so its own wall is at the top, as it is seen from above.
         let f = plan.frame(w)
         func flat(_ p: P2) -> P2 { P2(f.along(p), f.out(p)) }
@@ -246,18 +240,23 @@ enum WorkshopSheet {
         g.setFillColor(madeFill.cgColor)
         g.fillPath()
 
-        let c = edge[0], end = edge[1], endFront = edge[2], sideEnd = edge[edge.count - 1], sideFront = edge[edge.count - 2]
+        let c = flat(shape.corner), end = flat(shape.end), endFront = flat(shape.endFront)
+        let sideEnd = flat(shape.sideEnd), sideFront = flat(shape.sideEndFront)
         // The walls behind it, then the cabinet's own edges.
         line([end, c, sideEnd], .black, 4)
         let curve = shape.curve.map(flat)
-        line([end, endFront, curve.first ?? flat(shape.inside)], .darkGray, 1.2)
-        line([curve.last ?? flat(shape.inside), sideFront, sideEnd], .darkGray, 1.2)
-        let curveKnown = !corner.toMeasure.contains(.curve) && corner.radius != nil
+        if let from = curve.first, let to = curve.last {
+            line([end, endFront, from], .darkGray, 1.2)
+            line([to, sideFront, sideEnd], .darkGray, 1.2)
+        } else {
+            line(edge + [edge[0]], .darkGray, 1.2)
+        }
+        let curveKnown = !missing.contains(.curve)
         if !curve.isEmpty { line(curve, curveKnown ? .darkGray : .red, 1.6, dash: curveKnown ? [] : [4, 3]) }
 
         let middle = (c + endFront + sideFront) / 3
         func size(_ a: P2, _ b: P2, _ mm: Double, _ which: KCornerSize, _ what: String, off: CGFloat) {
-            let known = !corner.toMeasure.contains(which)
+            let known = !missing.contains(which)
             let mid = pt((a + b) / 2), inner = pt(middle)
             // Outside the cabinet: away from its middle, square to the edge.
             let along = b - a
@@ -279,7 +278,7 @@ enum WorkshopSheet {
             write(text, at: CGPoint(x: at.x + towards * 120, y: at.y + 34), size: 10, bold: true,
                   colour: curveKnown ? .black : .red, centred: true)
         }
-        let tall = !corner.toMeasure.contains(.height)
+        let tall = !missing.contains(.height)
         write("Alto: " + (tall ? tallerText(it.height) : "POR MEDIR"), at: CGPoint(x: 40, y: 70), size: 10, bold: true, colour: tall ? .black : .red)
     }
 
