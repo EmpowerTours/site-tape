@@ -295,6 +295,10 @@ struct KItem: Identifiable, Codable, Equatable {
     /// Sizes of a plain cabinet that are only starting values: its width (`along`), depth or height.
     /// A corner cabinet made two again leaves them here. nil when nobody ever asked.
     var unmeasured: [KCornerSize]? = nil
+    /// Sizes of a made-to-measure cabinet that somebody typed or confirmed, so they are no longer just the usual ones.
+    var given: [KCornerSize]? = nil
+    /// How a made-to-measure cabinet is fitted out, where the person chose something else than the usual.
+    var build: KCabinetBuild? = nil
 
     init(kind: KItemKind, wall: Int?, offset: Double = 0) {
         let d = kind.defaults
@@ -558,6 +562,9 @@ struct KitchenPlan: Identifiable, Codable, Equatable {
     /// How thick the walls are, when known, to check a niche is not deeper than its wall.
     /// Optional so rooms saved before this still load.
     var wallThickness: Double? = nil
+    /// Boards, toe kick, worktop and handles of the made-to-measure cabinets, when changed from the usual.
+    /// Optional so rooms saved before this still load.
+    var cabinets: KCabinetStyle? = nil
 
     /// How far a niche is drawn out from its wall on the plan: it is recessed, so only a thin strip.
     static let nichePlanDepth = 30.0
@@ -1306,7 +1313,8 @@ extension KitchenPlan {
         spans.sort { $0.a < $1.a }
         var merged: [KSpan] = []
         for s in spans {
-            if var last = merged.last, s.a <= last.b + 5 {
+            // A worktop runs over a gap that only a filler strip fits.
+            if var last = merged.last, s.a <= last.b + KitchenPlan.widestFiller {
                 last.b = max(last.b, s.b)
                 merged[merged.count - 1] = last
             } else {
@@ -1323,11 +1331,13 @@ extension KitchenPlan {
         let spans = counterSpans(wall: w, landingOnly: true)
         let len = wallLength(w)
         var left = 0.0, right = 0.0
-        if let s = spans.first(where: { abs($0.b - it.offset) <= 5 }) {
+        // Across a narrow gap too, when the item is part of the worktop itself.
+        let reach = it.kind.hasCounter ? KitchenPlan.widestFiller : 5
+        if let s = spans.first(where: { abs($0.b - it.offset) <= reach }) {
             left = s.length
             if s.a <= 650, let nb = neighbour(of: w, atLeft: true) { left += cornerRun(nb.wall, atItsLeft: nb.atItsLeft) }
         }
-        if let s = spans.first(where: { abs($0.a - (it.offset + it.width)) <= 5 }) {
+        if let s = spans.first(where: { abs($0.a - (it.offset + it.width)) <= reach }) {
             right = s.length
             if s.b >= len - 650, let nb = neighbour(of: w, atLeft: false) { right += cornerRun(nb.wall, atItsLeft: nb.atItsLeft) }
         }
@@ -1548,11 +1558,8 @@ extension KitchenPlan {
             if many > 0 {
                 add(.warning, "\(it.title) has \(many) size\(many == 1 ? "" : "s") still to be measured. The workshop sheet says so instead of giving a number.", [it.id])
             }
-            if it.kind.isSetIntoCabinet, let own = it.own {
-                let need = max(own.minBaseMM, own.widthFrom == .estimated ? 0 : own.widthMM)
-                if need > it.width + 0.5 {
-                    add(.error, "\(it.title) needs a cabinet at least \(cmText(need)) wide, and this one is \(cmText(it.width)).", [it.id])
-                }
+            if let need = neededWidth(it) {
+                add(.error, "\(it.title) needs a cabinet at least \(cmText(need)) wide, and this one is \(cmText(it.width)).", [it.id])
             }
             if let w = it.wall {
                 if w < 0 || w >= wallCount {
@@ -1749,6 +1756,40 @@ extension KitchenPlan {
             if !items.contains(where: { $0.kind == .cooktop || $0.kind == .stove }) { missing.append("stove or cooktop") }
             if !items.contains(where: { $0.kind == .fridge }) { missing.append("fridge") }
             add(.note, "No work triangle yet: add a \(missing.joined(separator: ", ")).")
+        }
+
+        // Made-to-measure cabinets: doors that cannot open, fronts that do not line up, and gaps.
+        for it in items {
+            guard let cabinet = cabinet(it) else { continue }
+            var least = 90.0, what: String?
+            for door in cabinet.doors {
+                let got = swing(door, of: cabinet, it)
+                if got.degrees < least { least = got.degrees; what = got.hits ?? "the wall" }
+            }
+            if least < 80, let what {
+                add(.warning, "A door of \(it.title) opens only \(Int(least))° before it meets \(what). Hang it on the other side, or put drawers there.", [it.id])
+            }
+            if let own = it.own, it.kind == .sink, let clash = it.sinkClash(cabinetStyle.safe) {
+                add(.warning, "\([own.brand, own.model].filter { !$0.isEmpty }.joined(separator: " ")): \(clash)", [it.id])
+            }
+        }
+        for gap in gaps {
+            guard let a = items.first(where: { $0.id == gap.left }), let b = items.first(where: { $0.id == gap.right }) else { continue }
+            add(.note, "\(cmText(gap.span.length)) between \(a.title) and \(b.title). The worktop runs over it and a filler strip closes it, cut once wall \(gap.wall + 1) is measured.", [a.id, b.id])
+        }
+        for w in 0..<wallCount {
+            let row = items.compactMap { it -> (it: KItem, span: KSpan, depth: Double)? in
+                guard it.kind.hasCounter, it.product == nil, it.standsOnFloor, let span = stretch(of: it, on: w) else { return nil }
+                return (it, span, it.wall == w ? it.depth + it.gap : it.corner?.depth ?? it.depth)
+            }.sorted { $0.span.a < $1.span.a }
+            for (a, b) in zip(row, row.dropFirst()) where abs(b.span.a - a.span.b) <= KitchenPlan.widestFiller {
+                if abs(a.depth - b.depth) > 1 {
+                    add(.note, "The fronts of \(a.it.title) (\(cmText(a.depth)) deep) and \(b.it.title) (\(cmText(b.depth))) do not line up.", [a.it.id, b.it.id])
+                }
+                if abs(a.it.top - b.it.top) > 1 {
+                    add(.note, "The worktops of \(a.it.title) (\(cmText(a.it.top)) high) and \(b.it.title) (\(cmText(b.it.top))) are not level.", [a.it.id, b.it.id])
+                }
+            }
         }
 
         // Put-down space.

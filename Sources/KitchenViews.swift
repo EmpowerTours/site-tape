@@ -323,6 +323,9 @@ private struct KitchenEditorBody: View {
     @State private var showRescan = false
     @State private var rescanned: KitchenPlan?
     @State private var savedNote: String?
+    /// The room as it was before something in it was moved to make room, to go back to.
+    @State private var before: KitchenPlan?
+    @State private var opened = false
     @State private var tab = Tab.plan
     @State private var wall = 0
     @State private var selection: KSelection?
@@ -459,7 +462,10 @@ private struct KitchenEditorBody: View {
             }
         }
         .alert("Room", isPresented: Binding(get: { savedNote != nil }, set: { if !$0 { savedNote = nil } })) {
-            Button("OK", role: .cancel) {}
+            if let old = before {
+                Button("Undo") { plan = old; before = nil }
+            }
+            Button("OK", role: .cancel) { before = nil }
         } message: {
             Text(savedNote ?? "")
         }
@@ -469,7 +475,7 @@ private struct KitchenEditorBody: View {
         .sheet(isPresented: $showOwn) {
             OwnProductScreen(plan: plan, target: pickedItem) { found, place in useOwn(found, place) }
         }
-        .sheet(isPresented: $showWorkshop) { WorkshopScreen(plan: plan) }
+        .sheet(isPresented: $showWorkshop) { WorkshopScreen(plan: $plan) }
         .alert("Wall \(currentWall + 1) length", isPresented: $showLength) {
             TextField("cm", text: $lengthText).keyboardType(.decimalPad)
             Button("Set") {
@@ -696,9 +702,21 @@ private struct KitchenEditorBody: View {
         if let place {
             plan.replace(place, with: found)
             selection = .item(place)
+            // Give the sheet time to close before saying what moved.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { makeRoom(for: place) }
             return
         }
         selection = .item(plan.add(found, wall: currentWall))
+    }
+
+    /// A sink or hob gets a cabinet as wide as its maker asks, out of what is beside it, and the person is told what changed.
+    private func makeRoom(for id: UUID) {
+        guard let change = plan.widening(id) else { return }
+        if let changed = change.plan {
+            before = plan
+            plan = changed
+        }
+        savedNote = change.said
     }
 
     /// Places a catalogue product with the sizes its page publishes.
@@ -1009,28 +1027,40 @@ private struct KitchenEditorBody: View {
             Room3DView(plan: plan, selected: selection.flatMap { sel -> UUID? in
                 if case .item(let id) = sel { return id }
                 return nil
-            }, onTap: { id in
+            }, opened: opened, onTap: { id in
                 selection = .item(id)
             })
-            HStack(spacing: 8) {
+            VStack(spacing: 8) {
+                // What is picked has lines of its own, so no button is ever squeezed by a long name.
                 if case .item(let id) = selection, let it = plan.items.first(where: { $0.id == id }) {
-                    Text(it.title).font(.footnote.weight(.semibold)).lineLimit(1)
-                    if it.corner == nil {
-                        Button { turn(id, -90) } label: { Image(systemName: "rotate.left") }
-                        Button { turn(id, -15) } label: { Text("−15°") }
-                        Button { turn(id, 15) } label: { Text("+15°") }
-                        Button { turn(id, 90) } label: { Image(systemName: "rotate.right") }
+                    HStack(spacing: 8) {
+                        Text(it.title).font(.footnote.weight(.semibold)).lineLimit(1).truncationMode(.tail)
+                        Spacer(minLength: 8)
+                        Button { editing = .item(id) } label: { Text("Details").lineLimit(1).fixedSize() }
                     }
-                    Button("Details") { editing = .item(id) }
+                    if it.corner == nil {
+                        HStack(spacing: 8) {
+                            Button { turn(id, -90) } label: { Image(systemName: "rotate.left") }
+                            Button { turn(id, -15) } label: { Text("−15°").lineLimit(1).fixedSize() }
+                            Button { turn(id, 15) } label: { Text("+15°").lineLimit(1).fixedSize() }
+                            Button { turn(id, 90) } label: { Image(systemName: "rotate.right") }
+                            Spacer(minLength: 0)
+                        }
+                    }
                 }
-                Spacer()
-                Button { showWalk = true } label: { Label("Walk through", systemImage: "figure.walk") }
+                HStack(spacing: 8) {
+                    Button { opened.toggle() } label: {
+                        Label(opened ? "Close doors" : "Open doors", systemImage: opened ? "cabinet" : "cabinet.fill").lineLimit(1).fixedSize()
+                    }
+                    Spacer(minLength: 8)
+                    Button { showWalk = true } label: { Label("Walk through", systemImage: "figure.walk").lineLimit(1).fixedSize() }
+                }
             }
             .buttonStyle(.bordered)
             .font(.footnote)
             .padding(.horizontal)
             .padding(.top, 8)
-            Text("Drag to turn the view, pinch to zoom, two fingers to move. Tap an item to pick it: the arrows turn it, and Details has its store page, price and the shop's phone. Sizes are real; something you own is drawn in its own shape, and a store product with a 3D model as that model.")
+            Text("Drag to turn the view, pinch to zoom, two fingers to move. Tap an item to pick it: the arrows turn it, and Details has its store page, price and the shop's phone. Sizes are real; something you own is drawn in its own shape, a store product with a 3D model as that model, and each made-to-measure cabinet as it is built: Open doors shows its inside.")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -1046,6 +1076,24 @@ private struct KitchenEditorBody: View {
                 Section {
                     Label(plan.items.isEmpty ? "Nothing placed yet." : "No problems found.", systemImage: "checkmark.circle")
                         .foregroundStyle(plan.items.isEmpty ? Color.secondary : Color.green)
+                }
+            }
+            let narrow = plan.items.filter { plan.neededWidth($0) != nil }
+            if !narrow.isEmpty {
+                Section {
+                    ForEach(narrow) { it in
+                        if let change = plan.widening(it.id) {
+                            if change.plan != nil {
+                                Button { makeRoom(for: it.id) } label: { Label(change.offer, systemImage: "arrow.left.and.right") }
+                            } else {
+                                Text(change.offer).font(.subheadline)
+                            }
+                        }
+                    }
+                } header: {
+                    Text("Make room for \(narrow.count == 1 ? narrow[0].title : "what needs a wider cabinet")")
+                } footer: {
+                    Text("Only made-to-measure cabinets give space, never an appliance or a cabinet whose width you typed. You can undo it.")
                 }
             }
             ForEach([KIssueLevel.error, .warning, .note], id: \.rawValue) { level in
@@ -1192,6 +1240,8 @@ private struct ItemSheet: View {
     let id: UUID
     @Environment(\.dismiss) private var dismiss
     @State private var owning: Owning?
+    @State private var roomNote: String?
+    @State private var before: KitchenPlan?
 
     /// The own-product screen, on nothing yet or on what was found before.
     private struct Owning: Identifiable {
@@ -1212,11 +1262,30 @@ private struct ItemSheet: View {
             OwnProductScreen(plan: plan, target: id, starting: sheet.starting) { found, place in
                 if let place {
                     plan.replace(place, with: found)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { makeRoom() }
                 } else {
                     _ = plan.add(found, wall: plan.items.first { $0.id == id }?.wall)
                 }
             }
         }
+        .alert("Its cabinet", isPresented: Binding(get: { roomNote != nil }, set: { if !$0 { roomNote = nil } })) {
+            if let old = before {
+                Button("Undo") { plan = old; before = nil }
+            }
+            Button("OK", role: .cancel) { before = nil }
+        } message: {
+            Text(roomNote ?? "")
+        }
+    }
+
+    /// Gives a sink's cabinet the width its maker asks for, and says what changed.
+    private func makeRoom() {
+        guard let change = plan.widening(id) else { return }
+        if let changed = change.plan {
+            before = plan
+            plan = changed
+        }
+        roomNote = change.said
     }
 
     private func form(_ it: Binding<KItem>) -> some View {
@@ -1339,6 +1408,18 @@ private struct ItemSheet: View {
                     Text("Price read \(p.readAt). If the store's page will not open, copy the SKU and call: the store can look it up by that number and tell you if it is in stock.")
                 }
             }
+            if let change = plan.widening(id) {
+                Section {
+                    if change.plan != nil {
+                        Button { makeRoom() } label: { Label(change.offer, systemImage: "arrow.left.and.right") }
+                    } else {
+                        Text(change.offer).foregroundStyle(.orange)
+                    }
+                } header: {
+                    Text("Needs a cabinet at least \(cmText(change.need)) wide")
+                }
+            }
+            if plan.cabinet(it.wrappedValue) != nil { FittingSection(plan: plan, item: it) }
             Section {
                 if it.wrappedValue.corner == nil {
                     NumberField(label: "Width", value: Binding(get: { it.wrappedValue.width }, set: { it.wrappedValue.measure(.width, $0) }))
@@ -1397,6 +1478,55 @@ private struct ItemSheet: View {
     }
 }
 
+/// How a made-to-measure cabinet is fitted out: doors or drawers, shelves, and where a single door hangs.
+private struct FittingSection: View {
+    let plan: KitchenPlan
+    @Binding var item: KItem
+
+    private func choice<T>(_ field: WritableKeyPath<KCabinetBuild, T>) -> Binding<T> {
+        Binding(get: { (item.build ?? KCabinetBuild())[keyPath: field] },
+                set: { new in
+                    var build = item.build ?? KCabinetBuild()
+                    build[keyPath: field] = new
+                    item.build = build == KCabinetBuild() ? nil : build
+                })
+    }
+
+    var body: some View {
+        let cabinet = plan.cabinet(item)
+        let doors = cabinet?.doors.count ?? 0
+        let shelves = Set((cabinet?.panels ?? []).filter { $0.role == .shelf }.map { ($0.lo.y).rounded() }).count
+        let carries = item.kind.isSetIntoCabinet || item.kind == .vanity
+        let front = item.build?.front ?? .doors
+        Section {
+            Picker("Front", selection: Binding(get: { front }, set: { choice(\.front).wrappedValue = $0 == .doors ? nil : $0 })) {
+                ForEach(KFront.allCases.filter { carries ? $0 == .doors || $0 == .open : item.corner == nil || $0 != .drawerDoor }) { Text($0.label).tag($0) }
+            }
+            if front == .doors || front == .drawerDoor {
+                Picker("Doors", selection: choice(\.doors)) {
+                    Text("Usual for its width").tag(Int?.none)
+                    ForEach(1...4, id: \.self) { Text("\($0)").tag(Optional($0)) }
+                }
+            }
+            if doors == 1, item.corner == nil {
+                Picker("Door hangs on", selection: choice(\.hinge)) {
+                    Text("The side where it opens best").tag(KSide?.none)
+                    Text("Left").tag(Optional(KSide.left))
+                    Text("Right").tag(Optional(KSide.right))
+                }
+            }
+            if front != .drawers, item.kind != .sink, item.kind != .vanity {
+                Stepper("Shelves: \(shelves)", value: Binding(get: { shelves }, set: { choice(\.shelves).wrappedValue = $0 }), in: 0...6)
+            }
+        } header: {
+            Text("Front and inside")
+        } footer: {
+            Text(item.kind == .sink ? "A sink's cabinet has no shelf and no back: the bowls, the trap and the pipes need that space."
+                 : "Boards, toe kick, worktop and handles are the same for every cabinet: change them in Workshop sheet.")
+        }
+    }
+}
+
 /// For a cabinet that was part of a corner cabinet: which of its sizes still have to be measured.
 private struct MeasuredSection: View {
     @Binding var item: KItem
@@ -1404,8 +1534,12 @@ private struct MeasuredSection: View {
     private func measured(_ size: KCornerSize) -> Binding<Bool> {
         Binding(get: { item.unmeasured?.contains(size) != true },
                 set: { yes in
-                    item.unmeasured?.removeAll { $0 == size }
-                    if !yes { item.unmeasured?.append(size) }
+                    if yes {
+                        item.settle(size)
+                    } else {
+                        item.given?.removeAll { $0 == size }
+                        item.unmeasured?.append(size)
+                    }
                 })
     }
 
@@ -1446,9 +1580,18 @@ private struct CornerSection: View {
     private func measured(_ size: KCornerSize) -> Binding<Bool> {
         Binding(get: { !(item.corner?.missing.contains(size) ?? false) },
                 set: { yes in
-                    item.corner?.toMeasure.removeAll { $0 == size }
-                    if !yes { item.corner?.toMeasure.append(size) }
+                    if yes {
+                        item.settle(size)
+                    } else {
+                        item.given?.removeAll { $0 == size }
+                        if item.corner?.toMeasure.contains(size) != true { item.corner?.toMeasure.append(size) }
+                    }
                 })
+    }
+
+    /// Typing a size is giving it: the sheet has the number from then on.
+    private func typed(_ value: Binding<Double>, _ size: KCornerSize) -> Binding<Double> {
+        Binding(get: { value.wrappedValue }, set: { value.wrappedValue = $0; item.settle(size) })
     }
 
     var body: some View {
@@ -1456,16 +1599,17 @@ private struct CornerSection: View {
         let side = (plan.cornerSide(item)?.wall ?? 0) + 1
         let largest = plan.cornerShape(item)?.largestRadius ?? 0
         Section {
-            NumberField(label: label(.along, own, side), value: $item.width)
-            NumberField(label: label(.depth, own, side), value: $item.depth)
-            NumberField(label: label(.sideAlong, own, side), value: corner.length)
-            NumberField(label: label(.sideDepth, own, side), value: corner.depth)
+            NumberField(label: label(.along, own, side), value: typed($item.width, .along))
+            NumberField(label: label(.depth, own, side), value: typed($item.depth, .depth))
+            NumberField(label: label(.sideAlong, own, side), value: typed(corner.length, .sideAlong))
+            NumberField(label: label(.sideDepth, own, side), value: typed(corner.depth, .sideDepth))
             Toggle("Curved front", isOn: corner.curved)
             if corner.wrappedValue.curved {
                 NumberField(label: label(.curve, own, side), value: Binding(
                     get: { item.corner?.radius ?? 0 },
                     set: { new in
                         item.corner?.radius = new > 0 ? new : nil
+                        if new > 0 { item.settle(.curve) }
                         if new <= 0, item.corner?.toMeasure.contains(.curve) == false { item.corner?.toMeasure.append(.curve) }
                     }))
             }
@@ -1483,7 +1627,7 @@ private struct CornerSection: View {
         } header: {
             Text("Measured")
         } footer: {
-            Text("Switch one on once you have measured it. Until then the workshop sheet says POR MEDIR instead of a number, so nobody cuts from a guess.")
+            Text("Typing a size switches it on. Until then the workshop sheet says POR MEDIR instead of a number, so nobody cuts from a guess.")
         }
         Section {
             Button {

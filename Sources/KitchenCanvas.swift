@@ -329,6 +329,18 @@ struct WallElevationCanvas: View {
                 let bad = flagged.contains(it.id)
                 ctx.fill(r, with: .color(KitchenPaint.fill(it.kind).opacity(0.85)))
                 ctx.stroke(r, with: .color(picked ? .teal : (bad ? .red : Color.black.opacity(0.7))), lineWidth: picked ? 3 : (bad ? 2 : 1))
+                // A made-to-measure cabinet shows its doors and drawers, each door pointing at its hinges.
+                if let cabinet = plan.cabinet(it) {
+                    for shape in cabinet.frontDrawing(it.wall == wall ? 0 : 1).shapes where shape.look != .hidden || !shape.closed {
+                        var line = Path()
+                        for (i, p) in shape.points.enumerated() {
+                            let at = fit.pt(span.a + p.x, it.mount + p.y)
+                            if i == 0 { line.move(to: at) } else { line.addLine(to: at) }
+                        }
+                        if shape.closed { line.closeSubpath() }
+                        ctx.stroke(line, with: .color(Color.black.opacity(shape.look == .hidden ? 0.3 : 0.55)), style: StrokeStyle(lineWidth: 0.8, dash: shape.look == .hidden ? [3, 3] : []))
+                    }
+                }
                 if span.length * fit.scale > 24 {
                     ctx.draw(Text(KitchenPaint.short(it)).font(.system(size: 9, weight: .semibold)).foregroundStyle(Color.black),
                              at: fit.pt((span.a + span.b) / 2, it.mount + it.height / 2))
