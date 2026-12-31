@@ -1,0 +1,150 @@
+{
+ "note": "Products whose sizes were read from the maker's own page or box. Millimetres.",
+ "products": [
+  {
+   "aliases": [
+    "GM28LIP",
+    "GM28LIP.APZFMXM"
+   ],
+   "skus": [
+    "172404"
+   ],
+   "barcodes": [
+    "8806091471642"
+   ],
+   "finding": {
+    "kind": "fridge",
+    "name": "Refrigerador French Door 28 pies",
+    "brand": "LG",
+    "model": "GM28LIP",
+    "width": 908,
+    "depth": 857,
+    "height": 1772,
+    "widthFrom": "printed",
+    "depthFrom": "printed",
+    "heightFrom": "printed",
+    "depthWithHandles": 921,
+    "bodyDepth": 759,
+    "bodyHeight": 1740,
+    "minBase": 0,
+    "mounting": "",
+    "notes": [
+     "92.1 cm deep with its handles, 75.9 cm without its doors",
+     "LG's website says 88.6 cm deep; the box says 85.7 to the doors",
+     "It has a water dispenser in the left door"
+    ],
+    "look": {
+     "finish": "silver",
+     "doors": "french",
+     "freezerDrawers": 1,
+     "dispenser": "left",
+     "handles": "curved"
+    },
+    "sku": "172404",
+    "image": "",
+    "url": "https://www.lg.com/mx/refrigeradores/refrigeradores-french-door/gm28lip/",
+    "source": "Sizes from the drawing on this model's box, look from LG Mexico's page, read Dec 31, 2026"
+   }
+  },
+  {
+   "aliases": [
+    "LRGL5841S"
+   ],
+   "skus": [
+    "191076",
+    "1125099587"
+   ],
+   "barcodes": [
+    "8806091534040"
+   ],
+   "finding": {
+    "kind": "stove",
+    "name": "Estufa de piso a gas, 5 quemadores",
+    "brand": "LG",
+    "model": "LRGL5841S",
+    "width": 758.8,
+    "depth": 682.8,
+    "height": 912.4,
+    "widthFrom": "maker",
+    "depthFrom": "maker",
+    "heightFrom": "maker",
+    "depthWithHandles": 743.4,
+    "minBase": 0,
+    "mounting": "",
+    "notes": [
+     "74.3 cm deep with its handle"
+    ],
+    "look": {
+     "finish": "steel",
+     "burners": 5,
+     "glassLid": true,
+     "handles": "curved"
+    },
+    "sku": "191076",
+    "image": "https://cdn.homedepot.com.mx/productos/191076/191076-z.jpg",
+    "url": "https://www.lg.com/mx/equipo-de-cocina/estufas/lrgl5841s/",
+    "source": "LG Mexico's page, read Dec 31, 2026"
+   }
+  },
+  {
+   "aliases": [
+    "DM 33.22 2C 9",
+    "DM 33.22 2C 9 MJ",
+    "Tekaway DM 33.22 2C 9",
+    "DM 33.22 2C SE"
+   ],
+   "skus": [
+    "225415"
+   ],
+   "barcodes": [],
+   "finding": {
+    "kind": "sink",
+    "name": "Tarja doble de acero inoxidable",
+    "brand": "Teka",
+    "model": "DM 33.22 2C 9\"",
+    "width": 840,
+    "depth": 560,
+    "height": 228,
+    "widthFrom": "printed",
+    "depthFrom": "printed",
+    "heightFrom": "printed",
+    "minBase": 900,
+    "mounting": "empotrar o submontar",
+    "notes": [
+     "Tina grande 43.5 × 47.9 × 22.8 cm",
+     "Tina chica 28.5 × 41.5 × 20.4 cm",
+     "Incluye grifo America Plus 880 (su altura no viene en la caja)"
+    ],
+    "look": {
+     "finish": "steel",
+     "tap": true,
+     "tapAt": 478,
+     "bowls": [
+      {
+       "x": 40,
+       "front": 38,
+       "width": 435,
+       "depth": 479,
+       "deep": 228,
+       "backRound": 190,
+       "frontRound": 70
+      },
+      {
+       "x": 515,
+       "front": 38,
+       "width": 285,
+       "depth": 415,
+       "deep": 204,
+       "backRound": 70,
+       "frontRound": 70
+      }
+     ]
+    },
+    "sku": "225415",
+    "image": "https://cdn.homedepot.com.mx/productos/225415/225415-z.jpg",
+    "url": "",
+    "source": "Sizes printed on this model's box"
+   }
+  }
+ ]
+}

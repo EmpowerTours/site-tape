@@ -232,6 +232,23 @@ struct KOwnPiece: Codable, Equatable {
     var minBaseMM: Double = 0
     var mounting = ""
     var notes: [String] = []
+    // Optional, so rooms saved before these existed still load.
+    /// What it looks like, for the 3D view.
+    var look: KLook? = nil
+    var widthFrom: KSizeFrom? = nil
+    var depthFrom: KSizeFrom? = nil
+    var heightFrom: KSizeFrom? = nil
+    /// Front to back with its handles, when that is known.
+    var depthWithHandlesMM: Double? = nil
+    /// A fridge's cabinet without its doors, and without the hinges on top.
+    var bodyDepthMM: Double? = nil
+    var bodyHeightMM: Double? = nil
+    /// The store's number for the same model and its photo, so a picture of the room can copy it.
+    var sku: String? = nil
+    var image: String? = nil
+    /// Where its sizes were read.
+    var url: String? = nil
+    var source: String? = nil
 }
 
 /// What the server read from a photo of a product's box, in millimetres. 0 means not printed.
@@ -430,7 +447,13 @@ extension KitchenPlan {
             if let own = it.own {
                 let named = [own.brand, own.model].filter { !$0.isEmpty }.joined(separator: " ")
                 var carries = "Lleva pieza ya comprada" + (named.isEmpty ? "" : ": \(named)")
-                if own.widthMM > 0, own.depthMM > 0 { carries += ", \(cm(own.widthMM)) × \(cm(own.depthMM)) cm" }
+                if own.widthMM > 0, own.depthMM > 0 {
+                    // A usual size filled in for one nobody has read is not a number to cut to.
+                    func read(_ mm: Double, _ from: KSizeFrom?) -> String { from == .estimated ? "POR MEDIR" : cm(mm) }
+                    let across = read(own.widthMM, own.widthFrom), deep = read(own.depthMM, own.depthFrom)
+                    carries += ", \(across) × \(deep) cm"
+                    if own.widthFrom == .estimated || own.depthFrom == .estimated { carries += ". No cortar hasta medir la pieza" }
+                }
                 notes.append(carries)
                 if own.minBaseMM > 0 { notes.append("Base mínima según el fabricante: \(cm(own.minBaseMM)) cm") }
                 if !own.mounting.isEmpty { notes.append("Instalación: \(own.mounting)") }
@@ -1525,6 +1548,12 @@ extension KitchenPlan {
             if many > 0 {
                 add(.warning, "\(it.title) has \(many) size\(many == 1 ? "" : "s") still to be measured. The workshop sheet says so instead of giving a number.", [it.id])
             }
+            if it.kind.isSetIntoCabinet, let own = it.own {
+                let need = max(own.minBaseMM, own.widthFrom == .estimated ? 0 : own.widthMM)
+                if need > it.width + 0.5 {
+                    add(.error, "\(it.title) needs a cabinet at least \(cmText(need)) wide, and this one is \(cmText(it.width)).", [it.id])
+                }
+            }
             if let w = it.wall {
                 if w < 0 || w >= wallCount {
                     add(.error, "\(it.title) is on a wall that no longer exists.", [it.id])
@@ -2549,10 +2578,10 @@ extension KitchenPlan {
             services: services.map { BriefService(kind: $0.kind.rawValue, wall: $0.wall, offset: $0.offset.rounded()) },
             items: items.map { BriefItem(id: $0.id.uuidString, kind: $0.kind.rawValue,
                                          name: $0.corner == nil ? $0.title : listName($0) + ". Fixed: it stays in its corner",
-                                         sku: $0.product?.sku ?? "", wall: $0.wall ?? -1, offset: offset(of: $0).rounded(),
+                                         sku: $0.product?.sku ?? $0.own?.sku ?? "", wall: $0.wall ?? -1, offset: offset(of: $0).rounded(),
                                          width: $0.width, depth: $0.depth, height: $0.height, mount: $0.mount,
                                          parts: ($0.product?.parts ?? []).map { BriefPart(sku: $0.sku, name: $0.name) },
-                                         image: $0.product?.image ?? "", own: $0.own != nil,
+                                         image: $0.product?.image ?? $0.own?.image ?? "", own: $0.own != nil,
                                          minBase: $0.own?.minBaseMM ?? 0) },
             floorTile: floorTile.map { BriefTile(sku: $0.sku, name: $0.name, widthMM: $0.widthMM, lengthMM: $0.lengthMM, image: $0.image) },
             wallTile: wallTile.map { BriefTile(sku: $0.sku, name: $0.name, widthMM: $0.widthMM, lengthMM: $0.lengthMM,
