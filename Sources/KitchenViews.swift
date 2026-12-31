@@ -342,7 +342,7 @@ private struct KitchenEditorBody: View {
     @State private var ceilingText = ""
     @State private var shareItems: [URL] = []
     @State private var showCatalog = false
-    @State private var showBox = false
+    @State private var showOwn = false
     @State private var showWorkshop = false
     @State private var showShare = false
     @State private var exportError: String?
@@ -382,7 +382,7 @@ private struct KitchenEditorBody: View {
                         Button { showTiles = true } label: { Label("Tiles", systemImage: "square.grid.3x3") }
                         Button { showRender = true } label: { Label("Render to scale", systemImage: "photo.artframe") }
                         Button { showWalk = true } label: { Label("Walk through", systemImage: "figure.walk") }
-                        Button { showBox = true } label: { Label("Read a box", systemImage: "shippingbox") }
+                        Button { showOwn = true } label: { Label("Something I own", systemImage: "camera.viewfinder") }
                         Button { showWorkshop = true } label: { Label("Workshop sheet", systemImage: "hammer") }
                     }
                     .padding(.horizontal)
@@ -466,7 +466,9 @@ private struct KitchenEditorBody: View {
         .sheet(isPresented: $showCatalog) {
             CatalogSheet(room: plan.roomType) { product, readAt in addProduct(product, readAt) }
         }
-        .sheet(isPresented: $showBox) { BoxScreen { addBox($0) } }
+        .sheet(isPresented: $showOwn) {
+            OwnProductScreen(plan: plan, target: pickedItem) { found, place in useOwn(found, place) }
+        }
         .sheet(isPresented: $showWorkshop) { WorkshopScreen(plan: plan) }
         .alert("Wall \(currentWall + 1) length", isPresented: $showLength) {
             TextField("cm", text: $lengthText).keyboardType(.decimalPad)
@@ -530,7 +532,7 @@ private struct KitchenEditorBody: View {
             Button { export() } label: { Label("Share plan and list", systemImage: "square.and.arrow.up") }
             Divider()
             Button { showArrange = true } label: { Label("Generate a design for me", systemImage: "wand.and.stars") }
-            Button { showBox = true } label: { Label("Add something from a photo of its box", systemImage: "shippingbox") }
+            Button { showOwn = true } label: { Label("Something I own, from a photo", systemImage: "camera.viewfinder") }
             Button { showWorkshop = true } label: { Label("Workshop sheet and finding a workshop", systemImage: "hammer") }
             Button { showRender = true } label: { Label("Render this room to scale", systemImage: "photo.artframe") }
             Button { showTiles = true } label: { Label("Floor and wall tiles", systemImage: "square.grid.3x3") }
@@ -650,7 +652,7 @@ private struct KitchenEditorBody: View {
                 if Catalog.shared != nil {
                     Button { showCatalog = true } label: { Label("A real model from Home Depot Acapulco…", systemImage: "cart") }
                 }
-                Button { showBox = true } label: { Label("Something I bought: photo of its box…", systemImage: "shippingbox") }
+                Button { showOwn = true } label: { Label("Something I own: photo of its label…", systemImage: "camera.viewfinder") }
                 Divider()
                 ForEach(KItemKind.allCases.filter { $0.offered(in: plan.roomType) }) { kind in
                     Button(kind.label) { add(kind) }
@@ -683,10 +685,20 @@ private struct KitchenEditorBody: View {
         selection = .item(it.id)
     }
 
-    /// Places a piece read from its box on the current wall, at the next free place.
-    private func addBox(_ made: KItem) {
-        var it = made
-        it.wall = it.kind == .island || plan.wallCount == 0 ? nil : currentWall
+    /// The item that is picked on the plan, if one is.
+    private var pickedItem: UUID? {
+        if case .item(let id) = selection { return id }
+        return nil
+    }
+
+    /// Something the person owns: in the place of what was drawn for it, or new at the next free place on the current wall.
+    private func useOwn(_ found: ProductFinding, _ place: UUID?) {
+        if let place {
+            plan.replace(place, with: found)
+            selection = .item(place)
+            return
+        }
+        var it = KItem(owned: found, wall: plan.wallCount == 0 ? nil : currentWall)
         if let w = it.wall {
             it.offset = plan.nextFreeOffset(wall: w, width: it.width, mount: it.mount, height: it.height)
         } else {
@@ -695,7 +707,6 @@ private struct KitchenEditorBody: View {
             if !plan.corners.isEmpty { c /= Double(plan.corners.count) }
             it.centre = P2((c.x / 10).rounded() * 10, (c.y / 10).rounded() * 10)
         }
-        if it.top > plan.ceiling && it.mount == 0 { it.height = plan.ceiling }
         plan.items.append(it)
         selection = .item(it.id)
     }
@@ -1029,7 +1040,7 @@ private struct KitchenEditorBody: View {
             .font(.footnote)
             .padding(.horizontal)
             .padding(.top, 8)
-            Text("Drag to turn the view, pinch to zoom, two fingers to move. Tap an item to pick it: the arrows turn it, and Details has its store page, price and the shop's phone. Sizes are real; a store product with a 3D model is shown as that model.")
+            Text("Drag to turn the view, pinch to zoom, two fingers to move. Tap an item to pick it: the arrows turn it, and Details has its store page, price and the shop's phone. Sizes are real; something you own is drawn in its own shape, and a store product with a 3D model as that model.")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -1190,6 +1201,13 @@ private struct ItemSheet: View {
     @Binding var plan: KitchenPlan
     let id: UUID
     @Environment(\.dismiss) private var dismiss
+    @State private var owning: Owning?
+
+    /// The own-product screen, on nothing yet or on what was found before.
+    private struct Owning: Identifiable {
+        let id = UUID()
+        var starting: ProductFinding?
+    }
 
     var body: some View {
         NavigationStack {
@@ -1200,6 +1218,17 @@ private struct ItemSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
+        .sheet(item: $owning) { sheet in
+            OwnProductScreen(plan: plan, target: id, starting: sheet.starting) { found, place in
+                if let place {
+                    plan.replace(place, with: found)
+                } else {
+                    var it = KItem(owned: found, wall: plan.items.first { $0.id == id }?.wall)
+                    if let w = it.wall { it.offset = plan.nextFreeOffset(wall: w, width: it.width, mount: it.mount, height: it.height) }
+                    plan.items.append(it)
+                }
+            }
+        }
     }
 
     private func form(_ it: Binding<KItem>) -> some View {
@@ -1265,6 +1294,18 @@ private struct ItemSheet: View {
                      ? "Turning takes it off the wall: it then stands free where it was, and \"Stands\" above puts it back against a wall."
                      : "It turns about its own middle.")
             } }
+            if it.wrappedValue.kind.hasProductShape, it.wrappedValue.corner == nil {
+                Section {
+                    if let found = ProductFinding(ownedIn: it.wrappedValue) {
+                        Button { owning = Owning(starting: found) } label: { Label("Check or correct it", systemImage: "slider.horizontal.3") }
+                    }
+                    Button { owning = Owning() } label: {
+                        Label(it.wrappedValue.own == nil ? "I already own this one" : "I own a different one", systemImage: "camera.viewfinder")
+                    }
+                } footer: {
+                    Text("Photograph its label or type its model: it takes that product's real size and shape, in this place.")
+                }
+            }
             ProductModelSection(item: it.wrappedValue)
             if let own = it.wrappedValue.own {
                 OwnPieceSection(own: own)
@@ -1322,7 +1363,9 @@ private struct ItemSheet: View {
             } footer: {
                 Text(it.wrappedValue.scanned
                      ? "This size came from the room scan and is only good to a few cm. Measure it."
-                     : (it.wrappedValue.product != nil
+                     : (it.wrappedValue.own != nil
+                        ? (it.wrappedValue.kind.isSetIntoCabinet ? "This is the cabinet. The piece set into it has its own size, above." : "This is the product you own. Where each size came from is above.")
+                        : it.wrappedValue.product != nil
                         ? "These are the sizes the store's page publishes. Pages are sometimes wrong; check the box or the spec sheet."
                         : "Starting sizes are common ones, not a particular product. Type the real cabinet or appliance size."))
             }

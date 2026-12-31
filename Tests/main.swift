@@ -2,7 +2,7 @@ import Foundation
 import simd
 
 // Geometry check, run by CI:
-//   swiftc Sources/Geometry.swift Sources/PointCloud.swift Sources/Terrain.swift Sources/Kitchen.swift Tests/main.swift -o geocheck && ./geocheck
+//   swiftc Sources/Geometry.swift Sources/PointCloud.swift Sources/Terrain.swift Sources/Kitchen.swift Sources/OwnProducts.swift Tests/main.swift -o geocheck && ./geocheck
 // Exits non-zero on the first wrong number.
 
 var failures = 0
@@ -1153,6 +1153,126 @@ expect("workshop: a bought piece is named with its minimum base",
 expect("workshop: a hung cabinet says how high", kPieces[2].notes.first?.hasPrefix("Colgado a") == true && kPieces[2].what == "Gabinete de pared: 2 puertas", true)
 expect("brief: a bought piece is marked for the layout", kShop.brief.items.last?.own == true && kShop.brief.items.last?.minBase == 900, true)
 
+// Something already bought, worked out from a photo of its label.
+struct OwnFile: Codable { var note: String; var products: [KnownProduct] }
+let oFile = FileManager.default.contents(atPath: "Sources/Catalog/known-products.json").flatMap { try? JSONDecoder().decode(OwnFile.self, from: $0) }
+let oKnown = oFile?.products ?? []
+expect("own: the app's own product list opens", oKnown.count >= 3 && oKnown.allSatisfy { $0.finding.itemKind.hasProductShape && !$0.finding.source.isEmpty }, true)
+func own(_ model: String) -> ProductFinding { oKnown.first { $0.finding.model.hasPrefix(model) }?.finding ?? ProductFinding() }
+var oKeys = oKnown.enumerated().map { i, k in
+    LabelKey(id: i, brand: k.finding.brand, models: k.aliases, sku: k.skus.first ?? "", codes: k.barcodes)
+}
+oKeys.append(LabelKey(id: 90, brand: "LG", models: ["Lrgl5845s"], sku: "191074"))
+oKeys.append(LabelKey(id: 91, brand: "TEKA", models: ["115260024"], sku: "248298"))
+oKeys.append(LabelKey(id: 92, brand: "LG", models: ["GM29BIP"], sku: "172406"))
+let oReader = LabelReader(oKeys)
+func found(_ lines: [String], _ codes: [String] = []) -> String {
+    oReader.matches(lines: lines, codes: codes).map { "\($0.id) \($0.how)" }.joined(separator: ", ")
+}
+// The words as they are printed on the labels of a fridge, a stove and a sink.
+expect("label: a fridge's label gives its model",
+       found(["GM28LIP", "(Internal Use Only / Solo Uso Interno)", "LGEMS", "127 V~ 60 Hz 3,0 A", "PET-Platinum Silver 3"]) == "0 model", true)
+expect("label: a warehouse sheet with only the store's number is enough beside the brand",
+       found(["SKU", "172404", "REFRIGERADOR LG 28 FT FRENCH DOOR S", "LG ELECTRONICS MEXICO SA DE CV"]) == "0 sku", true)
+expect("label: the same number without the brand is not", found(["SKU", "172404", "REFRIGERADOR 28 FT"]) == "", true)
+expect("label: the bars alone are enough", found([], ["8806091534040"]) == "1 barcode", true)
+expect("label: the digits under the bars, with the first one missed", found(["806091'534040"]) == "1 barcode", true)
+expect("label: a model written with points, spaces and an inch mark",
+       found(["STAINLESS STEEL SINK:", "DM 33.22 2C 9\"", "Finish: Polished"]) == "2 model" && found(["DM 33.22. 2C 9 MJ"]) == "2 model", true)
+expect("label: a longer model is not the shorter one", found(["LG", "MODEL: LRGL5841SOB"]) == "", true)
+expect("label: one letter read wrong is offered as a maybe", found(["LG Electronics", "GM28L1P"]) == "0 near", true)
+expect("label: and not when the right one was read too", found(["LG", "LRGL5845S", "GM28L1P"]) == "90 model", true)
+expect("label: a model of digits alone needs its brand", found(["115260024"]) == "" && found(["TEKA 115260024"]) == "91 model", true)
+expect("label: a serial number is not taken for the model", LabelReader.modelGuess(["SERIAL:404MMBE0X957", "HWX90B2"]) == "HWX90B2", true)
+expect("label: what follows MODEL is", LabelReader.modelGuess(["ZZ1234", "SERIAL:404MMBE0X957", "Modelo: WX-90B"]) == "WX 90B", true)
+expect("label: nothing to go on is said to be nothing", LabelReader.modelGuess(["CLAMP AREA", "35 3/4\"", "(908mm)"]) == nil, true)
+expect("label: a model is found in a store's product name, a size is not",
+       LabelReader.modelWords(in: "Estufa de piso a Gas LP 100CM LRGL5841S de 5 quemadores") == ["LRGL5841S"], true)
+
+// What a name gives away.
+let oNamed = KLook.guess(.fridge, from: "REFRIGERADOR LG 28 FT FRENCH DOOR SILVER CON DISPENSADOR")
+expect("look: a fridge's name gives doors, dispenser and colour", oNamed.doors == .french && oNamed.dispenser == .left && oNamed.finish == .silver, true)
+expect("look: side by side", KLook.guess(.fridge, from: "REFRIGERADOR 27 PIES DUPLEX 2 PUERTAS NEGRO").doors == .sideBySide, true)
+expect("look: burners are counted", KLook.guess(.stove, from: "ESTUFA DE PISO 30 PULGADAS 6 QUEMADORES CAPELO DE CRISTAL").burners == 6, true)
+
+// Drawn at its exact size: only handles and a tap may reach past the item.
+func reach(_ it: KItem) -> (lo: SIMD3<Double>, hi: SIMD3<Double>) { KPart.reach(of: it.productParts ?? []) }
+let oFridge = KItem(owned: own("GM28LIP"), wall: 0), oStove = KItem(owned: own("LRGL5841S"), wall: 0), oSink = KItem(owned: own("DM 33.22"), wall: 0)
+expectD("shape: the fridge is as wide as its box says", reach(oFridge).hi.x - reach(oFridge).lo.x, 908, tolerance: 0.01)
+expectD("shape: and as high", reach(oFridge).hi.y, 1772, tolerance: 0.01)
+expectD("shape: and as deep with its handles", reach(oFridge).hi.z, 921, tolerance: 1.5)
+expectD("shape: its doors end where the box says", (oFridge.productParts ?? []).filter { $0.skin == .finish }.map(\.reach.hi.z).max() ?? 0, 857, tolerance: 0.01)
+expectD("shape: the stove is as wide as its maker says", reach(oStove).hi.x - reach(oStove).lo.x, 758.8, tolerance: 0.01)
+expectD("shape: and as high", reach(oStove).hi.y, 912.4, tolerance: 0.01)
+expectD("shape: and as deep with its handle", reach(oStove).hi.z, 743.4, tolerance: 1.5)
+expectD("shape: nothing goes into the wall or the floor", min(reach(oFridge).lo.z, reach(oStove).lo.z, reach(oSink).lo.z, reach(oFridge).lo.y, reach(oStove).lo.y, reach(oSink).lo.y), 0, tolerance: 0.01)
+expect("shape: one dial for each burner and one for the oven", (oStove.productParts ?? []).filter { p in
+    if case .tube(_, 24, 2) = p.shape { return p.skin == .chrome } else { return false } }.count == 6, true)
+let oRim = (oSink.productParts ?? []).first { p in if case .plate(_, let holes, 3) = p.shape { return holes.count == 2 } else { return false } }
+expectD("shape: the sink's rim is its own width", (oRim?.reach.hi.x ?? 0) - (oRim?.reach.lo.x ?? 0), 840, tolerance: 0.01)
+expectD("shape: and its own depth", (oRim?.reach.hi.z ?? 0) - (oRim?.reach.lo.z ?? 0), 560, tolerance: 0.01)
+expectD("shape: its bowls go down as far as the box says", (oSink.productParts ?? []).compactMap { p -> Double? in
+    if case .plate(_, let holes, let thick) = p.shape, p.skin == .inside, !holes.isEmpty { return thick } else { return nil } }.max() ?? 0, 228, tolerance: 0.01)
+for kind in KItemKind.allCases where kind.hasProductShape {
+    var f = ProductFinding()
+    f.kind = kind.rawValue
+    f.look.burners = 5
+    f.fillSizes()
+    for doors in KDoors.allCases {
+        f.look.doors = doors
+        let it = KItem(owned: f, wall: 0)
+        let r = reach(it)
+        // A hob stands on the worktop and a worktop overhangs by 2 cm; a hood's filter is flush below.
+        let up = kind == .cooktop ? 50.0 : kind == .sink ? 4.0 : 0.0
+        let fits = abs(r.hi.x - r.lo.x - it.width) < 0.1 && r.lo.z >= -0.1 && r.hi.z < it.depth + 60 && r.lo.y >= -3.1 && r.hi.y <= it.height + up + 0.1
+        if !fits { expect("shape: a \(kind.rawValue) (\(doors.rawValue)) keeps to its size: \(r) in \(it.width) x \(it.depth) x \(it.height)", false, true) }
+    }
+}
+expect("shape: a cabinet stays a plain box", KItem(kind: .base, wall: 0).productParts == nil && KItem(kind: .fridge, wall: 0).productParts == nil, true)
+
+// Into the plan, in the place of what was drawn.
+var oPlan = kroom
+var oDrawnStove = KItem(kind: .stove, wall: 0, offset: 0), oDrawnSink = KItem(kind: .sink, wall: 0, offset: 900), oDrawnFridge = KItem(kind: .fridge, wall: 0)
+oDrawnStove.width = 762
+oDrawnSink.width = 914.4
+oDrawnFridge.width = 900
+oDrawnFridge.offset = oPlan.wallLength(0) - 900
+oPlan.items = [oDrawnStove, oDrawnSink, oDrawnFridge]
+expect("own: a drawn stove is offered as the place for a stove", oPlan.places(for: .stove).map(\.id) == [oDrawnStove.id], true)
+oPlan.replace(oDrawnStove.id, with: own("LRGL5841S"))
+oPlan.replace(oDrawnSink.id, with: own("DM 33.22"))
+oPlan.replace(oDrawnFridge.id, with: own("GM28LIP"))
+expect("own: nothing is added, each keeps its place", oPlan.items.map(\.id) == [oDrawnStove.id, oDrawnSink.id, oDrawnFridge.id], true)
+expectD("own: the stove takes its real width", oPlan.items[0].width, 758.8)
+expectD("own: and stays where it was", oPlan.items[0].offset, 0)
+expectD("own: the sink's cabinet keeps its width", oPlan.items[1].width, 914.4)
+expectD("own: while the sink keeps its own", oPlan.items[1].own?.widthMM ?? 0, 840)
+expectD("own: a fridge at the wall's right end stays against it", oPlan.items[2].offset + oPlan.items[2].width, oPlan.wallLength(0))
+for (it, model) in zip(oPlan.items, ["LRGL5841S", "DM 33.22", "GM28LIP"]) {
+    var back = ProductFinding(ownedIn: it) ?? ProductFinding(), first = own(model)
+    back.name = ""; first.name = ""
+    expect("own: \(model) can be opened again to correct it, as it was found", back == first, true)
+}
+expect("own: there is nothing to correct on what is not owned", ProductFinding(ownedIn: oDrawnStove) == nil, true)
+expect("own: it survives saving", (try? JSONDecoder().decode(KitchenPlan.self, from: (try? JSONEncoder().encode(oPlan)) ?? Data())) == oPlan, true)
+expect("own: a picture of the room can copy the real product",
+       oPlan.brief.items.map(\.sku) == ["191076", "225415", "172404"] && oPlan.brief.items.allSatisfy(\.own), true)
+expect("own: the workshop still builds the sink's cabinet and only that", oPlan.workshopPieces.map(\.item.id) == [oDrawnSink.id], true)
+let oNarrow = "needs a cabinet at least 90 cm wide"
+expect("own: a cabinet that is wide enough raises nothing", oPlan.issues().contains { $0.text.contains(oNarrow) }, false)
+oPlan.items[1].width = 800
+expect("own: one that is too narrow is said to be", oPlan.issues().contains { $0.text.contains(oNarrow) }, true)
+
+// Sizes say where they came from.
+var oStore = ProductFinding()
+oStore.kind = "stove"
+oStore.takeStoreSizes(width: 758, depth: 912, height: 912)
+expect("own: a store page that repeats the height as the depth is not believed", oStore.depthFrom == .estimated && oStore.depth == 650 && oStore.widthFrom == .store, true)
+expect("own: what was read off a box is marked as printed", ProductFinding(box: kBox).widthFrom == .printed && ProductFinding(box: kBox).depth == 560, true)
+let oAnswer = #"{"kind":"fridge","brand":"Mabe","model":"X1","width":700,"widthFrom":"maker","look":{"doors":"french","finish":"purple","dispenser":null},"surprise":1}"#
+let oDecoded = try? JSONDecoder().decode(ProductFinding.self, from: Data(oAnswer.utf8))
+expect("own: an answer with gaps and odd words still opens",
+       oDecoded?.width == 700 && oDecoded?.look.finish == .steel && oDecoded?.look.dispenser == nil && oDecoded?.heightFrom == .estimated, true)
 
 // The modern narrow bathroom, fitted to measured rooms.
 func mbath(_ w: Double, _ l: Double) -> KitchenPlan {

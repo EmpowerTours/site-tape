@@ -1,0 +1,160 @@
+import SceneKit
+import SwiftUI
+import UIKit
+import simd
+
+/// Turns a product's solids (`KItem.productParts`) into SceneKit nodes, in the
+/// item's own frame and in metres.
+enum ProductShapes {
+    private static func paint(_ colour: UIColor, shine: CGFloat = 0.25, hard: CGFloat = 0.25, alpha: CGFloat = 1) -> SCNMaterial {
+        let m = SCNMaterial()
+        m.lightingModel = .blinn
+        m.diffuse.contents = colour.withAlphaComponent(alpha)
+        m.specular.contents = UIColor(white: shine, alpha: 1)
+        m.shininess = hard
+        m.isDoubleSided = true
+        if alpha < 1 {
+            m.transparency = alpha
+            m.writesToDepthBuffer = false
+        }
+        return m
+    }
+
+    /// Front and sides of each finish.
+    private static func colours(_ finish: KFinish) -> (front: UIColor, side: UIColor) {
+        switch finish {
+        case .steel: return (UIColor(red: 0.74, green: 0.75, blue: 0.76, alpha: 1), UIColor(red: 0.42, green: 0.43, blue: 0.45, alpha: 1))
+        case .silver: return (UIColor(red: 0.66, green: 0.67, blue: 0.69, alpha: 1), UIColor(red: 0.46, green: 0.47, blue: 0.49, alpha: 1))
+        case .blackSteel: return (UIColor(red: 0.23, green: 0.23, blue: 0.25, alpha: 1), UIColor(red: 0.15, green: 0.15, blue: 0.16, alpha: 1))
+        case .black: return (UIColor(white: 0.09, alpha: 1), UIColor(white: 0.07, alpha: 1))
+        case .white: return (UIColor(white: 0.95, alpha: 1), UIColor(white: 0.90, alpha: 1))
+        }
+    }
+
+    private static func material(_ skin: KPart.Skin, finish: KFinish) -> SCNMaterial {
+        switch skin {
+        case .finish: return paint(colours(finish).front, shine: 0.45, hard: 0.35)
+        case .side: return paint(colours(finish).side)
+        case .steel: return paint(UIColor(red: 0.76, green: 0.77, blue: 0.78, alpha: 1), shine: 0.55, hard: 0.4)
+        case .chrome: return paint(UIColor(white: 0.84, alpha: 1), shine: 0.9, hard: 0.6)
+        case .black: return paint(UIColor(white: 0.10, alpha: 1), shine: 0.15)
+        case .glossBlack: return paint(UIColor(white: 0.045, alpha: 1), shine: 0.7, hard: 0.7)
+        case .window: return paint(UIColor(red: 0.13, green: 0.14, blue: 0.18, alpha: 1), shine: 0.8, hard: 0.7)
+        case .screen: return paint(UIColor(red: 0.62, green: 0.78, blue: 0.90, alpha: 1), shine: 0.3)
+        case .seam: return paint(UIColor(white: 0.16, alpha: 1), shine: 0.05)
+        case .clearGlass: return paint(UIColor(red: 0.80, green: 0.88, blue: 0.92, alpha: 1), shine: 0.9, hard: 0.8, alpha: 0.22)
+        // As the plain cabinets and worktops of the 3D view are drawn.
+        case .cabinet: return paint(UIColor(red: 0.80, green: 0.66, blue: 0.45, alpha: 1), shine: 0)
+        case .worktop: return paint(UIColor(white: 0.93, alpha: 1), shine: 0)
+        case .inside: return paint(UIColor(red: 0.62, green: 0.63, blue: 0.65, alpha: 1), shine: 0.5, hard: 0.4)
+        }
+    }
+
+    /// `side` is -1 when the item's own z runs towards the wall.
+    static func nodes(_ parts: [KPart], finish: KFinish, side: Float = 1, picked: Bool = false) -> [SCNNode] {
+        var made: [String: SCNMaterial] = [:]
+        return parts.map { part in
+            let skin: SCNMaterial
+            if let ready = made[part.skin.rawValue] {
+                skin = ready
+            } else {
+                skin = material(part.skin, finish: finish)
+                // A picked item glows in the picking colour and keeps its shape.
+                if picked { skin.emission.contents = UIColor(red: 0, green: 0.28, blue: 0.30, alpha: 1) }
+                made[part.skin.rawValue] = skin
+            }
+            let at = part.centre / 1000
+            let node: SCNNode
+            switch part.shape {
+            case .box(let size, let round):
+                let s = size / 1000
+                let box = SCNBox(width: CGFloat(s.x), height: CGFloat(s.y), length: CGFloat(s.z),
+                                 chamferRadius: CGFloat(min(round / 1000, s.x / 2, s.y / 2, s.z / 2)))
+                box.chamferSegmentCount = 3
+                box.materials = [skin]
+                node = SCNNode(geometry: box)
+                node.position = SCNVector3(Float(at.x), Float(at.y), side * Float(at.z))
+                node.eulerAngles = SCNVector3(side * Float(part.tilt), side * Float(part.turn), 0)
+            case .tube(let radius, let length, let axis):
+                let tube = SCNCylinder(radius: CGFloat(radius / 1000), height: CGFloat(length / 1000))
+                tube.radialSegmentCount = 28
+                tube.materials = [skin]
+                node = SCNNode(geometry: tube)
+                node.position = SCNVector3(Float(at.x), Float(at.y), side * Float(at.z))
+                if axis == 0 { node.eulerAngles = SCNVector3(0, 0, Float.pi / 2) }
+                if axis == 2 { node.eulerAngles = SCNVector3(Float.pi / 2, 0, 0) }
+            case .plate(let outline, let holes, let thick):
+                let path = UIBezierPath()
+                for ring in [outline] + holes {
+                    for (i, p) in ring.enumerated() {
+                        let q = CGPoint(x: p.x / 1000, y: Double(side) * p.y / 1000)
+                        if i == 0 { path.move(to: q) } else { path.addLine(to: q) }
+                    }
+                    path.close()
+                }
+                path.usesEvenOddFillRule = true
+                let solid = SCNShape(path: path, extrusionDepth: CGFloat(thick / 1000))
+                solid.materials = [skin]
+                node = SCNNode(geometry: solid)
+                // The outline is drawn upright; a quarter turn lays it flat with its y along z.
+                node.eulerAngles = SCNVector3(Float.pi / 2, 0, 0)
+                node.position = SCNVector3(0, Float(at.y), 0)
+            }
+            if part.skin == .clearGlass { node.renderingOrder = 10 }
+            return node
+        }
+    }
+}
+
+/// One product on its own, turning under the finger: what the person compares with the real thing.
+struct ProductPreview: UIViewRepresentable {
+    let item: KItem
+
+    final class Holder {
+        var shown: KItem?
+        let world = SCNNode()
+        let eye = SCNNode()
+    }
+
+    func makeCoordinator() -> Holder { Holder() }
+
+    func makeUIView(context: Context) -> SCNView {
+        let view = SCNView()
+        view.backgroundColor = UIColor.secondarySystemBackground
+        view.allowsCameraControl = true
+        view.autoenablesDefaultLighting = true
+        view.antialiasingMode = .multisampling4X
+        let scene = SCNScene()
+        scene.rootNode.addChildNode(context.coordinator.world)
+        let camera = SCNCamera()
+        camera.zNear = 0.02
+        camera.zFar = 50
+        camera.fieldOfView = 34
+        context.coordinator.eye.camera = camera
+        scene.rootNode.addChildNode(context.coordinator.eye)
+        view.scene = scene
+        view.pointOfView = context.coordinator.eye
+        draw(context.coordinator)
+        return view
+    }
+
+    func updateUIView(_ view: SCNView, context: Context) {
+        if context.coordinator.shown != item { draw(context.coordinator) }
+    }
+
+    private func draw(_ holder: Holder) {
+        let before = holder.shown
+        holder.shown = item
+        for child in holder.world.childNodes { child.removeFromParentNode() }
+        let parts = item.productParts ?? []
+        for node in ProductShapes.nodes(parts, finish: item.look?.finish ?? .steel) { holder.world.addChildNode(node) }
+        // Keep the view the person turned to, unless the product itself changed kind or size.
+        if let before, before.kind == item.kind, before.width == item.width, before.height == item.height, before.depth == item.depth { return }
+        let w = Float(item.width / 1000), h = Float(item.height / 1000), d = Float(item.depth / 1000)
+        let far = max(h, w) * 1.75 + d
+        let high: Float = item.kind.isSetIntoCabinet ? 1.25 : 0.45
+        let middle = SCNVector3(w / 2, item.kind.isSetIntoCabinet ? h * 0.8 : h / 2, d / 2)
+        holder.eye.position = SCNVector3(w / 2 + far * 0.55, middle.y + far * high * 0.6, d / 2 + far)
+        holder.eye.look(at: middle)
+    }
+}
