@@ -7,6 +7,12 @@ import simd
 //
 // Lengths are MILLIMETRES, like the rest of the plan.
 
+/// Two numbers in either order, for this file's shapes. Swift's own `...` stops the app when the first is the
+/// larger, and the shapes are redrawn while a size is still being typed ("8" on the way to "85.7").
+fileprivate func ... (a: Double, b: Double) -> ClosedRange<Double> {
+    ClosedRange(uncheckedBounds: (lower: min(a, b), upper: max(a, b)))
+}
+
 // MARK: what it looks like
 
 enum KFinish: String, Codable, CaseIterable, Identifiable {
@@ -179,6 +185,8 @@ enum KSizeFrom: String, Codable {
     }
 }
 
+enum KMeasure { case width, depth, height }
+
 /// A product worked out from a photo: everything the person confirms or corrects before it goes in the design.
 struct ProductFinding: Codable, Equatable {
     var kind: String = KItemKind.other.rawValue
@@ -253,15 +261,68 @@ struct ProductFinding: Codable, Equatable {
         if height <= 0 { height = usual.height; heightFrom = .estimated }
     }
 
+    /// Somebody measured it: the size and what is drawn from it follow, and it says so.
+    mutating func type(_ side: KMeasure, _ mm: Double) {
+        // In proportion, so passing through "8" on the way to "84" ends where it began.
+        func ratio(_ old: Double) -> Double { max(mm, 1) / max(old, 1) }
+        switch side {
+        case .width:
+            let k = ratio(width)
+            for i in look.bowls.indices { look.bowls[i].x *= k; look.bowls[i].width *= k }
+            look.tapAt = look.tapAt.map { $0 * k }
+            width = mm; widthFrom = .typed
+        case .depth:
+            let k = ratio(depth)
+            for i in look.bowls.indices { look.bowls[i].front *= k; look.bowls[i].depth *= k }
+            depthWithHandles *= k; bodyDepth *= k
+            depth = mm; depthFrom = .typed
+        case .height:
+            let k = ratio(height)
+            for i in look.bowls.indices { look.bowls[i].deep *= k }
+            bodyHeight *= k
+            height = mm; heightFrom = .typed
+        }
+    }
+
+    /// It is another kind of thing: nothing measured on the first kind holds for it.
+    mutating func become(_ other: KItemKind) {
+        guard other.rawValue != kind else { return }
+        kind = other.rawValue
+        width = 0; depth = 0; height = 0
+        depthWithHandles = 0; bodyDepth = 0; bodyHeight = 0; minBase = 0
+        mounting = ""; notes = []
+        let finish = look.finish
+        look = KLook.guess(other, from: name)
+        look.finish = finish
+        fillSizes()
+        if other == .sink { look.bowls = KLook.evenBowls(1, width: width, depth: depth, deep: height) }
+    }
+
+    /// Two shops' sizes for one model are the same when nothing published differs by more than 2 cm.
+    func agrees(with other: ProductFinding) -> Bool {
+        func same(_ a: Double, _ af: KSizeFrom, _ b: Double, _ bf: KSizeFrom) -> Bool {
+            af == .estimated || bf == .estimated || abs(a - b) <= 20
+        }
+        return kind == other.kind && same(width, widthFrom, other.width, other.widthFrom)
+            && same(depth, depthFrom, other.depth, other.depthFrom) && same(height, heightFrom, other.height, other.heightFrom)
+    }
+
+    /// How many of its sizes were read somewhere.
+    var knownSizes: Int { [widthFrom, depthFrom, heightFrom].filter { $0 != .estimated }.count }
+
     /// Sizes from a store's page. Some pages repeat the height as the depth: such a depth is not believed.
     mutating func takeStoreSizes(width w: Double, depth d: Double, height h: Double) {
         width = max(0, w); widthFrom = .store
         height = max(0, h); heightFrom = .store
         depth = max(0, d); depthFrom = .store
-        let boxy: Set<KItemKind> = [.fridge, .stove, .washer, .hood, .sink]
+        let boxy: Set<KItemKind> = [.fridge, .stove, .washer, .hood, .sink, .cooktop]
         if boxy.contains(itemKind), d > 0, abs(d - h) < 1 {
             depth = 0
             notes.append("The store's page gives the same number for depth and height, so the depth here is a usual one. Measure it.")
+        }
+        if itemKind == .fridge, w > 1300 {
+            width = 0
+            notes.append("The store's page gives a width no fridge has, so the width here is a usual one. Measure it.")
         }
         fillSizes()
     }
@@ -285,13 +346,15 @@ struct ProductFinding: Codable, Equatable {
         kind = item.kind.rawValue
         brand = own.brand; model = own.model
         name = item.name
-        width = own.widthMM > 0 ? own.widthMM : item.width
-        depth = own.depthMM > 0 ? own.depthMM : item.depth
-        height = own.heightMM > 0 ? own.heightMM : (item.kind.isSetIntoCabinet ? 0 : item.height)
-        // Pieces added before sizes said where they came from were all read from a box.
-        widthFrom = own.widthFrom ?? .printed
-        depthFrom = own.depthFrom ?? .printed
-        heightFrom = own.heightFrom ?? .printed
+        // The plan's item is the cabinet of a sink or a hob, so only the piece's own sizes count for those.
+        let inside = item.kind.isSetIntoCabinet
+        width = own.widthMM > 0 ? own.widthMM : (inside ? 0 : item.width)
+        depth = own.depthMM > 0 ? own.depthMM : (inside ? 0 : item.depth)
+        height = own.heightMM > 0 ? own.heightMM : (inside ? 0 : item.height)
+        // Pieces added before sizes said where they came from were read from a box; what was not printed there is 0.
+        widthFrom = own.widthMM > 0 ? own.widthFrom ?? .printed : .estimated
+        depthFrom = own.depthMM > 0 ? own.depthFrom ?? .printed : .estimated
+        heightFrom = own.heightMM > 0 ? own.heightFrom ?? .printed : .estimated
         depthWithHandles = own.depthWithHandlesMM ?? 0
         bodyDepth = own.bodyDepthMM ?? 0
         bodyHeight = own.bodyHeightMM ?? 0
@@ -315,8 +378,10 @@ struct LabelKey: Equatable {
 
 struct LabelMatch: Equatable {
     enum How: Int, Equatable {
-        /// One letter could have been misread (0 for O): the person checks it.
+        /// Not certain: one letter could have been misread (0 for O), or the words are ones other brands use too.
         case near = 0
+        /// What was typed is a part of its model.
+        case part
         case sku, model, barcode
     }
     var id: Int
@@ -401,7 +466,12 @@ struct LabelReader {
                     if run.count > 24 { break }
                     if run.count < 5 { continue }
                     let number = run.allSatisfy(\.isNumber)
-                    if let ids = byModel[run] { add(number ? ids.filter(branded) : ids, .model) }
+                    if let ids = byModel[run] {
+                        // "VITRO 4" is on many a hob's box: a short or thin number needs the brand beside it.
+                        let telling = !number && (run.filter(\.isNumber).count >= 4 || (start == end && run.count >= 7))
+                        add(ids.filter { telling || branded($0) }, .model)
+                        if !number, !telling { add(ids, .near) }
+                    }
                     if number {
                         if run.count >= 12, let ids = byCode[LabelReader.bars(run)] { add(ids, .barcode) }
                         if let ids = bySKU[run] { add(ids.filter(branded), .sku) }
@@ -416,6 +486,26 @@ struct LabelReader {
         return best.filter { top == 0 || $0.value != .near }
             .map { LabelMatch(id: $0.key, how: $0.value) }
             .sorted { ($0.how.rawValue, $1.id) > ($1.how.rawValue, $0.id) }
+    }
+
+    /// Products for a model, a store's number or a bar code that somebody typed, whole or in part.
+    func typed(_ text: String) -> [LabelMatch] {
+        let whole = LabelReader.tokens(text).joined()
+        guard whole.count >= 3 else { return [] }
+        var best: [Int: LabelMatch.How] = [:]
+        func add(_ ids: [Int]?, _ how: LabelMatch.How) {
+            for id in ids ?? [] where (best[id]?.rawValue ?? -1) < how.rawValue { best[id] = how }
+        }
+        add(byModel[whole], .model)
+        add(bySKU[whole], .sku)
+        if whole.count >= 12, whole.allSatisfy(\.isNumber) { add(byCode[LabelReader.bars(whole)], .barcode) }
+        if best.isEmpty {
+            for (model, ids) in byModel where (whole.count >= 4 && model.contains(whole)) || (model.count >= 6 && whole.contains(model)) {
+                add(ids, .part)
+            }
+        }
+        if best.isEmpty, whole.count >= 5 { add(byNear[LabelReader.alike(whole)], .near) }
+        return best.map { LabelMatch(id: $0.key, how: $0.value) }.sorted { ($0.how.rawValue, $1.id) > ($1.how.rawValue, $0.id) }
     }
 
     /// The most likely model number on a label nothing matched: after "MODEL" or "MODELO", else the first
@@ -445,6 +535,7 @@ struct LabelReader {
     /// Letters and digits together, and not a size like "908MM" or "100CM".
     private static func mixes(_ w: String) -> Bool {
         guard w.count >= 5, w.filter(\.isNumber).count >= 2, w.filter(\.isLetter).count >= 2 else { return false }
+        if w.hasSuffix("MM"), w.dropLast(2).last?.isNumber == true { return false }
         return !(w.first!.isNumber && w.drop(while: \.isNumber).allSatisfy(\.isLetter))
     }
 }
@@ -505,7 +596,43 @@ extension KItem {
     }
 }
 
+extension KItem {
+    /// A size typed in the item's own sheet. For something owned it is that product's size, now measured.
+    mutating func measure(_ side: KMeasure, _ mm: Double) {
+        if own != nil, !kind.isSetIntoCabinet, var f = ProductFinding(ownedIn: self) {
+            let now = side == .width ? width : side == .depth ? depth : height
+            // The field shows one decimal: rounding to it is not somebody measuring.
+            guard abs(mm - now) >= 0.6 else { return }
+            f.type(side, mm)
+            let called = name, waiting = unmeasured
+            take(f)
+            name = called
+            unmeasured = waiting
+        }
+        switch side {
+        case .width: width = mm
+        case .depth: depth = mm
+        case .height: height = mm
+        }
+    }
+}
+
 extension KitchenPlan {
+    /// Something owned, new in the plan: at the next free place on the wall, or in the middle of the room.
+    mutating func add(_ f: ProductFinding, wall: Int?) -> UUID {
+        var it = KItem(owned: f, wall: wallCount == 0 ? nil : wall)
+        if let w = it.wall {
+            it.offset = nextFreeOffset(wall: w, width: it.width, mount: it.mount, height: it.height)
+        } else {
+            var c = P2(0, 0)
+            for p in corners { c += p }
+            if !corners.isEmpty { c /= Double(corners.count) }
+            it.centre = P2((c.x / 10).rounded() * 10, (c.y / 10).rounded() * 10)
+        }
+        items.append(it)
+        return it.id
+    }
+
     /// What a product of this kind could take the place of.
     func places(for kind: KItemKind) -> [KItem] {
         items.filter { $0.kind == kind && $0.corner == nil }
@@ -537,6 +664,8 @@ struct KPart: Equatable {
         case tube(radius: Double, length: Double, axis: Int)
         /// Flat and level: an outline from above (x, z) with holes, `thick` high.
         case plate([P2], holes: [[P2]], thick: Double)
+        /// A bent bar: its outline along x or y (0, 1) and out from the wall (z), `wide` across.
+        case bow([P2], wide: Double, axis: Int)
     }
     enum Skin: String, Equatable {
         /// The product's own finish, on its front and on its sides.
@@ -544,7 +673,8 @@ struct KPart: Equatable {
         case steel, chrome, black, glossBlack, window, screen, seam, clearGlass, cabinet, worktop, inside
     }
     var shape: Shape
-    /// A plate's outline is already in place, so only the height of its middle counts.
+    /// A plate's outline is already in place, so only the height of its middle counts, and for a bow only
+    /// where it is across.
     var centre: SIMD3<Double>
     var skin: Skin
     /// Radians about x, then about y.
@@ -571,6 +701,11 @@ struct KPart: Equatable {
                 hi.x = max(hi.x, p.x); hi.z = max(hi.z, p.y)
             }
             return (lo, hi)
+        case .bow(let outline, let wide, let axis):
+            let along = outline.map(\.x), out = outline.map(\.y), across = centre[1 - axis]
+            let a = SIMD2(along.min() ?? 0, along.max() ?? 0), b = SIMD2(across - wide / 2, across + wide / 2)
+            let x = axis == 0 ? a : b, y = axis == 0 ? b : a
+            return (SIMD3(x.x, y.x, out.min() ?? 0), SIMD3(x.y, y.y, out.max() ?? 0))
         }
     }
 
@@ -610,7 +745,7 @@ extension KItem {
     /// The product drawn from solids at this item's exact width, depth and height. Handles and a tap reach
     /// past that box, as they do on the real thing. nil for what stays a plain box.
     var productParts: [KPart]? {
-        guard let look, width > 50, depth > 50, height > 20 else { return nil }
+        guard let look, isRealSize else { return nil }
         switch kind {
         case .fridge: return fridgeParts(look)
         case .stove: return stoveParts(look)
@@ -621,6 +756,20 @@ extension KItem {
         case .dishwasher: return dishwasherParts()
         case .microwave: return microwaveParts()
         default: return nil
+        }
+    }
+
+    /// Below these no such product exists: the size is a slip, or still being typed, and a plain box shows it.
+    private var isRealSize: Bool {
+        switch kind {
+        case .fridge, .stove, .dishwasher: return width >= 200 && depth >= 200 && height >= 400
+        case .washer: return width >= 200 && depth >= 200 && height >= 300
+        case .sink, .cooktop:
+            let own = own ?? KOwnPiece()
+            return width >= 200 && depth >= 200 && height >= 300
+                && (own.widthMM <= 0 || own.widthMM >= 150) && (own.depthMM <= 0 || own.depthMM >= 150)
+        case .hood: return width >= 200 && depth >= 150 && height >= 40
+        default: return width >= 200 && depth >= 150 && height >= 120
         }
     }
 
@@ -641,12 +790,10 @@ extension KItem {
     private func handle(along axis: Int, from a: Double, to b: Double, at other: Double, face z: Double, out: Double, curved: Bool) -> [KPart] {
         let thick = min(16.0, out * 0.5), wide = 24.0
         guard b - a > 60, out > 6 else { return [] }
-        func piece(_ mid: Double, _ length: Double, _ depth: Double, lean: Double = 0) -> KPart {
+        func piece(_ mid: Double, _ length: Double, _ depth: Double) -> KPart {
             let size = axis == 1 ? SIMD3(wide, length, thick) : SIMD3(length, wide, thick)
             let at = axis == 1 ? SIMD3(other, mid, depth) : SIMD3(mid, other, depth)
-            var p = KPart(shape: .box(size, round: 5), centre: at, skin: .chrome)
-            if axis == 1 { p.tilt = lean } else { p.turn = -lean }
-            return p
+            return KPart(shape: .box(size, round: 5), centre: at, skin: .chrome)
         }
         let front = z + out - thick / 2
         if !curved {
@@ -658,16 +805,20 @@ extension KItem {
             }
             return parts
         }
-        let steps = 13
-        func bow(_ t: Double) -> Double { z + thick / 2 + (out - thick) * pow(max(0, sin(Double.pi * t)), 0.55) }
-        return (0..<steps).map { k in
-            let t0 = Double(k) / Double(steps), t1 = Double(k + 1) / Double(steps)
-            let along = (b - a) / Double(steps)
-            let z0 = bow(t0), z1 = bow(t1)
-            // The middle piece lies flat at the full reach.
-            let mid = k == steps / 2 ? front : (z0 + z1) / 2
-            return piece(a + (t0 + t1) / 2 * (b - a), hypot(along, z1 - z0) + 2, mid, lean: k == steps / 2 ? 0 : atan2(z1 - z0, along))
+        let steps = 40
+        // The bar's middle line, then its two sides at half its thickness from that.
+        let line = (0...steps).map { k -> P2 in
+            let t = Double(k) / Double(steps)
+            return P2(a + (b - a) * t, z + thick / 2 + (out - thick) * pow(max(0, sin(Double.pi * t)), 0.55))
         }
+        func edge(_ k: Int, _ side: Double) -> P2 {
+            let way = simd_normalize(line[min(k + 1, steps)] - line[max(k - 1, 0)])
+            let p = line[k] + P2(-way.y, way.x) * (side * thick / 2)
+            return P2(p.x, max(z, p.y))
+        }
+        let outline = (0...steps).map { edge($0, 1) } + (0...steps).reversed().map { edge($0, -1) }
+        let at = axis == 1 ? SIMD3(other, 0, 0) : SIMD3(0, other, 0)
+        return [KPart(shape: .bow(outline, wide: wide, axis: axis), centre: at, skin: .chrome)]
     }
 
     // MARK: a fridge

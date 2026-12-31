@@ -698,17 +698,7 @@ private struct KitchenEditorBody: View {
             selection = .item(place)
             return
         }
-        var it = KItem(owned: found, wall: plan.wallCount == 0 ? nil : currentWall)
-        if let w = it.wall {
-            it.offset = plan.nextFreeOffset(wall: w, width: it.width, mount: it.mount, height: it.height)
-        } else {
-            var c = P2(0, 0)
-            for p in plan.corners { c += p }
-            if !plan.corners.isEmpty { c /= Double(plan.corners.count) }
-            it.centre = P2((c.x / 10).rounded() * 10, (c.y / 10).rounded() * 10)
-        }
-        plan.items.append(it)
-        selection = .item(it.id)
+        selection = .item(plan.add(found, wall: currentWall))
     }
 
     /// Places a catalogue product with the sizes its page publishes.
@@ -1223,9 +1213,7 @@ private struct ItemSheet: View {
                 if let place {
                     plan.replace(place, with: found)
                 } else {
-                    var it = KItem(owned: found, wall: plan.items.first { $0.id == id }?.wall)
-                    if let w = it.wall { it.offset = plan.nextFreeOffset(wall: w, width: it.width, mount: it.mount, height: it.height) }
-                    plan.items.append(it)
+                    _ = plan.add(found, wall: plan.items.first { $0.id == id }?.wall)
                 }
             }
         }
@@ -1353,10 +1341,10 @@ private struct ItemSheet: View {
             }
             Section {
                 if it.wrappedValue.corner == nil {
-                    NumberField(label: "Width", value: it.width)
-                    NumberField(label: "Depth", value: it.depth)
+                    NumberField(label: "Width", value: Binding(get: { it.wrappedValue.width }, set: { it.wrappedValue.measure(.width, $0) }))
+                    NumberField(label: "Depth", value: Binding(get: { it.wrappedValue.depth }, set: { it.wrappedValue.measure(.depth, $0) }))
                 }
-                NumberField(label: "Height", value: it.height)
+                NumberField(label: "Height", value: Binding(get: { it.wrappedValue.height }, set: { it.wrappedValue.measure(.height, $0) }))
                 NumberField(label: "Bottom above floor", value: it.mount)
             } header: {
                 Text("Size")

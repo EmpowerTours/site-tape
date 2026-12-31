@@ -10,7 +10,7 @@ enum Shots {
         guard let d = image?.pngData() else { print("no \(name)"); return }
         try? d.write(to: out.appendingPathComponent(name))
     }
-    static func known(_ typed: String) -> ProductFinding { ProductShelf.shared.find(lines: [typed]).first?.finding ?? ProductFinding() }
+    static func known(_ typed: String) -> ProductFinding { ProductShelf.shared.find(typed: typed).first?.finding ?? ProductFinding() }
     static let start = P2(0, 0)
     static let turn = 38.6 * Double.pi / 180
     static let across = P2(cos(turn), sin(turn)), down = P2(-sin(turn), cos(turn))
@@ -51,10 +51,11 @@ enum Shots {
                 (t as NSString).draw(at: CGPoint(x: 80, y: y), withAttributes: [.font: UIFont.systemFont(ofSize: s, weight: .semibold), .foregroundColor: UIColor(white: 0.12, alpha: 1)])
                 y += s * 1.5
             }
+            UIColor.white.setFill(); c.fill(CGRect(x: 80, y: y, width: 1100, height: 240))
             let f = CIFilter(name: "CICode128BarcodeGenerator")!
             f.setValue(code.data(using: .ascii), forKey: "inputMessage")
             if let ci = f.outputImage?.transformed(by: CGAffineTransform(scaleX: 5, y: 5)), let cg = CIContext().createCGImage(ci, from: ci.extent) {
-                UIImage(cgImage: cg).draw(at: CGPoint(x: 80, y: y))
+                UIImage(cgImage: cg).draw(at: CGPoint(x: 160, y: y + 30))
             }
         }
     }
@@ -70,8 +71,8 @@ enum Shots {
             let hits = ProductShelf.shared.find(lines: r.lines, codes: r.codes)
             log += "READER \(name): lines \(r.lines) codes \(r.codes) -> \(hits.map { "\($0.finding.title) \($0.how)" }) guess \(LabelReader.modelGuess(r.lines) ?? "none")\n"
         }
-        for typed in ["GM28LIP", "gm 28 lip", "LRGL5841S", "33.22", "172404", "LRGL5845S", "WF20T6000AV", "ZZZ999"] {
-            let t = Date(); let h = ProductShelf.shared.find(lines: [typed])
+        for typed in ["RF32CG5A10S9EM", "axr 80 ss", "PCK75", "GM28LIP", "gm 28 lip", "LRGL5841S", "33.22", "172404", "LRGL5845S", "WF20T6000AV", "ZZZ999"] {
+            let t = Date(); let h = ProductShelf.shared.find(typed: typed)
             log += "TYPED \(typed): \(h.map { "\($0.finding.title) | \($0.finding.name) | \($0.finding.width)x\($0.finding.depth)x\($0.finding.height) \($0.how)" }) \(Int(Date().timeIntervalSince(t) * 1000)) ms\n"
         }
         let mine = kitchen(own: true), before = kitchen(own: false)
@@ -111,7 +112,7 @@ struct ShotRoot: View {
             case "editor":
                 NavigationStack {
                     if let id { KitchenEditor(kitchens: store, planID: id) }
-                }.onAppear { id = store.add(Shots.kitchen(own: true)) }
+                }.onAppear { if id == nil { id = store.add(Shots.kitchen(own: true)) } }
             default: Text(which)
             }
         }

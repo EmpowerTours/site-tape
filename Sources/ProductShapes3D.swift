@@ -99,6 +99,21 @@ enum ProductShapes {
                 // The outline is drawn upright; a quarter turn lays it flat with its y along z.
                 node.eulerAngles = SCNVector3(Float.pi / 2, 0, 0)
                 node.position = SCNVector3(0, Float(at.y), 0)
+            case .bow(let outline, let wide, let axis):
+                let path = UIBezierPath()
+                for (i, p) in outline.enumerated() {
+                    let along = p.x / 1000, out = Double(side) * p.y / 1000
+                    let q = axis == 0 ? CGPoint(x: along, y: out) : CGPoint(x: out, y: along)
+                    if i == 0 { path.move(to: q) } else { path.addLine(to: q) }
+                }
+                path.close()
+                let bar = SCNShape(path: path, extrusionDepth: CGFloat(wide / 1000))
+                bar.chamferRadius = 0.003
+                bar.materials = [skin]
+                node = SCNNode(geometry: bar)
+                // Turned so that "out" runs along z: about x for a level bar, about y for an upright one.
+                node.eulerAngles = axis == 0 ? SCNVector3(Float.pi / 2, 0, 0) : SCNVector3(0, -Float.pi / 2, 0)
+                node.position = axis == 0 ? SCNVector3(0, Float(at.y), 0) : SCNVector3(Float(at.x), 0, 0)
             }
             if part.skin == .clearGlass { node.renderingOrder = 10 }
             return node

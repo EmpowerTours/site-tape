@@ -90,19 +90,32 @@ struct ProductShelf {
         let finding: ProductFinding
     }
 
-    /// The products a label may be, best first, each model once.
-    func find(lines: [String], codes: [String] = []) -> [Hit] {
-        var hits: [Hit] = []
-        var seen: Set<String> = []
-        for match in reader.matches(lines: lines, codes: codes) {
-            let finding = match.id < known.count ? known[match.id].finding : Self.finding(stocked[match.id - known.count])
-            // The same model from two stores is one product; the better source comes first.
-            let words = LabelReader.modelWords(in: finding.model + " " + finding.name).first ?? finding.model
-            guard seen.insert(LabelReader.tokens(finding.brand + words).joined()).inserted else { continue }
-            hits.append(Hit(id: match.id, how: match.how, finding: finding))
-            if hits.count == 6 { break }
+    /// The products a label may be, best first.
+    func find(lines: [String], codes: [String]) -> [Hit] { hits(reader.matches(lines: lines, codes: codes)) }
+
+    /// The products a typed model may be.
+    func find(typed: String) -> [Hit] { hits(reader.typed(typed)) }
+
+    /// Each model once. Two shops that publish different sizes for it stay two, so the person sees which is right.
+    private func hits(_ matches: [LabelMatch]) -> [Hit] {
+        var out: [Hit] = []
+        func word(_ f: ProductFinding) -> String {
+            LabelReader.tokens(f.brand + " " + (LabelReader.modelWords(in: f.model + " " + f.name).first ?? f.model)).joined()
         }
-        return hits
+        for match in matches {
+            let hit = Hit(id: match.id, how: match.how,
+                          finding: match.id < known.count ? known[match.id].finding : Self.finding(stocked[match.id - known.count]))
+            let same = out.indices.filter { word(out[$0].finding) == word(hit.finding) }
+            // Read by hand from the maker and the box: no shop's numbers beside it.
+            if same.contains(where: { out[$0].id < known.count }) { continue }
+            if let i = same.first(where: { out[$0].finding.agrees(with: hit.finding) }) {
+                if hit.finding.knownSizes > out[i].finding.knownSizes { out[i] = hit }
+                continue
+            }
+            out.append(hit)
+            if out.count == 6 { break }
+        }
+        return out
     }
 
     private static func finding(_ p: CatalogItem) -> ProductFinding {
@@ -179,6 +192,10 @@ struct OwnProductScreen: View {
     @State private var looking = false
     @State private var asked = false
     @State private var problem: String?
+    /// The model the photo itself seemed to show, when it was put in the field for the person.
+    @State private var guess = ""
+    /// Goes up whenever the person moves on, so an answer to something earlier is not put over what they do now.
+    @State private var turn = 0
 
     init(plan: KitchenPlan, target: UUID? = nil, starting: ProductFinding? = nil, onUse: @escaping (ProductFinding, UUID?) -> Void) {
         self.plan = plan
@@ -216,7 +233,7 @@ struct OwnProductScreen: View {
                             onUse(finding, place)
                             dismiss()
                         }
-                        .disabled(finding.width < 10 || finding.depth < 10 || finding.height < 10)
+                        .disabled(finding.width < 100 || finding.depth < 100 || finding.height < 30)
                     }
                 }
             }
@@ -257,8 +274,9 @@ struct OwnProductScreen: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(hit.finding.title).font(.subheadline.weight(.semibold)).foregroundStyle(Color.primary)
                         Text(hit.finding.name).font(.caption).foregroundStyle(.secondary)
+                        Text(sizes(hit.finding)).font(.caption).foregroundStyle(.secondary)
                         if hit.how == .near {
-                            Text("One letter may have been misread. Compare it with the label.").font(.caption2).foregroundStyle(.orange)
+                            Text("Not certain. Compare it with the label.").font(.caption2).foregroundStyle(.orange)
                         }
                     }
                 }
@@ -266,6 +284,10 @@ struct OwnProductScreen: View {
         } header: {
             Text(hits.count == 1 ? "Found" : "It may be one of these")
         }
+    }
+
+    private func sizes(_ f: ProductFinding) -> String {
+        "\(cmText(f.width)) wide, " + (f.depthFrom == .estimated ? "depth not known" : "\(cmText(f.depth)) deep") + ", \(f.look.finish.label.lowercased())"
     }
 
     private var unknownSection: some View {
@@ -341,8 +363,17 @@ struct OwnProductScreen: View {
     }
 
     private func choose(_ found: ProductFinding) {
+        moveOn()
         place = Self.usualPlace(for: found.itemKind, in: plan, target: target)
         finding = found
+    }
+
+    /// Leaves whatever is still being read or looked up behind.
+    private func moveOn() {
+        turn += 1
+        reading = false
+        looking = false
+        problem = nil
     }
 
     private func byHand(_ kind: KItemKind) {
@@ -357,18 +388,24 @@ struct OwnProductScreen: View {
     }
 
     private func scan(_ photo: UIImage) {
+        moveOn()
+        let mine = turn
         reading = true
         asked = false
         hits = []
-        problem = nil
+        guess = ""
+        typed = ""
         Task { @MainActor in
             let found = await LabelScanner.read(photo)
+            guard mine == turn else { return }
             reading = false
-            guard image === photo else { return }
             read = found
             hits = ProductShelf.shared.find(lines: found.lines, codes: found.codes)
-            typed = hits.isEmpty ? (LabelReader.modelGuess(found.lines) ?? "") : ""
             asked = true
+            if hits.isEmpty, typed.isEmpty {
+                guess = LabelReader.modelGuess(found.lines) ?? ""
+                typed = guess
+            }
             // Only one, and read outright: straight to checking it.
             if hits.count == 1, let only = hits.first, only.how != .near { choose(only.finding) }
         }
@@ -377,22 +414,26 @@ struct OwnProductScreen: View {
     private func search() {
         let wanted = typed.trimmingCharacters(in: .whitespaces)
         guard wanted.count >= 3 else { return }
-        problem = nil
-        // The brand is not asked for, so every brand's name stands beside what was typed.
-        hits = ProductShelf.shared.find(lines: [wanted] + read.lines)
+        moveOn()
+        hits = ProductShelf.shared.find(typed: wanted)
         asked = true
     }
 
     private func lookOnline() {
+        moveOn()
+        let mine = turn
         looking = true
-        problem = nil
+        // A model the person typed stands alone: the photo in hand may be of something else.
+        let model = typed.trimmingCharacters(in: .whitespaces), fromPhoto = model.isEmpty || model == guess
         Task { @MainActor in
             do {
-                choose(try await ProductLookup.look(image: image, model: typed.trimmingCharacters(in: .whitespaces), lines: read.lines))
+                let found = try await ProductLookup.look(image: fromPhoto ? image : nil, model: model, lines: fromPhoto ? read.lines : [])
+                if mine == turn { choose(found) }
             } catch {
+                guard mine == turn else { return }
                 problem = error.localizedDescription
+                looking = false
             }
-            looking = false
         }
     }
 }
@@ -409,7 +450,7 @@ struct ProductReview: View {
                     .frame(height: 280)
                     .listRowInsets(EdgeInsets())
             }
-            Picker("What it is", selection: $finding.kind) {
+            Picker("What it is", selection: Binding(get: { finding.kind }, set: { finding.become(KItemKind(rawValue: $0) ?? .other) })) {
                 ForEach(KItemKind.allCases.filter { $0.hasProductShape || $0.rawValue == finding.kind }) {
                     Text($0 == .sink ? "Sink" : $0 == .cooktop ? "Cooktop" : $0.label).tag($0.rawValue)
                 }
@@ -422,9 +463,9 @@ struct ProductReview: View {
             Text("Drawn from this model's features at the sizes below. Compare it with the real one and correct what differs.")
         }
         Section {
-            size("Width", \.width, \.widthFrom)
-            size("Depth", \.depth, \.depthFrom)
-            size(kind == .sink ? "Bowl depth" : "Height", \.height, \.heightFrom)
+            size("Width", .width, finding.width, finding.widthFrom)
+            size("Depth", .depth, finding.depth, finding.depthFrom)
+            size(kind == .sink ? "Bowl depth" : "Height", .height, finding.height, finding.heightFrom)
             if finding.depthWithHandles > finding.depth { LabeledContent("Depth with handles", value: cmText(finding.depthWithHandles)) }
             if finding.minBase > 0 { LabeledContent("Needs a cabinet at least", value: cmText(finding.minBase)) }
             if !finding.mounting.isEmpty { LabeledContent("Fitting", value: finding.mounting) }
@@ -440,20 +481,17 @@ struct ProductReview: View {
         lookSection(kind)
     }
 
-    @ViewBuilder private func size(_ label: String, _ value: WritableKeyPath<ProductFinding, Double>,
-                                   _ from: WritableKeyPath<ProductFinding, KSizeFrom>) -> some View {
+    private func size(_ label: String, _ side: KMeasure, _ now: Double, _ from: KSizeFrom) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             NumberField(label: label, value: Binding(
-                get: { finding[keyPath: value] },
+                get: { now },
                 set: { new in
                     // The field shows one decimal: rounding to it is not somebody typing.
-                    guard abs(new - finding[keyPath: value]) >= 0.6 else { return }
-                    finding[keyPath: value] = new
-                    finding[keyPath: from] = .typed
+                    if abs(new - now) >= 0.6 { finding.type(side, new) }
                 }))
-            Text(finding[keyPath: from].label)
+            Text(from.label)
                 .font(.caption)
-                .foregroundStyle(finding[keyPath: from] == .estimated ? Color.orange : Color.secondary)
+                .foregroundStyle(from == .estimated ? Color.orange : Color.secondary)
         }
     }
 
