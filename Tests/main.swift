@@ -733,6 +733,17 @@ if let drawing = KitchenPlan.fromSketch(kOneReading, name: "K") {
         expect("corner: one row in the list, with what is missing", laid.csv().contains("one piece round the corner") && laid.csv().contains("radius to be measured"), true)
         expect("corner: the spreadsheet has both walls", laid.csv().contains("the same piece round the corner\",2,"), true)
 
+        // Depths typed, the radius not: the sheet says how large the curve can be.
+        var deep = laid
+        if let i = deep.items.firstIndex(where: { $0.id == whole.id }) {
+            deep.items[i].depth = 609.6
+            deep.items[i].corner?.depth = 609.6
+            deep.items[i].corner?.toMeasure = [.curve, .height]
+            let said = deep.cornerWorkshopNotes(deep.items[i])
+            expect("corner: 24 in deep, the sheet gives the largest curve", said.contains("Radio de la curva: POR MEDIR, caben 8.8 cm (3 1/2 pulg) como máximo"), true)
+            expect("corner: and always says to measure the finished walls", said.last?.hasSuffix("Medir las paredes ya terminadas antes de cortar") == true, true)
+        }
+
         // Once it is measured.
         var done = laid
         if let i = done.items.firstIndex(where: { $0.id == whole.id }) {
