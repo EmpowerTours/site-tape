@@ -920,6 +920,26 @@ do {
     expect("corner piece: joined again, the same are missing",
            Set(split.items.first?.missingSizes ?? []) == Set([.sideAlong, .depth, .sideDepth, .curve, .height]), true)
 
+    // Two wall cabinets, the shorter one hung too low over the stove. Made one piece, the warning stays.
+    var hung = KitchenPlan(name: "J", corners: square, closed: true)
+    let stove = kitem(.stove, wall: 1, at: 0, width: 500)
+    var long = kitem(.wallCabinet, wall: 0, at: 1800, width: 1200), short = kitem(.wallCabinet, wall: 1, at: 0, width: 600)
+    long.mount = stove.top + 550
+    short.mount = stove.top + 550
+    hung.items = [stove, long, short]
+    func low(_ p: KitchenPlan) -> Int { p.issues().filter { $0.level == .warning && $0.text.contains("less than most manuals allow") }.count }
+    expect("corner piece: a wall cabinet too low over the stove", Float(low(hung)), 1)
+    expect("corner piece: two wall cabinets joined", hung.joinCorner(short.id) && hung.items.contains { $0.corner != nil && $0.wall == 0 }, true)
+    expect("corner piece: joined, it is still too low over the stove", Float(low(hung)), 1)
+    hung.items[0].wall = 0
+    hung.items[0].offset = 2000
+    expect("corner piece: and on its own wall", Float(low(hung)), 1)
+    hung.items[0].offset = 600
+    expect("corner piece: but not beside it", Float(low(hung)), 0)
+    hung.items[0].wall = 1
+    hung.items[0].offset = 700
+    expect("corner piece: nor past its end on the other wall", Float(low(hung)), 0)
+
     var bare = bend(1500, 600, 900, 600, missing: [.curve])
     bare.items[0].corner?.curved = false
     expect("corner piece: a square corner has no radius to measure",

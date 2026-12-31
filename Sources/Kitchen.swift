@@ -1745,8 +1745,10 @@ extension KitchenPlan {
 
         // What hangs over the cooking.
         for cook in items where (cook.kind == .cooktop || cook.kind == .stove) && cook.wall != nil {
-            for over in items where over.wall == cook.wall && over.id != cook.id && over.mount >= cook.top - 1 {
-                let sideways = over.offset < cook.offset + cook.width - 5 && cook.offset < over.offset + over.width - 5
+            for over in items where over.id != cook.id && over.mount >= cook.top - 1 {
+                // A corner cabinet hangs along both of its walls.
+                guard let wall = cook.wall, let span = stretch(of: over, on: wall) else { continue }
+                let sideways = span.a < cook.offset + cook.width - 5 && cook.offset < span.b - 5
                 let room = over.mount - cook.top
                 if sideways && room < KRule.hoodAboveCooking - 0.5 {
                     add(.warning, "\(over.title) is \(cmText(room)) above \(cook.title). Under \(cmText(KRule.hoodAboveCooking)) is less than most manuals allow; check both manuals.", [over.id, cook.id])
