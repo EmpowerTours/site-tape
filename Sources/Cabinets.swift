@@ -1095,11 +1095,13 @@ extension KCabinet {
                 if marks[k + 1] - marks[k] > 40 { d.dims.append(.init(a: P2(marks[k], 0), b: P2(marks[k + 1], 0), text: known ? tallerCm(marks[k + 1] - marks[k]) : "POR MEDIR", known: known, off: 1)) }
             }
         }
-        // Shelf heights, from the inside of the floor.
+        // Shelf heights in the compartment at the left, from the inside of the floor. Another one may have other shelves.
         let known = !missing.contains(.height)
         let floor = panels.first { $0.role == .floor }?.hi.y ?? bottom
         var from = floor, last = -1.0
-        for y in panels.filter({ $0.role == .shelf && ($0.arm == arm || !$0.outline.isEmpty) }).map({ ($0.lo.y, $0.hi.y) }).sorted(by: { $0.0 < $1.0 }) where abs(y.0 - last) > 1 {
+        let shelves = panels.filter { $0.role == .shelf && ($0.arm == arm || !$0.outline.isEmpty) }.map { (p: $0, x: rect(arm, $0)[0].x) }
+        let leftmost = shelves.map(\.x).min() ?? 0
+        for y in shelves.filter({ $0.x < leftmost + 1 }).map({ ($0.p.lo.y, $0.p.hi.y) }).sorted(by: { $0.0 < $1.0 }) where abs(y.0 - last) > 1 {
             last = y.0
             d.dims.append(.init(a: P2(0, y.0), b: P2(0, from), text: known ? tallerCm(y.0 - from) : "POR MEDIR", known: known, off: 1))
             from = y.1
@@ -1222,8 +1224,8 @@ extension KCabinet {
             d.fromAbove = true
             d.shapes = [.init(points: p.plan, look: .front)]
             let a = P2(p.lo.x, p.lo.z), b = P2(p.hi.x, p.hi.z)
-            // Its longer side is the length on the cut list.
-            let flat = b.x - a.x >= b.y - a.y, across = text(flat ? p.length : p.width), down = text(flat ? p.width : p.length)
+            // Which of its two sizes on the cut list lies across the page.
+            let flat = abs(p.length.mm - (b.x - a.x)) <= abs(p.width.mm - (b.x - a.x)), across = text(flat ? p.length : p.width), down = text(flat ? p.width : p.length)
             d.dims.append(.init(a: P2(a.x, a.y), b: P2(b.x, a.y), text: across.0, known: across.1, off: -1))
             d.dims.append(.init(a: P2(atLeft ? a.x : b.x, a.y), b: P2(atLeft ? a.x : b.x, b.y), text: down.0, known: down.1, off: atLeft ? 1 : -1))
             out.append(d)

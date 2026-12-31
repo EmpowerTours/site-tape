@@ -18,7 +18,7 @@ jobs:
           grep -E "error|warning" -A3 c.txt | head -80
           time "$RUNNER_TEMP/geocheck" > t.txt; echo "exit $?"
           echo "@@TESTS"; grep -E "FAIL|^     |failed|passed" t.txt | cut -c1-1500 | tail -90; grep -c "^ok" t.txt; tail -3 t.txt
-          true
+          ! grep -q "^FAIL\|check(s) failed" t.txt && grep -q passed t.txt
   shots:
     runs-on: macos-26
     timeout-minutes: 25

@@ -1766,7 +1766,7 @@ for kind in KItemKind.allCases where kind.isCabinetry {
                     it.build = KCabinetBuild(front: front, doors: doors, shelves: doors == 3 ? 3 : nil)
                     guard let c = KCabinet.plain(it, style: KCabinetStyle(), hinge: .right) else { continue }
                     bBuilt += 1
-                    for f in boardFaults(c) + (depth == 350 ? drawingFaults(c, it) : []) where bFaults.count < 12 { bFaults.append("\(kind.rawValue) \(front.rawValue) \(width) x \(depth) x \(height): \(f)") }
+                    for f in boardFaults(c) + (depth == 350 ? drawingFaults(c, it) : []) where bFaults.count < 12 && !bFaults.contains(where: { $0.hasSuffix(f) }) { bFaults.append("\(kind.rawValue) \(front.rawValue) \(width) x \(depth) x \(height): \(f)") }
                     // Doors and the gaps between them fill the front.
                     let wide = c.doors.map { $0.width.mm + 3 }.reduce(0, +)
                     if !c.doors.isEmpty, abs(wide - width) > 0.01, bFaults.count < 12 { bFaults.append("\(kind.rawValue) \(width): doors add up to \(wide)") }
@@ -1794,7 +1794,7 @@ for left in [true, false] {
                     let it = bCorner(a, fa, b, fb, radius: radius, curved: curved, left: left, front: front)
                     guard let c = KCabinet.cornered(it, style: KCabinetStyle(), hangAtEnd: hang) else { continue }
                     bBuilt += 1
-                    for f in boardFaults(c) + drawingFaults(c, it) where bFaults.count < 12 { bFaults.append("\(a) x \(b), radius \(radius ?? -1) \(curved), left \(left), \(front?.rawValue ?? "usual"): \(f)") }
+                    for f in boardFaults(c) + drawingFaults(c, it) where bFaults.count < 12 && !bFaults.contains(where: { $0.hasSuffix(f) }) { bFaults.append("\(a) x \(b), radius \(radius ?? -1) \(curved), left \(left), \(front?.rawValue ?? "usual"): \(f)") }
                 }
             }
         }
