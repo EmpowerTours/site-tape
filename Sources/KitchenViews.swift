@@ -1223,7 +1223,7 @@ private struct ItemSheet: View {
         Form {
             Section {
                 TextField(it.wrappedValue.kind.label, text: it.name)
-                Picker("Kind", selection: it.kind) {
+                Picker("Kind", selection: Binding(get: { it.wrappedValue.kind }, set: { it.wrappedValue.become($0) })) {
                     ForEach(KItemKind.allCases) { Text($0.label).tag($0) }
                 }
                 if it.wrappedValue.corner == nil {

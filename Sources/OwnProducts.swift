@@ -291,11 +291,41 @@ struct ProductFinding: Codable, Equatable {
         width = 0; depth = 0; height = 0
         depthWithHandles = 0; bodyDepth = 0; bodyHeight = 0; minBase = 0
         mounting = ""; notes = []
+        forgetSource()
         let finish = look.finish
         look = KLook.guess(other, from: name)
         look.finish = finish
         fillSizes()
         if other == .sink { look.bowls = KLook.evenBowls(1, width: width, depth: depth, deep: height) }
+    }
+
+    /// The page, the photo and the store's number belong to the product that was found, and to no other.
+    private mutating func forgetSource() {
+        sku = ""; image = ""; url = ""
+        source = ""
+    }
+
+    /// The model corrected by hand. Sizes read for the other model are only a start until they are measured.
+    mutating func correct(model new: String) {
+        let same = LabelReader.tokens(new) == LabelReader.tokens(model)
+        model = new
+        guard !same else { return }
+        forgetSource()
+        if widthFrom != .typed { widthFrom = .estimated }
+        if depthFrom != .typed { depthFrom = .estimated }
+        if heightFrom != .typed { heightFrom = .estimated }
+    }
+
+    mutating func correct(brand new: String) {
+        let same = LabelReader.tokens(new) == LabelReader.tokens(brand)
+        brand = new
+        if !same { forgetSource() }
+    }
+
+    /// The model as one word, to tell whether two entries are the same product. "PK607 FC" and "PK607 FI" are not.
+    var identity: String {
+        let words = model.isEmpty ? LabelReader.modelWords(in: name).first ?? name : model
+        return LabelReader.tokens(brand + " " + words).joined()
     }
 
     /// Two shops' sizes for one model are the same when nothing published differs by more than 2 cm.
@@ -372,7 +402,7 @@ struct LabelKey: Equatable {
     var id: Int
     var brand: String
     var models: [String]
-    var sku: String = ""
+    var skus: [String] = []
     var codes: [String] = []
 }
 
@@ -407,7 +437,7 @@ struct LabelReader {
                 byModel[whole, default: []].append(key.id)
                 byNear[LabelReader.alike(whole), default: []].append(key.id)
             }
-            if key.sku.count >= 5 { bySKU[key.sku, default: []].append(key.id) }
+            for sku in key.skus where sku.count >= 5 { bySKU[sku, default: []].append(key.id) }
             for code in key.codes where !code.isEmpty {
                 let whole = LabelReader.bars(code)
                 byCode[whole, default: []].append(key.id)
@@ -597,17 +627,35 @@ extension KItem {
 }
 
 extension KItem {
+    /// Another kind picked in the item's own sheet. A sink or a hob has its own size inside its cabinet's, so
+    /// what was known of the product means nothing once it stops being one, or becomes one.
+    mutating func become(_ other: KItemKind) {
+        guard other != kind else { return }
+        if own != nil {
+            if kind.isSetIntoCabinet || other.isSetIntoCabinet { own = nil } else { own?.look = KLook.guess(other, from: name) }
+        }
+        kind = other
+    }
+
     /// A size typed in the item's own sheet. For something owned it is that product's size, now measured.
     mutating func measure(_ side: KMeasure, _ mm: Double) {
-        if own != nil, !kind.isSetIntoCabinet, var f = ProductFinding(ownedIn: self) {
+        if var piece = own, !kind.isSetIntoCabinet {
             let now = side == .width ? width : side == .depth ? depth : height
             // The field shows one decimal: rounding to it is not somebody measuring.
             guard abs(mm - now) >= 0.6 else { return }
-            f.type(side, mm)
-            let called = name, waiting = unmeasured
-            take(f)
-            name = called
-            unmeasured = waiting
+            // What is drawn from the size follows in proportion, and comes back when a 0 is typed over.
+            let k = max(mm, 1) / max(now, 1)
+            switch side {
+            case .width: piece.widthMM = mm; piece.widthFrom = .typed
+            case .depth:
+                piece.depthMM = mm; piece.depthFrom = .typed
+                piece.depthWithHandlesMM = piece.depthWithHandlesMM.map { $0 * k }
+                piece.bodyDepthMM = piece.bodyDepthMM.map { $0 * k }
+            case .height:
+                piece.heightMM = mm; piece.heightFrom = .typed
+                piece.bodyHeightMM = piece.bodyHeightMM.map { $0 * k }
+            }
+            own = piece
         }
         switch side {
         case .width: width = mm
@@ -978,7 +1026,9 @@ extension KItem {
         parts.append(box(0...w, at(0.195)...at(0.735), back...(d - 2), .glossBlack, round: 4))
         parts.append(box((w * 0.165)...(w * 0.835), at(0.43)...at(0.71), (d - 3)...d, .window, round: 2))
         parts.append(box(0...w, at(0.735)...(at(0.87) - 4), back...d, .finish, round: 4))
-        parts += handle(along: 0, from: w * 0.02, to: w * 0.98, at: at(0.805), face: d, out: handleReach, curved: look.handles == .curved)
+        if look.handles != .hidden {
+            parts += handle(along: 0, from: w * 0.02, to: w * 0.98, at: at(0.805), face: d, out: handleReach, curved: look.handles == .curved)
+        }
         // Control panel: burner knobs on both sides of the oven's display and dial.
         let face = d - 6
         parts.append(box(0...w, at(0.87)...(hob + 6), back...face, .finish, round: 6))

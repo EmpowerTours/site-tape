@@ -161,7 +161,9 @@ struct ProductPreview: UIViewRepresentable {
         let before = holder.shown
         holder.shown = item
         for child in holder.world.childNodes { child.removeFromParentNode() }
-        let parts = item.productParts ?? []
+        // While a size is still being typed there may be no shape to draw: a plain box holds its place.
+        let size = SIMD3(max(item.width, 10), max(item.height, 10), max(item.depth, 10))
+        let parts = item.productParts ?? [KPart(shape: .box(size, round: 0), centre: size / 2, skin: .side)]
         for node in ProductShapes.nodes(parts, finish: item.look?.finish ?? .steel) { holder.world.addChildNode(node) }
         // Keep the view the person turned to, unless the product itself changed kind or size.
         if let before, before.kind == item.kind, before.width == item.width, before.height == item.height, before.depth == item.depth { return }

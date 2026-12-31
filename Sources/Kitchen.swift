@@ -447,7 +447,13 @@ extension KitchenPlan {
             if let own = it.own {
                 let named = [own.brand, own.model].filter { !$0.isEmpty }.joined(separator: " ")
                 var carries = "Lleva pieza ya comprada" + (named.isEmpty ? "" : ": \(named)")
-                if own.widthMM > 0, own.depthMM > 0 { carries += ", \(cm(own.widthMM)) × \(cm(own.depthMM)) cm" }
+                if own.widthMM > 0, own.depthMM > 0 {
+                    // A usual size filled in for one nobody has read is not a number to cut to.
+                    func read(_ mm: Double, _ from: KSizeFrom?) -> String { from == .estimated ? "POR MEDIR" : cm(mm) }
+                    let across = read(own.widthMM, own.widthFrom), deep = read(own.depthMM, own.depthFrom)
+                    carries += ", \(across) × \(deep) cm"
+                    if own.widthFrom == .estimated || own.depthFrom == .estimated { carries += ". No cortar hasta medir la pieza" }
+                }
                 notes.append(carries)
                 if own.minBaseMM > 0 { notes.append("Base mínima según el fabricante: \(cm(own.minBaseMM)) cm") }
                 if !own.mounting.isEmpty { notes.append("Instalación: \(own.mounting)") }
@@ -1543,7 +1549,7 @@ extension KitchenPlan {
                 add(.warning, "\(it.title) has \(many) size\(many == 1 ? "" : "s") still to be measured. The workshop sheet says so instead of giving a number.", [it.id])
             }
             if it.kind.isSetIntoCabinet, let own = it.own {
-                let need = max(own.minBaseMM, own.widthMM)
+                let need = max(own.minBaseMM, own.widthFrom == .estimated ? 0 : own.widthMM)
                 if need > it.width + 0.5 {
                     add(.error, "\(it.title) needs a cabinet at least \(cmText(need)) wide, and this one is \(cmText(it.width)).", [it.id])
                 }

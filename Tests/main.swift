@@ -1160,11 +1160,11 @@ let oKnown = oFile?.products ?? []
 expect("own: the app's own product list opens", oKnown.count >= 3 && oKnown.allSatisfy { $0.finding.itemKind.hasProductShape && !$0.finding.source.isEmpty }, true)
 func own(_ model: String) -> ProductFinding { oKnown.first { $0.finding.model.hasPrefix(model) }?.finding ?? ProductFinding() }
 var oKeys = oKnown.enumerated().map { i, k in
-    LabelKey(id: i, brand: k.finding.brand, models: k.aliases, sku: k.skus.first ?? "", codes: k.barcodes)
+    LabelKey(id: i, brand: k.finding.brand, models: k.aliases, skus: k.skus, codes: k.barcodes)
 }
-oKeys.append(LabelKey(id: 90, brand: "LG", models: ["Lrgl5845s"], sku: "191074"))
-oKeys.append(LabelKey(id: 91, brand: "TEKA", models: ["115260024"], sku: "248298"))
-oKeys.append(LabelKey(id: 92, brand: "LG", models: ["GM29BIP"], sku: "172406"))
+oKeys.append(LabelKey(id: 90, brand: "LG", models: ["Lrgl5845s"], skus: ["191074"]))
+oKeys.append(LabelKey(id: 91, brand: "TEKA", models: ["115260024"], skus: ["248298"]))
+oKeys.append(LabelKey(id: 92, brand: "LG", models: ["GM29BIP"], skus: ["172406"]))
 let oReader = LabelReader(oKeys)
 func found(_ lines: [String], _ codes: [String] = []) -> String {
     oReader.matches(lines: lines, codes: codes).map { "\($0.id) \($0.how)" }.joined(separator: ", ")
@@ -1323,6 +1323,36 @@ oOld.width = 950
 oOld.own = KOwnPiece(brand: "Teka", model: "X", widthMM: 0, depthMM: 500, heightMM: 200)
 expect("own: a size an older box did not print is an estimate, not the cabinet's",
        ProductFinding(ownedIn: oOld).map { $0.widthFrom == .estimated && $0.depthFrom == .printed && $0.width != oOld.width } ?? false, true)
+expect("typed: every shop's number for a product finds it", typedIn("1125099587") == "1 sku", true)
+var oZero = KItem(owned: own("GM28LIP"), wall: 0)
+oZero.measure(.depth, 0)
+oZero.measure(.depth, 857)
+expectD("own: typing 0 and then the size again leaves the shape as it was", oZero.own?.bodyDepthMM ?? 0, own("GM28LIP").bodyDepth, tolerance: 0.01)
+expectD("own: handles too", oZero.own?.depthWithHandlesMM ?? 0, 921, tolerance: 0.01)
+oZero.depth = 700
+oZero.measure(.width, 950)
+expect("own: a new width changes nothing else", oZero.width == 950 && oZero.depth == 700 && oZero.height == 1772, true)
+var oTurned = KItem(owned: own("DM 33.22"), wall: 0)
+oTurned.become(.base)
+let oTurnedDepth = oTurned.depth
+oTurned.measure(.width, 910)
+expect("own: a sink's cabinet made a plain one keeps its size and drops the sink", oTurned.own == nil && oTurned.width == 910 && oTurned.depth == oTurnedDepth, true)
+var oOther = own("LRGL5841S")
+oOther.correct(model: "lrgl5841s")
+expect("own: writing the same model another way", oOther.sku == own("LRGL5841S").sku, true)
+oOther = own("LRGL5841S")
+oOther.correct(model: "LRGL5845S")
+expect("own: another model takes nothing from the first one's page", oOther.sku.isEmpty && oOther.url.isEmpty && oOther.image.isEmpty && oOther.widthFrom == .estimated && oOther.width == 758.8, true)
+var oVariant = ProductFinding(); oVariant.brand = "KOBLENZ"; oVariant.model = "PK607 FC"
+var oVariant2 = oVariant; oVariant2.model = "Pk607 Fi"
+expect("own: two variants are two products", oVariant.identity == oVariant2.identity, false)
+var oNoHandle = own("LRGL5841S")
+let oHandled = KItem(owned: oNoHandle, wall: 0).productParts?.count ?? 0
+oNoHandle.look.handles = .hidden
+expect("shape: a stove can have hidden handles", (KItem(owned: oNoHandle, wall: 0).productParts?.count ?? 0) < oHandled, true)
+var oGuess = own("DM 33.22"); oGuess.depth = 0; oGuess.fillSizes()
+var oGuessPlan = kroom; oGuessPlan.items = [KItem(owned: oGuess, wall: 0)]
+expect("own: the workshop is told to measure a size nobody read", oGuessPlan.workshopPieces.first?.notes.contains { $0.contains("84 × POR MEDIR cm") && $0.contains("No cortar") } ?? false, true)
 let oAdded = oPlan.add(own("GM28LIP"), wall: nil)
 expect("own: something new that stands free goes to the middle of the room", oPlan.items.last.map { $0.id == oAdded && $0.centre != P2(0, 0) } ?? false, true)
 oPlan.items.removeLast()

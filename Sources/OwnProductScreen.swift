@@ -75,11 +75,11 @@ struct ProductShelf {
         // Every kind but the bathroom's, which the store list already handles with its own models.
         stocked = (Catalog.shared?.items ?? []).filter { $0.itemKind.hasProductShape }
         var keys = known.enumerated().map { i, k in
-            LabelKey(id: i, brand: k.finding.brand, models: k.aliases, sku: k.skus.first ?? "", codes: k.barcodes)
+            LabelKey(id: i, brand: k.finding.brand, models: k.aliases, skus: k.skus, codes: k.barcodes)
         }
         for (i, p) in stocked.enumerated() {
             let models = (p.model.map { [$0] } ?? []) + LabelReader.modelWords(in: p.name)
-            keys.append(LabelKey(id: known.count + i, brand: p.brand, models: models, sku: p.sku))
+            keys.append(LabelKey(id: known.count + i, brand: p.brand, models: models, skus: [p.sku]))
         }
         reader = LabelReader(keys)
     }
@@ -99,13 +99,10 @@ struct ProductShelf {
     /// Each model once. Two shops that publish different sizes for it stay two, so the person sees which is right.
     private func hits(_ matches: [LabelMatch]) -> [Hit] {
         var out: [Hit] = []
-        func word(_ f: ProductFinding) -> String {
-            LabelReader.tokens(f.brand + " " + (LabelReader.modelWords(in: f.model + " " + f.name).first ?? f.model)).joined()
-        }
         for match in matches {
             let hit = Hit(id: match.id, how: match.how,
                           finding: match.id < known.count ? known[match.id].finding : Self.finding(stocked[match.id - known.count]))
-            let same = out.indices.filter { word(out[$0].finding) == word(hit.finding) }
+            let same = out.indices.filter { out[$0].finding.identity == hit.finding.identity }
             // Read by hand from the maker and the box: no shop's numbers beside it.
             if same.contains(where: { out[$0].id < known.count }) { continue }
             if let i = same.first(where: { out[$0].finding.agrees(with: hit.finding) }) {
@@ -455,9 +452,9 @@ struct ProductReview: View {
                     Text($0 == .sink ? "Sink" : $0 == .cooktop ? "Cooktop" : $0.label).tag($0.rawValue)
                 }
             }
-            LabeledContent("Brand") { TextField("Brand", text: $finding.brand).multilineTextAlignment(.trailing) }
+            LabeledContent("Brand") { TextField("Brand", text: Binding(get: { finding.brand }, set: { finding.correct(brand: $0) })).multilineTextAlignment(.trailing) }
             LabeledContent("Model") {
-                TextField("Model", text: $finding.model).multilineTextAlignment(.trailing).autocorrectionDisabled()
+                TextField("Model", text: Binding(get: { finding.model }, set: { finding.correct(model: $0) })).multilineTextAlignment(.trailing).autocorrectionDisabled()
             }
         } footer: {
             Text("Drawn from this model's features at the sizes below. Compare it with the real one and correct what differs.")
