@@ -312,6 +312,15 @@ private struct SketchReview: View {
                     .foregroundStyle(.orange)
             }
         }
+        if let whole = KitchenPlan.fromSketch(asOnePiece, name: "").flatMap(corner) {
+            Section {
+                Toggle("One cabinet round the corner", isOn: Binding(
+                    get: { reading.cornersApart != true },
+                    set: { reading.cornersApart = $0 ? nil : true }))
+            } footer: {
+                Text("\(whole) The drawing gives no depth, height or curve radius: the workshop sheet marks them to be measured until you type them on the plan.")
+            }
+        }
         if !reading.questions.isEmpty {
             Section("Could not be read for sure") {
                 ForEach(Array(reading.questions.enumerated()), id: \.offset) { _, q in
@@ -401,6 +410,22 @@ private struct SketchReview: View {
                 Text("Swipe a row away to leave it out. Positions marked estimated came from the drawing or your description without a number: you can drag each item on the plan afterwards, or swap it for a real model from the catalogue.")
             }
         }
+    }
+
+    private var asOnePiece: SketchReading {
+        var one = reading
+        one.cornersApart = nil
+        return one
+    }
+
+    /// What was made one piece, or nil when no two cabinets share a corner.
+    private func corner(_ plan: KitchenPlan) -> String? {
+        for it in plan.items {
+            guard let corner = it.corner, let w = it.wall, let side = plan.cornerSide(it) else { continue }
+            return "Two cabinets meet in the corner and take up the same place there, so they are one piece: "
+                + "\(cmText(it.width)) along wall \(w + 1) and \(cmText(corner.length)) along wall \(side.wall + 1), from the corner."
+        }
+        return nil
     }
 
     private func wallLabel(_ i: Int) -> String {

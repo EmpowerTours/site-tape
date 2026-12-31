@@ -49,6 +49,7 @@ enum KitchenPaint {
 
     static func short(_ it: KItem) -> String {
         let cm = Int((it.width / 10).rounded())
+        if let corner = it.corner { return "Corner \(cm)+\(Int((corner.length / 10).rounded()))" }
         if !it.name.isEmpty { return "\(it.name.prefix(8)) \(cm)" }
         switch it.kind {
         case .base: return "B \(cm)"
@@ -171,7 +172,7 @@ struct KitchenPlanCanvas: View {
 
     private func drawItems(_ ctx: inout GraphicsContext, _ fit: PlanFit, _ ink: Color, hung: Bool) {
         for it in plan.items where it.standsOnFloor != hung {
-            let shape = outline(plan.footprint(it).map(fit.pt))
+            let shape = outline(plan.outline(of: it).map(fit.pt))
             let isPicked = selected == .item(it.id)
             let bad = flagged.contains(it.id)
             if hung {
@@ -183,6 +184,13 @@ struct KitchenPlanCanvas: View {
                 ctx.stroke(shape, with: .color(bad ? .red : ink.opacity(0.7)), lineWidth: isPicked ? 3 : (bad ? 2 : 1))
             }
             if isPicked { ctx.stroke(shape, with: .color(.teal), lineWidth: 3) }
+            if it.corner?.toMeasure.contains(.curve) == true, let curve = plan.cornerShape(it)?.curve, curve.count > 1 {
+                // Its radius is not known yet: drawn as large as it fits, dashed.
+                var path = Path()
+                path.move(to: fit.pt(curve[0]))
+                for p in curve.dropFirst() { path.addLine(to: fit.pt(p)) }
+                ctx.stroke(path, with: .color(.orange), style: StrokeStyle(lineWidth: 3, dash: [3, 2]))
+            }
             let fp = plan.footprint(it)
             let c = fit.pt((fp[0] + fp[2]) / 2)
             // Hung units sit over base units, so their label goes nearer the wall.
@@ -314,15 +322,16 @@ struct WallElevationCanvas: View {
             }
 
             // Deeper things first so a hood draws over the wall behind it, not under.
-            for it in plan.items.sorted(by: { $0.mount < $1.mount }) where it.wall == wall {
-                let r = Path(fit.rect(it.offset, it.mount, it.width, it.height))
+            for it in plan.items.sorted(by: { $0.mount < $1.mount }) {
+                guard let span = plan.stretch(of: it, on: wall) else { continue }
+                let r = Path(fit.rect(span.a, it.mount, span.length, it.height))
                 let picked = selected == .item(it.id)
                 let bad = flagged.contains(it.id)
                 ctx.fill(r, with: .color(KitchenPaint.fill(it.kind).opacity(0.85)))
                 ctx.stroke(r, with: .color(picked ? .teal : (bad ? .red : Color.black.opacity(0.7))), lineWidth: picked ? 3 : (bad ? 2 : 1))
-                if it.width * fit.scale > 24 {
+                if span.length * fit.scale > 24 {
                     ctx.draw(Text(KitchenPaint.short(it)).font(.system(size: 9, weight: .semibold)).foregroundStyle(Color.black),
-                             at: fit.pt(it.offset + it.width / 2, it.mount + it.height / 2))
+                             at: fit.pt((span.a + span.b) / 2, it.mount + it.height / 2))
                 }
             }
 
@@ -338,9 +347,10 @@ struct WallElevationCanvas: View {
 
             // Dimension chain along the floor: every edge of what stands on it.
             var marks: [Double] = [0, length]
-            for it in plan.items where it.wall == wall && it.standsOnFloor {
-                marks.append(max(0, min(length, it.offset)))
-                marks.append(max(0, min(length, it.offset + it.width)))
+            for it in plan.items where it.standsOnFloor {
+                guard let span = plan.stretch(of: it, on: wall) else { continue }
+                marks.append(max(0, min(length, span.a)))
+                marks.append(max(0, min(length, span.b)))
             }
             marks.sort()
             var edges: [Double] = []
