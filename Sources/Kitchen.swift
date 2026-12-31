@@ -1041,11 +1041,11 @@ extension KitchenPlan {
         let inside = c + out + u * s
         guard free > 0, sideFree > 0 else {
             var all: [P2]
-            if sideFree >= 0 {
-                // The part on its own wall is no longer than the other is deep: together they are a plain box.
-                all = [c, sideEnd, sideEnd + sideOut, c + sideOut]
-            } else if free >= 0 {
+            if free > 0 || (free == 0 && sideFree <= 0) {
+                // One part is no longer than the other is deep: together they are a plain box.
                 all = [c, end, end + out, c + out]
+            } else if sideFree >= 0 {
+                all = [c, sideEnd, sideEnd + sideOut, c + sideOut]
             } else {
                 // Each is deeper than the other is long: the inside corner is where their ends cross.
                 let along = cross(end - sideEnd, out) / cross(sideOut, out)
