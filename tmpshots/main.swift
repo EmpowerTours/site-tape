@@ -34,13 +34,32 @@ var hood = KItem(kind: .hood, wall: 1)
 hood.offset = plan.nextFreeOffset(wall: 1, width: 760, mount: hood.mount, height: hood.height)
 hood.width = 745; hood.depth = 470; hood.height = 315
 plan.items.append(hood)
-let st = plan.items.first { $0.kind == .stove }!
-print("HOOD offset \(hood.offset) mount \(hood.mount) top \(hood.top); stove \(st.wall!) \(st.offset) \(st.width) top \(st.top)")
-for m in [1600.0, 1510.0, 1490.0] {
-    var t = plan; t.items[t.items.count - 1].mount = m
-    print("ISSUES at \(m):"); for i in t.issues() { print("  \(i.level) \(i.text)") }
+// The appliances already bought.
+for i in plan.items.indices {
+    switch plan.items[i].kind {
+    case .stove:
+        plan.items[i].name = "LG LRGL5841S"; plan.items[i].width = 759; plan.items[i].depth = 683; plan.items[i].height = 912
+        plan.items[i].own = KOwnPiece(brand: "LG", model: "LRGL5841S", widthMM: 759, depthMM: 683, heightMM: 912)
+    case .fridge:
+        plan.items[i].name = "LG GM28LIP"; plan.items[i].width = 908; plan.items[i].depth = 857; plan.items[i].height = 1772
+        plan.items[i].own = KOwnPiece(brand: "LG", model: "GM28LIP", widthMM: 908, depthMM: 857, heightMM: 1772)
+    case .sink:
+        plan.items[i].name = "Teka sink"
+        plan.items[i].own = KOwnPiece(brand: "Teka", model: "Tekaway DM 33.22 2C 9\"", widthMM: 840, depthMM: 560, heightMM: 228, minBaseMM: 900, mounting: "empotrar o submontar")
+    case .hood: plan.items[i].name = "Hood"
+    default: break
+    }
 }
-for piece in plan.workshopPieces { print("PIECE \(piece.number) \(piece.what) \(piece.size)") }
+for it in plan.items { print("ITEM \(it.title) wall \(it.wall ?? -1) from \(plan.offset(of: it)) w \(it.width) d \(it.depth) h \(it.height) front clear \(plan.frontClearance(it) ?? -1)") }
+func say(_ what: String, _ p: KitchenPlan) { print("ISSUES \(what)"); for i in p.issues() { print("  \(i.level) \(i.text)") } }
+say("as listed", plan)
+var big = plan
+for i in big.items.indices {
+    if big.items[i].kind == .stove { big.items[i].depth = 743; big.items[i].height = 957 }
+    if big.items[i].kind == .fridge { big.items[i].depth = 921 }
+}
+say("larger stove, fridge with handles", big)
+for piece in plan.workshopPieces { print("PIECE \(piece.number) \(piece.what) \(piece.size) \(piece.notes)") }
 func save(_ image: UIImage?, _ name: String) {
     guard let data = image?.pngData() else { print("no \(name)"); return }
     try! data.write(to: URL(fileURLWithPath: out + "/" + name)); print("wrote \(name)")
