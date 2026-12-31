@@ -598,6 +598,86 @@ kDrawn.items = [kWide]
 expectD("lay: an item wider than its wall starts at the wall's end", kScanned.taking(itemsOf: kDrawn, turns: 0).items[1].offset, 0)
 expect("lay: the hint lists the scanned walls", kScanned.measuredHint.contains("4000, 3000, 4000, 3000"), true)
 
+// A kitchen read from a drawing with no bottom wall and laid onto its scan. The reader
+// listed the left wall last, so it is walked back up over the right one. The scan sits 38.6
+// degrees round on the page, and has the left wall first.
+let kTurnReading = SketchReading(
+    roomType: "kitchen",
+    walls: [sketchWall("right", 2839), sketchWall("down", 2563), sketchWall("up", 1708, false)],
+    openings: [],
+    items: [SketchItem(kind: "stove", label: "Stove", wall: 0, offset: 0, width: 762, measured: true),
+            SketchItem(kind: "base", label: "Space", wall: 0, offset: 762, width: 533, measured: true),
+            SketchItem(kind: "sink", label: "Single sink", wall: 0, offset: 1295, width: 813, measured: true),
+            SketchItem(kind: "base", label: "Corner cabinet", wall: 0, offset: 2108, width: 698, measured: true),
+            SketchItem(kind: "base", label: "Cabinet", wall: 1, offset: 0, width: 1626, measured: true),
+            SketchItem(kind: "fridge", label: "Refrigerator", wall: 1, offset: 1626, width: 914, measured: true)],
+    questions: [])
+func kTurnRoom(_ degrees: Double, backwards: Bool = false) -> KitchenPlan {
+    let a = degrees * Double.pi / 180
+    let across = kp(cos(a), sin(a)), down = kp(-sin(a), cos(a)), start = kp(777, -1234)
+    let pts: [P2] = [start + down * 1708, start, start + across * 2839, start + across * 2839 + down * 2563]
+    var room = KitchenPlan(name: "S", corners: backwards ? Array(pts.reversed()) : pts, closed: false)
+    room.source = "scan"
+    return room
+}
+/// Every item on the wall it was drawn on (the scan's second or third), where it was drawn, at its size.
+func kTurnLands(_ laid: KitchenPlan, _ drawing: KitchenPlan, backwards: Bool = false) -> Bool {
+    laid.items.count == drawing.items.count && zip(laid.items, drawing.items).allSatisfy { got, drawn in
+        let wall = (drawn.wall ?? -9) + 1
+        return got.wall == (backwards ? 2 - wall : wall) && abs(got.offset - drawn.offset) < 0.5 && got.width == drawn.width
+    }
+}
+if let drawing = KitchenPlan.fromSketch(kTurnReading, name: "K") {
+    let room = kTurnRoom(38.6)
+    let laid = room.taking(itemsOf: drawing, turns: room.turnsByFit(for: drawing)[0])
+    let wanted: [(Int, Double)] = [(1, 0), (1, 762), (1, 1295), (1, 2108), (2, 0), (2, 1626)]
+    for (i, want) in wanted.enumerated() {
+        let got = laid.items[i]
+        expect("turned scan: \(got.name) is on scanned wall \(want.0 + 1)", Float(got.wall ?? -1), Float(want.0))
+        expectD("turned scan: \(got.name) is where it was drawn", got.offset, want.1, tolerance: 0.5)
+    }
+    // The drawing's own corner and right-hand cabinets share the corner; laying it down adds no other clash.
+    expect("turned scan: nothing overlaps that did not on the drawing",
+           Float(laid.issues().filter { $0.level == .error }.count), Float(drawing.issues().filter { $0.level == .error }.count))
+    var wrong: [Int] = []
+    for degrees in stride(from: 0, to: 360, by: 5) {
+        for backwards in [false, true] {
+            let r = kTurnRoom(Double(degrees), backwards: backwards)
+            if !kTurnLands(r.taking(itemsOf: drawing, turns: r.turnsByFit(for: drawing)[0]), drawing, backwards: backwards) { wrong.append(degrees) }
+        }
+    }
+    expect("turned scan: right at every angle, whichever way its walls run \(wrong)", wrong.isEmpty, true)
+    // The button steps through four different ways and comes back.
+    let order = room.turnsByFit(for: drawing)
+    expect("turned scan: the button offers each quarter turn once", order.sorted() == [0, 1, 2, 3], true)
+    let ways = order.map { t in room.taking(itemsOf: drawing, turns: t).items.map { "\($0.wall ?? -1) \(Int($0.offset.rounded()))" }.joined(separator: ",") }
+    expect("turned scan: and each one lays the drawing differently", Float(Set(ways).count), 4)
+} else {
+    expect("turned scan: the drawing builds", false, true)
+}
+// The same drawing with the left wall left out altogether, and with a bottom wall the scan does not have.
+for (label, walls) in [("left wall missing", Array(kTurnReading.walls.prefix(2))),
+                       ("one wall more than the scan", [sketchWall("right", 2839), sketchWall("down", 2563), sketchWall("left", 2839), sketchWall("up", 2563)])] {
+    var reading = kTurnReading
+    reading.walls = walls
+    if let drawing = KitchenPlan.fromSketch(reading, name: "K") {
+        for degrees in [0.0, 38.6, 128.6, 218.6, 308.6] {
+            let r = kTurnRoom(degrees)
+            expect("turned scan: \(label), at \(degrees) degrees", kTurnLands(r.taking(itemsOf: drawing, turns: r.turnsByFit(for: drawing)[0]), drawing), true)
+        }
+    } else {
+        expect("turned scan: \(label) builds", false, true)
+    }
+}
+// Something standing free turns with the drawing.
+do {
+    var drawing = kDrawn
+    drawing.items = [kDrawnTable]
+    let table = kTurnRoom(30).taking(itemsOf: drawing, turns: 0).items[0]
+    expectD("turned scan: a free-standing table squares up with the room", table.angle, 30)
+    expectD("turned scan: and a quarter turn turns it too", kTurnRoom(30).taking(itemsOf: drawing, turns: 1).items[0].angle, 120)
+}
+
 // An arched door: 1000 wide, 2200 to the top, a half circle.
 var kArch = KOpening(kind: .door, wall: 0, offset: 0, width: 1000, sill: 0, height: 2200)
 expectD("arch: a square top is full height everywhere", kArch.clearHeight(at: 0), 2200)
