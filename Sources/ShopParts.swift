@@ -352,10 +352,18 @@ extension KChoices {
             if part.half == true, let other = hingePart, other.hinge != part.hinge { hingePart = nil }
             if part.half != true, let other = hingeHalfPart, other.hinge != part.hinge { hingeHalfPart = nil }
         case .top:
+            // The thickness of the one before goes with it.
+            drop(.top)
             topPart = part
             if let look = part.look { top = look }
             if let thick = part.thick { topMM = thick }
         }
+    }
+
+    /// A worktop from the app's own list. A store's one goes, with the thickness it brought.
+    mutating func useTop(_ new: KTop?) {
+        drop(.top)
+        top = new
     }
 
     /// Back to the app's own, keeping the look it had.
@@ -460,6 +468,23 @@ extension KShopPart {
 
     static func number(_ v: Double) -> String { v == v.rounded() ? String(Int(v)) : String(format: "%.1f", v) }
 
+    /// What the person set by hand on `mine` since it was `first` stays, over what its page says.
+    func keeping(_ mine: KShopPart, since first: KShopPart) -> KShopPart {
+        var p = self
+        if mine.style != first.style { p.style = mine.style }
+        if mine.metal != first.metal { p.metal = mine.metal }
+        if mine.half != first.half { p.half = mine.half }
+        if mine.soft != first.soft { p.soft = mine.soft }
+        if mine.look != first.look { p.look = mine.look }
+        for size in p.sizes where mine.measured.contains(size.rawValue) { p.measure(size, mine[keyPath: size.key]) }
+        return p
+    }
+
+    /// "95°, anunciada con cierre suave": only what its page or the person said.
+    var hingeWords: String {
+        (opens.map { "\($0)°" } ?? "apertura sin dato") + ", " + (soft.map { $0 ? "anunciada con cierre suave" : "sin cierre suave" } ?? "cierre suave sin dato")
+    }
+
     /// What the store says today put over what the app was built with, whose sizes were read by hand.
     func updated(by fresh: KShopPart) -> KShopPart {
         var p = self
@@ -470,8 +495,9 @@ extension KShopPart {
     }
 
     /// The store's answer with what the app already knows: the same product once, the store's order, then the rest.
-    static func together(_ online: [KShopPart], _ known: [KShopPart]) -> [KShopPart] {
-        online.map { fresh in KShopPart.known.first { !fresh.sku.isEmpty && $0.sku == fresh.sku }?.updated(by: fresh) ?? fresh }
+    /// The ones already in use come with the sizes somebody measured on them.
+    static func together(_ online: [KShopPart], _ known: [KShopPart], using: [KShopPart] = []) -> [KShopPart] {
+        online.map { fresh in (using + KShopPart.known).first { !fresh.sku.isEmpty && $0.sku == fresh.sku }?.updated(by: fresh) ?? fresh }
             + known.filter { k in !online.contains { $0.sku == k.sku } }
     }
 }

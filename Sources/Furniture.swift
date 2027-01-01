@@ -103,7 +103,7 @@ extension KCabinet {
         let closet = it.kind == .closet, media = it.kind == .media
         let hung = it.mount > 5
         let foot = hung ? 0 : s.kickHeight
-        let plan = it.sections, n = plan.count
+        let asked = it.sections, n = asked.count
         // A closet is one box for each section; the others share their uprights, up to the length of a sheet.
         let boxes = closet ? n : min(n, max(1, Int((w / 2400).rounded(.up))))
         let cover = media ? s.front : 0
@@ -112,6 +112,10 @@ extension KCabinet {
         let W = KSize(.along, w), F = KSize(.depth, d), H = KSize(.height, h)
         let BH = H - cover - foot
 
+        // Where no slide fits there are no drawers: a front with nothing behind it would be left, or a hole.
+        let room = d - s.front - KCabinetStyle.bumper - back - (closet ? t : 0)
+        let fits = n > 0 && KCabinet.drawerFits(deep: room, clear: w / Double(n) - 2 * t, board: t)
+        let plan = asked.map { $0 == .drawers && !fits ? (closet ? KSection.shelves : .doors) : $0 }
         // Whether each section has a front of its own over the box.
         let closed = closet && it.build?.front != .open
         func covered(_ k: KSection) -> Bool { closet ? closed : k == .doors || k == .drawers }
@@ -123,12 +127,14 @@ extension KCabinet {
         var b = KBuilder(s)
         var c = KCabinet(missing: it.missingSizes, style: s, size: SIMD3(w, h, d), bottom: y0, top: y1)
         c.isFurniture = true
-        var full = 0, half = 0, wide = 0, pins = 0
+        if plan != asked { c.notes.append("Sin cajones: no caben en este fondo o ancho, así que lleva repisas") }
+        var full = 0, half = 0, wide = 0, pins = 0, feet = 0
         var first = 0
         for k in 0..<boxes {
             let count = n / boxes + (k < n % boxes ? 1 : 0), here = Array(plan[first..<(first + count)])
             let per = W * (1 / Double(n)), x0 = per.mm * Double(first), bw = per.mm * Double(count), BW = per * Double(count)
             first += count
+            feet += 2 * (Int((bw / 900).rounded(.up)) + 1)
             // The box.
             for x in [x0, x0 + bw - t] { b.put(.side, "Costado", along: (x, x + t), up: (y0, yTop), out: (back, box), BH, SD, t, edges: banded) }
             b.put(.floor, "Piso", along: (x0 + t, x0 + bw - t), up: (y0, y0 + t), out: (back, box), BW - 2 * t, SD, t, edges: banded)
@@ -201,7 +207,7 @@ extension KCabinet {
                     let from = x0 + per.mm * Double(i) + per.mm / Double(many) * Double(j) + g / 2
                     let atStart = pair ? j == 0 : it.build?.hinge.map { $0 == .left } ?? (k < max(1, boxes - 1) || boxes == 1 ? i < max(1, count - 1) || count == 1 : false)
                     let onDivider = atStart ? i > 0 : i < count - 1
-                    b.door(arm: 0, along: (from, from + one.mm), up: (y0, yTop - 3), face: d, atStart: atStart, BH - 3, one, half: onDivider)
+                    b.door(arm: 0, along: (from, from + one.mm), up: (y0, yTop - 3), face: d, atStart: atStart, BH - 3, one, half: onDivider, wide: opensWide)
                     let many = c.hingeCount(b.panels[b.panels.count - 1])
                     if opensWide { wide += many } else if onDivider { half += many } else { full += many }
                 }
@@ -212,18 +218,14 @@ extension KCabinet {
         }
         c.panels = b.panels
 
-        c.addHardware(full: full, half: half, pins: pins)
-        if wide > 0 {
-            let hinge: KHinge = s.finish.hinge.value == .push ? .push : .wide
-            let line = KHardware(name: hinge.name(half: false), count: wide, note: hinge == .push ? "donde hay cajones detrás, pedirla de 155° sin resorte: Blum 70T7550.TL" : "donde hay cajones detrás de la puerta: a 155° la puerta deja libre todo el hueco")
-            c.hardware.insert(line, at: full + half > 0 ? 1 : 0)
-        }
+        c.addHardware(full: full, half: half, wide: wide, pins: pins)
         for _ in c.rods {
             let size = closet ? (W * (1 / Double(n)) - 2 * t).text(c.missing) : ""
             let name = "Tubo para colgar ropa de \(size) cm, con sus dos soportes"
             if let i = c.hardware.firstIndex(where: { $0.name == name }) { c.hardware[i].count += 1 } else { c.hardware.append(KHardware(name: name, count: 1)) }
         }
-        if foot > 0 { c.stand(feet: 2 * (Int((w / 900).rounded(.up)) + 1)) }
+        // Each box stands on its own.
+        if foot > 0 { c.stand(feet: feet) }
         if boxes > 1 { c.notes.append("Son \(boxes) cajas, unidas entre sí por los costados con tornillo y tuerca al colocarlas") }
         if !hung, h >= 750 {
             c.hardware.append(KHardware(name: "Escuadra antivuelco con su taquete", count: 2 * boxes))
@@ -252,13 +254,15 @@ extension KCabinet {
         let s = style.safe, f = s.finish, t = s.front
         let w = it.width, d = it.depth, h = it.height
         let T = f.top.value == nil ? f.frontMaterial.value.tabletop : min(max(f.topMM ?? f.top.value?.thickness ?? 30, 15), 80)
-        let pedestal = it.build?.front == .drawers && w >= 1000
+        let wanted = it.build?.front == .drawers && w >= 1000
+        let pedestal = wanted && KCabinet.drawerFits(deep: d - KFurniture.inset - s.front - bumperGap - s.back, clear: KFurniture.pedestal - 2 * s.board, board: s.board)
         guard w >= 500, d >= 350, h >= 400 else { return nil }
         let W = KSize(.along, w), F = KSize(.depth, d), H = KSize(.height, h)
         let under = h - T, U = H - T, inset = KFurniture.inset
         var b = KBuilder(s)
         var c = KCabinet(missing: it.missingSizes, style: s, size: SIMD3(w, h, d), bottom: 0, top: h)
         c.isFurniture = true
+        if wanted, !pedestal { c.notes.append("Sin cajones: no caben en este fondo") }
         b.put(.tabletop, "Cubierta", along: (0, w), up: (under, h), out: (0, d), W, F, T, f.top.value == nil ? .front : .top, edges: banded,
               note: f.top.value == nil && f.frontMaterial.value == .plywood ? "dos tableros de 1.8 cm pegados" : "")
         // The drawers stand at the right, or at the left when asked, and carry that end.

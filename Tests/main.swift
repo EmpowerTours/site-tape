@@ -2291,6 +2291,55 @@ do {
     expect("shop: a worktop is drawn like what it is and named on the sheet", q.roomFinishing.top.value == .whiteMarble && q.roomFinishing.rows(counters: true, style: q.cabinetStyle).contains { $0.what == "Cubierta" && $0.value.contains("SKU 3") }, true)
     expect("shop: prices and days read well", KShopPart.pesos(1234567) == "1,234,567" && KShopPart.pesos(88.5) == "88.50" && KShopPart.day("2027-01-02", spanish: false) == "Jan 2, 2027", true)
 
+    // What a second pair of eyes found.
+    var tops = KChoices(), thickSlab = slab
+    thickSlab.measure(.thick, 40)
+    tops.use(thickSlab)
+    expect("review: a store's worktop brings its thickness", tops.topMM == 40 && tops.topPart != nil, true)
+    tops.useTop(.blackGranite)
+    expect("review: and takes it along when another is picked", tops.topMM == nil && tops.topPart == nil && tops.top == .blackGranite, true)
+    tops.use(thickSlab); tops.use(slab)
+    expect("review: also when the next one is from a store", tops.topMM == nil && tops.topPart == slab, true)
+
+    var closet = KItem(kind: .closet, wall: 1, offset: 0)
+    closet.width = 1800; closet.height = 2300; closet.depth = 600
+    closet.build = KCabinetBuild(); closet.build?.sections = [.hanging, .drawers]
+    func parts(_ it: KItem, _ p: KitchenPlan) -> [KHardware] { p.cabinet(it)?.hardware ?? [] }
+    func sum(_ hw: [KHardware], _ start: String) -> Int { hw.filter { $0.name.hasPrefix(start) }.map(\.count).reduce(0, +) }
+    var dressing = bRoom([closet])
+    let hw = parts(closet, dressing), hinged = sum(hw, "Bisagra")
+    expect("review: every hinge of a closet has its plate and screws", hinged >= 12 && sum(hw, "Placa") == hinged && sum(hw, "Tornillo para aglomerado") == 4 * hinged && hw.contains { $0.name.contains("71B7550") }, true)
+    expect("review: and each of its boxes stands on its own feet", sum(hw, "Pata niveladora") == 8, true)
+    expect("review: the sheet drills the doors over drawers for their own hinge", dressing.cabinetDefaults.contains { $0.contains("155°") && $0.contains("11.7 mm") } && !plan.cabinetDefaults.contains { $0.contains("155°") }, true)
+    dressing.picks = KChoices(); dressing.picks?.handle = KHandleStyle.none
+    let pushed = parts(closet, dressing)
+    expect("review: with push to open the 155° one is left to choose", pushed.contains { $0.name.contains("155°") && $0.name.contains("70T7550.TL") } && sum(pushed, "Placa") == sum(pushed, "Bisagra"), true)
+    var shallow = closet; shallow.depth = 290
+    let flat = bRoom([shallow]).cabinet(shallow)
+    expect("review: no room for drawers is said, not left as a hole", flat?.notes.contains { $0.hasPrefix("Sin cajones") } == true && flat?.panels.contains { $0.role == .innerFront } == false && flat?.doors.contains { $0.note.contains("155°") } == false
+           && bRoom([shallow]).issues().contains { $0.text.contains("no room for drawers") }, true)
+    var tv = KItem(kind: .media, wall: 1, offset: 0)
+    tv.width = 900; tv.height = 450; tv.depth = 280; tv.build = KCabinetBuild(); tv.build?.sections = [.drawers]
+    expect("review: nor in a shallow TV unit", bRoom([tv]).cabinet(tv).map { !$0.doors.isEmpty && $0.notes.contains { $0.hasPrefix("Sin cajones") } } ?? false, true)
+
+    var maybe = KShopPart(kind: .hinge, name: "Bisagra de cazoleta"); maybe.sku = "9"; maybe.opens = 95
+    q.picks = KChoices(); q.picks?.use(maybe)
+    let words = q.cabinetDefaults.joined(separator: " ") + (q.roomFinishing.rows(counters: true, style: q.cabinetStyle).first { $0.what == "Bisagras" }?.value ?? "")
+    expect("review: what a store does not say of its hinge is not said for it", words.contains("95°, cierre suave sin dato") && !words.contains("la recta, 110°") && KGuide.hinge(q.roomFinishing.hingePart(half: false), board: 16, door: 18, gap: 3).specs.contains { $0.what.en == "Closing" && $0.value == nil }, true)
+    q.picks = KChoices(); q.picks?.use(bare)
+    let unsure = KGuide.bar(q.roomFinishing.barPart, wide: 400, high: 700, door: 18)
+    expect("review: a handle with no sizes is to be measured, not 12.8", unsure.specs[0].value == nil && unsure.specs[1].value == nil && unsure.steps[0].es.hasPrefix("Medir en la jaladera"), true)
+    var huge = bare; huge.measure(.long, 900)
+    q.picks = KChoices(); q.picks?.use(huge)
+    expect("review: a front too small for it gets another handle on the list", q.cabinet(base)?.hardware.contains { $0.name.contains("SKU 2") } == false, true)
+    var edited = bare, page = bare
+    edited.metal = .brass; edited.measure(.out, 30); page.holes = 160
+    let merged = page.keeping(edited, since: bare)
+    expect("review: reading its page keeps what was set by hand", merged.metal == .brass && merged.out == 30 && merged.holes == 160 && merged.measured == ["out"], true)
+    var typed = plan; typed.picks = KChoices(); typed.picks?.boxMM = 15; typed.picks?.metal = .black
+    typed.put(typed.proposals()[0].look)
+    expect("review: a look leaves the board typed for the workshop", typed.picks?.boxMM == 15 && typed.picks?.metal == nil, true)
+
     // The view of a look: nothing tall between the eye and what is made.
     var blocked = plan
     let front = blocked.footprint(base), mid = front.reduce(P2(0, 0), +) / Double(front.count), way = blocked.frame(base.wall ?? 0).normal

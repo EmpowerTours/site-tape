@@ -28,8 +28,8 @@ enum PartSearch {
 /// its page leaves out. What the app already knows answers first, with no connection.
 struct PartSearchScreen: View {
     let kind: KPartKind
-    /// The one in use, to correct its sizes.
-    var current: KShopPart?
+    /// The ones in use, to correct their sizes.
+    var current: [KShopPart] = []
     let onUse: (KShopPart) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -94,7 +94,7 @@ struct PartSearchScreen: View {
                     dismiss()
                 }
             }
-            .onAppear { if picked == nil, let current, found.isEmpty, !asked { found = [current] } }
+            .onAppear { if found.isEmpty, !asked { found = current } }
         }
     }
 
@@ -106,7 +106,7 @@ struct PartSearchScreen: View {
         let asking = words.trimmingCharacters(in: .whitespacesAndNewlines)
         guard asking.count >= 2 else { return }
         turn += 1
-        let mine = turn, known = KShopPart.find(asking, kind: kind)
+        let mine = turn, known = KShopPart.find(asking, kind: kind).map { k in current.first { $0.sku == k.sku } ?? k }
         found = known
         problem = nil
         note = ""
@@ -117,7 +117,7 @@ struct PartSearchScreen: View {
                 let answer = try await PartSearch.find(asking, kind: kind)
                 guard mine == turn else { return }
                 note = answer.note
-                found = KShopPart.together(answer.parts, known)
+                found = KShopPart.together(answer.parts, known, using: current)
             } catch {
                 guard mine == turn else { return }
                 problem = error.localizedDescription + (known.isEmpty ? " The ones already in the app still work." : " These are from the app itself.")
@@ -160,7 +160,16 @@ private struct PartRow: View {
 /// One product before it goes on the kitchen: what its page says, and what has to be taken from the part.
 private struct PartReview: View {
     @State var part: KShopPart
+    /// As its page gave it, to tell what was changed by hand.
+    @State private var first: KShopPart
     let onUse: (KShopPart) -> Void
+
+    init(part: KShopPart, onUse: @escaping (KShopPart) -> Void) {
+        _part = State(initialValue: part)
+        _first = State(initialValue: part)
+        self.onUse = onUse
+    }
+
     @Environment(\.openURL) private var openURL
     @State private var reading = false
     @State private var problem: String?
@@ -198,7 +207,11 @@ private struct PartReview: View {
                         Text("A door that covers the whole side").tag(false)
                         Text("Two doors that share one board").tag(true)
                     }
-                    Toggle("Soft close", isOn: Binding(get: { part.soft ?? false }, set: { part.soft = $0 }))
+                    Picker("Soft close", selection: $part.soft) {
+                        Text("Not said").tag(Bool?.none)
+                        Text("Yes").tag(Optional(true))
+                        Text("No").tag(Optional(false))
+                    }
                 case .top:
                     Picker("Looks like", selection: $part.look) {
                         Text("Not said").tag(KTop?.none)
@@ -237,10 +250,8 @@ private struct PartReview: View {
             do {
                 let answer = try await PartSearch.find(sku, kind: kind)
                 if let full = answer.parts.first(where: { $0.sku == sku }) {
-                    // What was measured by hand stays.
-                    var next = full
-                    for size in full.sizes where part.measured.contains(size.rawValue) { next.measure(size, part[keyPath: size.key]) }
-                    part = next
+                    part = full.keeping(part, since: first)
+                    first = full
                     filled += 1
                 } else {
                     problem = answer.note.isEmpty ? "Its page did not answer." : answer.note
@@ -281,8 +292,10 @@ private struct SizeField: View {
             let typed = new.replacingOccurrences(of: ",", with: ".")
             if let now = part[keyPath: size.key], typed == KArt.mm(now) { wrong = false; return }
             if typed.isEmpty { part.measure(size, nil); wrong = false; return }
-            guard let mm = Double(typed) else { wrong = true; return }
-            wrong = !part.measure(size, mm)
+            if let mm = Double(typed), part.measure(size, mm) { wrong = false; return }
+            // The digits typed before the slip are no measurement either.
+            part.measure(size, nil)
+            wrong = true
         }
     }
 }

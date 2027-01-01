@@ -331,8 +331,8 @@ extension KGuide {
                         : KSay("For a door that covers the whole front edge of the cabinet's side. The arm is straight.", "Para una puerta que cubre todo el canto del costado. El brazo es recto."))
         g.art = [.hingeFace(part), .hingeFromAbove(part, board: board, door: door, gap: gap, open: false), .hingeFromAbove(part, board: board, door: door, gap: gap, open: true),
                  .cupDrilling(part, centre: centre, fromEnd: fromEnd), .plateDrilling(part, fromEnd: fromEnd), .adjusting(part)]
-        g.specs = [KSpec(what: KSay("Opens", "Abre"), value: KSay("\(part.opens)°")),
-                   KSpec(what: KSay("Closing", "Cierre"), value: part.soft ? (local ? KSay("listed as soft close", "anunciada con cierre suave") : KSay("soft, by itself", "suave, por sí sola")) : KSay("no brake", "sin freno"))]
+        g.specs = [KSpec(what: KSay("Opens", "Abre"), value: part.shop != nil && part.shop?.opens == nil ? nil : KSay("\(part.opens)°")),
+                   KSpec(what: KSay("Closing", "Cierre"), value: part.shop != nil && part.shop?.soft == nil ? nil : part.soft ? (local ? KSay("listed as soft close", "anunciada con cierre suave") : KSay("soft, by itself", "suave, por sí sola")) : KSay("no brake", "sin freno"))]
         if let d = part.drill {
             let at = centre.map { KArt.mm($0) }
             g.specs += [KSpec(what: KSay("Cup hole", "Cazoleta"), value: KSay("Ø35 mm, \(KArt.mm(d.deep)) mm deep", "Ø35 mm, \(KArt.mm(d.deep)) mm de fondo")),
@@ -395,16 +395,23 @@ struct KBarPart: Codable, Equatable {
     /// How far it stands off the door.
     var out: Double?
     var source: KSay?
+    /// Which of the two its shop or somebody with the part in hand gave. The other is only what it is drawn with.
+    var holesKnown = true
+    var longKnown = true
+    /// The distance between its holes comes from its name alone.
+    var byName = false
 
     init(name: KSay, holes: Double, long: Double, out: Double? = nil, source: KSay? = nil) {
         self.name = name; self.holes = holes; self.long = long; self.out = out; self.source = source
     }
 
-    init(shop p: KShopPart) {
-        let holes = p.holes ?? 128
+    /// `holes`: what it is drawn with while nobody has measured it.
+    init(shop p: KShopPart, holes drawn: Double) {
+        let holes = p.holes ?? drawn
         let price = p.price.map { "$\(KShopPart.pesos($0))" } ?? ""
         self.init(name: KSay(p.name + (p.sku.isEmpty ? "" : ", SKU \(p.sku)")), holes: holes, long: p.long ?? holes + KHandleStyle.barPast, out: p.out,
                   source: KSay("\(p.shop), page read \(KShopPart.day(p.readOn, spanish: false))\(price.isEmpty ? "" : ": \(price)").", "\(p.shop), página leída el \(KShopPart.day(p.readOn, spanish: true))\(price.isEmpty ? "" : ": \(price)")."))
+        holesKnown = p.holes != nil; longKnown = p.long != nil; byName = p.fromName == true
     }
 
     /// Bars of 12.8 cm between holes at Home Depot México, each read on its own page on December 31, 2026.
@@ -429,15 +436,15 @@ extension KGuide {
     /// `high` and `wide` are the door's size, `inset` from its opening edge to the handle, `from` its top end to the bar.
     static func bar(_ part: KBarPart, wide: Double, high: Double, door thick: Double, inset: Double = 45, from: Double = 60) -> KGuide {
         var g = KGuide(name: part.name, about: KSay("A straight bar on two posts, each held by one screw from behind the door.", "Una barra recta sobre dos postes, cada uno con un tornillo por atrás de la puerta."))
-        let past = (part.long - part.holes) / 2, out = part.out ?? 35, first = from + past
+        let past = (part.long - part.holes) / 2, out = part.out ?? 35, first = from + past, sure = part.holesKnown && part.longKnown
         func cm(_ v: Double) -> String { KArt.mm((v).rounded() / 10) }
 
         var face = KArt(title: KSay("The handle", "La jaladera"), lo: P2(-10, -24), hi: P2(part.long + 10, out + 38))
         face.box(0, out - 12, part.long, out, .dark, round: 3)
         for x in [past, past + part.holes] { face.box(x - 5, 0, x + 5, out - 12, .metal) }
         face.put([P2(-10, 0), P2(part.long + 10, 0)], .line, closed: false)
-        face.dim(P2(past, 0), P2(past + part.holes, 0), -12, KSay("\(KArt.mm(part.holes)) between holes", "\(KArt.mm(part.holes)) entre tornillos"))
-        face.dim(P2(0, out), P2(part.long, out), 12, KSay("\(KArt.mm(part.long)) overall", "\(KArt.mm(part.long)) de largo total"))
+        face.dim(P2(past, 0), P2(past + part.holes, 0), -12, part.holesKnown ? KSay("\(KArt.mm(part.holes)) between holes", "\(KArt.mm(part.holes)) entre tornillos") : KSay("? between holes", "? entre tornillos"))
+        face.dim(P2(0, out), P2(part.long, out), 12, part.longKnown ? KSay("\(KArt.mm(part.long)) overall", "\(KArt.mm(part.long)) de largo total") : KSay("? overall", "? de largo total"))
         if part.out != nil { face.dim(P2(past + 22, 0), P2(past + 22, out - 12), 0, KSay("\(KArt.mm(out)) out", "\(KArt.mm(out)) de salida")) }
 
         var place = KArt(title: KSay("Where it goes", "Dónde va"), lo: P2(-70, 0), hi: P2(wide + 90, high + 50))
@@ -447,8 +454,8 @@ extension KGuide {
         for y in [100, high - 100] { place.disc(P2(21, y), 35, .ghost) }
         place.note(P2(wide * 0.42, high * 0.45), KSay("hinges on this side", "bisagras de este lado"))
         place.dim(P2(wide - inset, high), P2(wide, high), 18, KSay("\(cm(inset)) cm"))
-        place.dim(P2(wide, high - first), P2(wide, high), -26, KSay("\(cm(first)) cm"))
-        place.dim(P2(wide, high - first - part.holes), P2(wide, high - first), -26, KSay("\(cm(part.holes)) cm"))
+        place.dim(P2(wide, high - first), P2(wide, high), -26, sure ? KSay("\(cm(first)) cm") : KSay("?"))
+        place.dim(P2(wide, high - first - part.holes), P2(wide, high - first), -26, part.holesKnown ? KSay("\(cm(part.holes)) cm") : KSay("?"))
 
         var cut = KArt(title: KSay("Cut through the door", "Corte de la puerta"), lo: P2(-44, -8), hi: P2(out + 30, 70))
         cut.box(0, 0, thick, 62, .door)
@@ -463,11 +470,14 @@ extension KGuide {
         cut.note(P2(-7, 12), KSay("Ø5 hole", "barreno Ø5"), .right)
 
         g.art = [face, place, cut]
-        g.specs = [KSpec(what: KSay("Between holes", "Entre tornillos"), value: KSay("\(KArt.mm(part.holes)) mm")),
-                   KSpec(what: KSay("Overall length", "Largo total"), value: KSay("\(KArt.mm(part.long)) mm")),
+        g.specs = [KSpec(what: KSay("Between holes", "Entre tornillos"), value: !part.holesKnown ? nil : part.byName ? KSay("\(KArt.mm(part.holes)) mm, from its name only: check it", "\(KArt.mm(part.holes)) mm, solo según su nombre: confirmar") : KSay("\(KArt.mm(part.holes)) mm")),
+                   KSpec(what: KSay("Overall length", "Largo total"), value: part.longKnown ? KSay("\(KArt.mm(part.long)) mm") : nil),
                    KSpec(what: KSay("Stands out", "Salida"), value: part.out.map { KSay("\(KArt.mm($0)) mm") }),
                    KSpec(what: KSay("Screws: thread and length", "Tornillos: rosca y largo"), value: nil)]
-        g.steps = [KSay("Mark the two holes: \(cm(inset)) cm from the opening edge, \(cm(first)) cm and \(cm(first + part.holes)) cm from the door's top.", "Marcar los dos barrenos: a \(cm(inset)) cm del canto que abre, a \(cm(first)) cm y \(cm(first + part.holes)) cm de la orilla de arriba."),
+        let mark = sure ? KSay("Mark the two holes: \(cm(inset)) cm from the opening edge, \(cm(first)) cm and \(cm(first + part.holes)) cm from the door's top.", "Marcar los dos barrenos: a \(cm(inset)) cm del canto que abre, a \(cm(first)) cm y \(cm(first + part.holes)) cm de la orilla de arriba.")
+            : KSay("Measure on the handle the distance between its two screws and its whole length, and mark the holes from those: \(cm(inset)) cm from the opening edge, the handle's end \(cm(from)) cm from the door's top.",
+                   "Medir en la jaladera la distancia entre sus dos tornillos y su largo, y marcar los barrenos con eso: a \(cm(inset)) cm del canto que abre, con la punta de la jaladera a \(cm(from)) cm de la orilla de arriba.")
+        g.steps = [mark,
                    KSay("Check them against the handle in your hand before drilling.", "Comprobarlos con la jaladera en la mano antes de taladrar."),
                    KSay("Clamp a scrap board behind the door and drill Ø5 mm from the front, so the face does not chip.", "Prensar un retazo detrás de la puerta y taladrar Ø5 mm desde el frente, para no astillar la cara."),
                    KSay("Put the screws in from inside, turn both by hand first, then tighten.", "Poner los tornillos desde adentro, arrancar los dos con la mano y luego apretar.")]

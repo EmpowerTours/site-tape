@@ -179,7 +179,10 @@ extension KitchenPlan {
             guard let c = cabinet(it) else { continue }
             let s = c.style
             for d in c.doors where d.outline.isEmpty && KCabinet.hingesFit(s) {
-                let g = KGuide.hinge(s.finish.hingePart(half: d.note.contains("media")), board: s.board, door: d.thick, gap: s.gap)
+                // Over drawers the door has a 155° hinge of its own. Without a spring, that one's sheet was not read.
+                let wide = d.note.contains("155°") && s.finish.hinge.value != .wide
+                if wide, s.finish.hinge.value == .push { continue }
+                let g = KGuide.hinge(wide ? .blum(.wide, half: false) : s.finish.hingePart(half: d.note.contains("media")), board: s.board, door: d.thick, gap: s.gap)
                 if !out.contains(where: { $0.name == g.name }) { out.append(g) }
             }
         }

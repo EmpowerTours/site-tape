@@ -40,7 +40,7 @@ struct LookScreen: View {
             .onAppear { if ideas.isEmpty { ideas = plan.proposals() } }
             .sheet(isPresented: $showGuides) { GuideScreen(guides: guides) }
             .sheet(item: $searching) { kind in
-                PartSearchScreen(kind: kind, current: kind == .handle ? finishing.handlePart : kind == .top ? finishing.topPart : finishing.hingeParts.full ?? finishing.hingeParts.half) { part in
+                PartSearchScreen(kind: kind, current: inUse(kind)) { part in
                     write { $0.use(part) }
                     opened = kind == .hinge
                 }
@@ -69,7 +69,7 @@ struct LookScreen: View {
     private var preview: some View {
         ZStack(alignment: .bottomTrailing) {
             if let piece, let parts = plan.cabinetParts(piece, open: opened ? 0.94 : 0) {
-                PiecePreview(parts: parts, size: SIMD3(piece.width, piece.height, max(piece.depth, piece.corner?.length ?? 0)), opened: opened)
+                PiecePreview(parts: parts, size: SIMD3(piece.width, piece.height, max(piece.depth, piece.corner?.length ?? 0) * (opened ? 1.8 : 1)), opened: opened)
             } else {
                 Room3DView(plan: plan, selected: nil, opened: opened, showcase: true, onTap: { id in
                     if plan.madePieces.contains(where: { $0.id == id }) { target = id }
@@ -129,7 +129,7 @@ struct LookScreen: View {
 
     private var undoButton: some View {
         Button {
-            if let old = before { plan = old }
+            if let old = before { effect = old.changes(since: plan); plan = old }
             before = nil
         } label: { Label("Undo", systemImage: "arrow.uturn.backward") }
     }
@@ -192,6 +192,15 @@ struct LookScreen: View {
         showGuides = !found.isEmpty
     }
 
+    private func inUse(_ kind: KPartKind) -> [KShopPart] {
+        let f = finishing
+        switch kind {
+        case .handle: return [f.handlePart].compactMap { $0 }
+        case .top: return [f.topPart].compactMap { $0 }
+        case .hinge: return [f.hingeParts.full, f.hingeParts.half].compactMap { $0 }
+        }
+    }
+
     /// The shop's products in use, and the way to find another.
     @ViewBuilder private func partRow(_ one: KShopPart?, _ other: KShopPart?, _ kind: KPartKind) -> some View {
         ForEach([one, other].compactMap { $0 }) { part in
@@ -209,6 +218,8 @@ struct LookScreen: View {
 
     private func write(_ change: (inout KChoices) -> Void) {
         let old = plan
+        // Undo takes back the last change, whichever it was.
+        before = old
         defer { effect = plan.changes(since: old) }
         if let target, let i = plan.items.firstIndex(where: { $0.id == target }) {
             var c = plan.items[i].picks ?? KChoices()
@@ -357,7 +368,7 @@ struct LookScreen: View {
         let f = finishing
         if target == nil ? counters : piece?.kind == .desk {
             Section {
-                DecisionPicker(target == nil ? "Worktop" : "Top", f.top.by, "Its thickness changes the boxes' height", selection: Binding(get: { f.top.value }, set: { new in write { $0.top = new } })) {
+                DecisionPicker(target == nil ? "Worktop" : "Top", f.top.by, "Its thickness changes the boxes' height", selection: Binding(get: { f.top.value }, set: { new in if new != f.top.value { write { $0.useTop(new) } } })) {
                     Text(target == nil ? "Not chosen" : "Same as the fronts").tag(KTop?.none)
                     ForEach(target == nil ? KTop.allCases : KTop.forTables) { t in
                         Text("\(t.label), \(cmText(t.thickness))").tag(Optional(t))
