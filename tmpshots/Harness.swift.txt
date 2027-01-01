@@ -65,7 +65,7 @@ enum Shots {
         func piece(_ kind: KItemKind, _ wall: Int, _ at: Double, _ w: Double, _ h: Double, _ d: Double, _ build: KCabinetBuild? = nil) -> KItem {
             var it = KItem(kind: kind, wall: wall, offset: at)
             it.width = w; it.height = h; it.depth = d; it.build = build
-            it.settle(.width); it.settle(.height); it.settle(.depth)
+            it.settle(.along); it.settle(.height); it.settle(.depth)
             return it
         }
         var closet = KCabinetBuild(); closet.sections = [.twoRods, .drawers, .hanging]
