@@ -69,7 +69,7 @@ struct LookScreen: View {
     private var preview: some View {
         ZStack(alignment: .bottomTrailing) {
             if let piece, let parts = plan.cabinetParts(piece, open: opened ? 0.94 : 0) {
-                PiecePreview(parts: parts, size: SIMD3(piece.width, piece.height, max(piece.depth, piece.corner?.length ?? 0)), opened: opened)
+                PiecePreview(parts: parts, size: SIMD3(piece.width, piece.height, max(piece.depth, piece.corner?.length ?? 0) * (opened ? 1.8 : 1)), opened: opened)
             } else {
                 Room3DView(plan: plan, selected: nil, opened: opened, showcase: true, onTap: { id in
                     if plan.madePieces.contains(where: { $0.id == id }) { target = id }
