@@ -572,7 +572,8 @@ struct PiecePreview: UIViewRepresentable {
 
     /// Light from all round and a lamp up in front, so tops and insides do not turn black.
     private static func light(_ scene: SCNScene) {
-        for (kind, strength, turn) in [(SCNLight.LightType.ambient, 560.0, SCNVector3(0, 0, 0)), (.directional, 480, SCNVector3(-0.75, -0.35, 0)), (.directional, 120, SCNVector3(-0.2, 0.9, 0))] {
+        let lights: [(SCNLight.LightType, Double, SCNVector3)] = [(.ambient, 560, SCNVector3(0, 0, 0)), (.directional, 480, SCNVector3(-0.75, -0.35, 0)), (.directional, 120, SCNVector3(-0.2, 0.9, 0))]
+        for (kind, strength, turn) in lights {
             let light = SCNLight()
             light.type = kind
             light.intensity = CGFloat(strength)

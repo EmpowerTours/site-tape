@@ -55,13 +55,18 @@ enum ArtDrawer {
         g.setLineDash(phase: 0, lengths: [])
         let red = UIColor(red: 0.70, green: 0.15, blue: 0.12, alpha: 1), ink = UIColor(white: 0.13, alpha: 1)
         for d in art.dims {
-            let run = d.b - d.a, n = P2(-run.y, run.x) / max(simd_length(run), 0.001)
+            let run: P2 = d.b - d.a
+            let n: P2 = P2(-run.y, run.x) * (1 / max(simd_length(run), 0.001))
             let a0 = at(d.a), b0 = at(d.b), a = at(d.a + n * d.off), b = at(d.b + n * d.off)
             g.setStrokeColor(red.cgColor)
             g.setLineWidth(0.4)
             if d.off != 0 { g.strokeLineSegments(between: [a0, a, b0, b]) }
             g.setLineWidth(0.8)
-            g.strokeLineSegments(between: [a, b] + [a, b].flatMap { [CGPoint(x: $0.x - 2.2, y: $0.y + 2.2), CGPoint(x: $0.x + 2.2, y: $0.y - 2.2)] })
+            g.strokeLineSegments(between: [a, b])
+            for end in [a, b] {
+                let low = CGPoint(x: end.x - 2.2, y: end.y + 2.2), up = CGPoint(x: end.x + 2.2, y: end.y - 2.2)
+                g.strokeLineSegments(between: [low, up])
+            }
             let m = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2), s = d.text.text(spanish)
             if abs(b.y - a.y) > abs(b.x - a.x) {
                 text(s, CGPoint(x: m.x + (a.x >= a0.x ? 4 : -4), y: m.y), bold: true, red, side: a.x >= a0.x ? .left : .right, back: true)

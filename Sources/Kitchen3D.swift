@@ -580,10 +580,11 @@ struct Room3DView: UIViewRepresentable {
         let to = simd_length(way) > 1 ? simd_normalize(way) : P2(0, 1), side = P2(-to.y, to.x)
         let across = spots.map { simd_dot($0, side) }, ahead = spots.map { simd_dot($0, to) }
         guard let a = across.min(), let b = across.max(), let near = ahead.max(), let back = ahead.min() else { return nil }
-        let middle = side * ((a + b) / 2) + to * ((near + back) / 2)
+        let middle: P2 = side * ((a + b) / 2) + to * ((near + back) / 2)
         let tall = plan.madePieces.map(\.top).max() ?? 900
         let far = max((b - a) * 0.72, tall * 1.15, 1700)
-        let from = side * ((a + b) / 2 - (b - a) * 0.12) + to * (near + far)
+        let shift: Double = (a + b) / 2 - (b - a) * 0.12
+        let from: P2 = side * shift + to * (near + far)
         let target = SCNVector3(Float(middle.x / 1000), Float(min(tall * 0.52, 1150) / 1000), Float(middle.y / 1000))
         eye.position = SCNVector3(Float(from.x / 1000), 1.62, Float(from.y / 1000))
         eye.look(at: target)
