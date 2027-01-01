@@ -66,6 +66,18 @@ on), and each cabinet's own sheet its doors, drawers and shelves. A sink's or ho
 is widened out of the made-to-measure cabinet beside it (`KitchenPlan.widening`), never out of an appliance or a width
 that was typed, and always says what changed.
 
+Colors, materials and hardware (`Sources/Finishes.swift`, "Look and hardware" in the app): the color, door, board,
+edge banding, handle, hinge, drawer slide and worktop of every made-to-measure piece, for the whole room or one piece.
+The 3D view, drilling, cut list, hardware list and workshop sheet all follow. Each one carries who decided it: the usual
+value, the app's suggestion, or the person; the sheet prints in red whatever the person has not confirmed. "Suggest a
+look" (`Sources/LookRules.swift`) fits nine looks to the room's appliances, size and use, and only shows one whose every
+part can be cut and whose doors open. A wish in the person's own words is read by Apple's model on the phone
+(`Sources/LookWriter.swift`, iOS 26 with Apple Intelligence; nothing is sent and it costs nothing), which may answer
+only with words from the app's own lists; other phones match the words themselves.
+
+Closets, bookcases, TV units and desks (`Sources/Furniture.swift`) are worked out with the same boards, drawings and
+sheet. The sheet asks for a professional where a piece hangs from a wall with its load or has to be tied back to one.
+
 Something already bought ("Something I own" in Add, or in an item's own sheet): photograph the label, the box
 or the product, or type its model. The phone reads the words and bar codes itself (`LabelScanner`, Apple's Vision,
 nothing is sent), and `LabelReader` matches them against `Sources/Catalog/known-products.json` (products whose

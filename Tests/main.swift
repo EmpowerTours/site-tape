@@ -2,7 +2,7 @@ import Foundation
 import simd
 
 // Geometry check, run by CI:
-//   swiftc Sources/Geometry.swift Sources/PointCloud.swift Sources/Terrain.swift Sources/Kitchen.swift Sources/OwnProducts.swift Sources/Cabinets.swift Tests/main.swift -o geocheck && ./geocheck
+//   swiftc Sources/Geometry.swift Sources/PointCloud.swift Sources/Terrain.swift Sources/Kitchen.swift Sources/OwnProducts.swift Sources/Cabinets.swift Sources/Finishes.swift Sources/Furniture.swift Sources/LookRules.swift Tests/main.swift -o geocheck && ./geocheck
 // Exits non-zero on the first wrong number.
 
 var failures = 0
@@ -1931,6 +1931,299 @@ do {
     let none = plan.widening(sink.id)
     expect("room: between a narrow cabinet and a fridge there is none", none?.plan == nil && none?.offer.contains("Beside it there are 1 cm to give") == true, true)
     print("     \(none?.offer ?? "")")
+}
+
+// MARK: materials, hardware and looks
+
+// Whatever is asked for together, what comes out can be made.
+do {
+    var wrong: [String] = [], tried = 0
+    for material in [nil] + KMaterial.allCases.map(Optional.some) {
+        for tone in [nil] + KTone.allCases.map(Optional.some) {
+            for door in [nil] + KDoorStyle.allCases.map(Optional.some) {
+                for handle in KHandleStyle.allCases {
+                    for (mine, theirs) in [(true, true), (true, false), (false, true)] {
+                        // What the person says and what a look says, each holding half of it.
+                        var a = KChoices(), b = KChoices()
+                        if mine { a.frontMaterial = material; a.hinge = .wide } else { b.frontMaterial = material; b.hinge = .push }
+                        if theirs { a.frontTone = tone; a.door = door } else { b.frontTone = tone; b.door = door }
+                        b.handle = handle
+                        let f = KFinishing([(a, .chosen), (b, .suggested)], kind: .base)
+                        tried += 1
+                        let m = f.frontMaterial.value
+                        if let t = f.frontTone.value, !m.tones.contains(t) { wrong.append("\(m) in \(t)") }
+                        if !m.doors.contains(f.door.value) { wrong.append("\(m) \(f.door.value)") }
+                        if (f.handle.value == .none) != (f.hinge.value == .push) { wrong.append("handle \(f.handle.value) with hinge \(f.hinge.value)") }
+                        if (f.handle.value == .none) != (f.slide.value == .push) { wrong.append("handle \(f.handle.value) with slides \(f.slide.value)") }
+                        // A person's own material, colour or door only gives way to another of their own.
+                        if mine, let material, f.frontMaterial.by != .chosen, tone == nil, door == nil { wrong.append("\(material) was not kept") }
+                        if !mine, theirs, let tone, door == nil, f.frontTone.value != tone { wrong.append("the person's \(tone) gave way to the look's \(material.map(\.rawValue) ?? "usual")") }
+                    }
+                }
+            }
+        }
+    }
+    expect("finishes: \(tried) mixes, every one can be made \(Array(Set(wrong)).prefix(6))", wrong.isEmpty && tried > 4000, true)
+}
+
+// A piece's own choice, then the room's, then the look's, and each says whose it is.
+do {
+    var plan = KitchenPlan(name: "F", corners: [kp(0, 0), kp(4000, 0), kp(4000, 3000), kp(0, 3000)], closed: true)
+    plan.items = [kitem(.base, wall: 0, at: 0, width: 600), kitem(.base, wall: 0, at: 600, width: 600)]
+    let bare = plan.finishing(plan.items[0])
+    expect("finishes: nothing is decided until somebody decides it", bare.frontTone == KDecision(nil) && bare.top.value == nil && bare.hinge == KDecision(.soft) && !bare.hasSuggestions, true)
+    expect("finishes: and the sheet says so", bare.rows(counters: true, style: plan.cabinetStyle).filter(\.open).map(\.what) == ["Color de puertas y frentes", "Color de las cajas", "Cubrecanto", "Acabado de las jaladeras", "Cubierta"], true)
+    guard let sage = KLookIdea.all.first(where: { $0.id == "sage-brass" }) else { print("FAIL finishes: no look"); exit(1) }
+    plan.put(KRoomLook(id: sage.id, name: sage.name, nombre: sage.nombre, why: "", choices: sage.choices))
+    expect("finishes: a look is a suggestion", plan.finishing(plan.items[0]).frontTone == KDecision(.sage, .suggested) && plan.roomFinishing.hasSuggestions, true)
+    expect("finishes: a stone worktop takes its own thickness", plan.cabinetStyle.worktop == 20 && plan.cabinetStyle(for: plan.items[0]).worktop == 20, true)
+    expect("finishes: so the sides grow by what it lost", bCut(plan.cabinet(plan.items[0]), "Costado") == "2 of 78 x 57.4", true)
+    plan.picks = KChoices(); plan.picks?.metal = .black
+    plan.items[1].picks = KChoices(); plan.items[1].picks?.frontTone = .white; plan.items[1].picks?.handle = .bar
+    expect("finishes: the room's own word goes over the look", plan.finishing(plan.items[0]).metal == KDecision(.black, .chosen) && plan.finishing(plan.items[0]).frontTone.by == .suggested, true)
+    let own = plan.finishing(plan.items[1])
+    expect("finishes: and the piece's over the room's", own.frontTone == KDecision(.white, .chosen) && own.handle == KDecision(.bar, .chosen) && own.metal == KDecision(.black, .chosen) && own.door == KDecision(.framed, .suggested), true)
+    let apart = own.differences(from: plan.roomFinishing, counters: true, style: plan.cabinetStyle(for: plan.items[1]), room: plan.cabinetStyle)
+    expect("finishes: its page names only what is different \(apart.map(\.what))", apart.map(\.what) == ["Color de puertas y frentes", "Jaladeras"], true)
+    expect("finishes: what nobody confirmed is on the list before cutting", plan.beforeCutting.contains { $0.es.contains("Verde salvia y latón") && $0.es.contains("sugerido") }, true)
+    let saved = try? JSONDecoder().decode(KitchenPlan.self, from: (try? JSONEncoder().encode(plan)) ?? Data())
+    expect("finishes: it all survives saving", saved?.items == plan.items && saved?.picks == plan.picks && saved?.look == plan.look, true)
+    plan.confirmLook()
+    let sure = plan.finishing(plan.items[0])
+    expect("finishes: confirmed, it is the person's choice", plan.look == nil && sure.frontTone == KDecision(.sage, .chosen) && sure.metal == KDecision(.black, .chosen) && !plan.beforeCutting.contains { $0.es.contains("sugerido") }, true)
+    plan.put(KRoomLook(id: "x", name: "", nombre: "", why: "", choices: KLookIdea.all[0].choices))
+    expect("finishes: another look replaces the room's, not the piece's own", plan.finishing(plan.items[0]).metal.value == .steel && plan.finishing(plan.items[1]).frontTone.value == .white, true)
+    let odd = #"{"frontTone":"plaid","handle":"bar","metal":7}"#
+    expect("finishes: a word it does not know loses only itself", (try? JSONDecoder().decode(KChoices.self, from: Data(odd.utf8)))?.handle == .bar, true)
+}
+
+// A framed door is five pieces that make the door it replaces.
+do {
+    var style = KCabinetStyle()
+    var c = KChoices(); c.door = .framed; c.frontTone = .sage
+    style.finish = KFinishing([(c, .chosen)], kind: .base)
+    var it = KItem(kind: .base, wall: 0)
+    it.build = KCabinetBuild(front: .drawerDoor)
+    guard let made = KCabinet.plain(it, style: style), let door = made.doors.first, let drawer = made.panels.first(where: { $0.role == .drawerFront }) else { print("FAIL frames: none"); exit(1) }
+    let cut = made.cuts(door)
+    let stile = cut.first { $0.name.hasPrefix("Larguero") }, rail = cut.first { $0.name.hasPrefix("Cabezal") }, panel = cut.first { $0.name.hasPrefix("Tablero") }
+    expect("frames: two stiles, two rails and a panel", cut.count == 5 && cut.filter { $0.name.hasPrefix("Larguero") }.count == 2, true)
+    expectD("frames: the stiles are as high as the door", stile?.length.mm ?? 0, door.length.mm)
+    expectD("frames: stiles and rails, less the tenons, are as wide", 2 * 65 + (rail?.length.mm ?? 0) - 18, door.width.mm)
+    expectD("frames: the panel stops half a millimetre short of each groove's end", panel?.width.mm ?? 0, door.width.mm - 130 + 17)
+    expect("frames: the hinge's cup stays inside the stile", KDoorStyle.rail > (KCabinet.cupCentre(half: false, style: style) ?? 99) + 17.5, true)
+    expect("frames: a drawer's front of 14 cm stays one board", made.cuts(drawer).count == 1, true)
+    expect("frames: with the height missing the pieces are sums", { var m = it; m.unmeasured = [.height]; return KCabinet.plain(m, style: style)?.cutList.first { $0.name == "Larguero de puerta" }?.length == "H − 28.6" }(), true)
+    c.door = .glass
+    style.finish = KFinishing([(c, .chosen)], kind: .base)
+    let glass = KCabinet.plain(KItem(kind: .wallCabinet, wall: 0), style: style)
+    expect("frames: glass instead of a panel", glass?.cutList.contains { $0.material.hasPrefix("Vidrio templado 0.4") } ?? false, true)
+    expect("frames: lighter or heavier, its hinges go by what it weighs", (glass?.kilos(of: glass!.doors[0]) ?? 0) > 2, true)
+}
+
+// Hinges by weight and use.
+expect("hinges: a door of 20 kg takes five", KCabinet.hinges(width: 550, height: 2000, kg: 20) == 5, true)
+do {
+    var style = KCabinetStyle(), c = KChoices()
+    c.hinge = .plain
+    style.finish = KFinishing([(c, .chosen)], kind: .base)
+    expect("hinges: the one picked is the one on the list, drilled alike", KCabinet.plain(KItem(kind: .base, wall: 0), style: style)?.hardware.first?.name.contains("71T3550") == true && KCabinet.cupCentre(half: false, style: style) == 21, true)
+    c.hinge = nil; c.handle = KHandleStyle.none
+    style.finish = KFinishing([(c, .chosen)], kind: .base); style.handle = .none
+    let push = KCabinet.plain(KItem(kind: .base, wall: 0), style: style)
+    expect("hinges: push to open has no spring, a latch and no handle", push?.hardware.first?.name.contains("70T3550.TL") == true && push?.hardware.contains { $0.name.contains("Pulsador") } == true && push?.hardware.contains { $0.name.contains("aladera") } == false, true)
+    expect("hinges: and no drilling is given for one whose sheet was not read", KCabinet.cupCentre(half: false, style: style) == nil, true)
+}
+
+/// What is wrong with a piece that is about to be proposed: boards, drawings, what cannot be made, doors without hinges or fronts without handles.
+func makingFaults(_ c: KCabinet, _ it: KItem) -> [String] {
+    var out = boardFaults(c) + drawingFaults(c, it) + c.buildFaults.map(\.en)
+    let doors = c.doors.count, fronts = doors + c.panels.filter { $0.role == .drawerFront }.count
+    let hinges = c.hardware.filter { $0.name.hasPrefix("Bisagra") }.map(\.count).reduce(0, +)
+    if doors > 0, hinges < 2 * doors { out.append("\(doors) doors on \(hinges) hinges") }
+    let handles = c.hardware.filter { $0.name.hasPrefix("Jaladera") || $0.name.hasPrefix("Perilla") || $0.name.hasPrefix("Perfil") }.map(\.count).reduce(0, +)
+    if handles != (c.style.handle == .none ? 0 : fronts) { out.append("\(handles) handles for \(fronts) fronts") }
+    if c.cutList.contains(where: { $0.length.hasPrefix("-") || $0.width.hasPrefix("-") || $0.length.hasPrefix("−") || $0.length == "0" || $0.width == "0" }) { out.append("a part of no size") }
+    for p in c.parts(open: 0.9) { let r = p.reach; if !(r.lo.x.isFinite && r.hi.y.isFinite && r.hi.z.isFinite) { out.append("a part nowhere") } }
+    return out
+}
+
+// Every look, on every kind of piece at usual and awkward sizes.
+do {
+    var wrong: [String] = [], made = 0
+    for idea in KLookIdea.all {
+        for kind in KItemKind.allCases where kind.isCabinetry {
+            let usual = kind.defaults
+            for width in [300.0, 450, 600, 914.4, 1200, 1800] {
+                for front in [nil, KFront.drawerDoor, .drawers] as [KFront?] {
+                    var plan = KitchenPlan(name: "L", corners: [kp(0, 0), kp(6000, 0), kp(6000, 5000), kp(0, 5000)], closed: true)
+                    var it = kitem(kind, wall: 0, at: 1000, width: width)
+                    (it.depth, it.height, it.mount) = (usual.depth, usual.height, usual.mount)
+                    it.build = front.map { KCabinetBuild(front: $0) }
+                    plan.items = [it]
+                    plan.put(KRoomLook(id: idea.id, name: idea.name, nombre: idea.nombre, why: "", choices: idea.choices))
+                    guard let c = plan.cabinet(it) else { continue }
+                    made += 1
+                    for f in makingFaults(c, it) where wrong.count < 10 { wrong.append("\(idea.id) \(kind.rawValue) \(width) \(front?.rawValue ?? ""): \(f)") }
+                    for door in c.doors where plan.opens(door, of: c, it) < 90 && wrong.count < 10 { wrong.append("\(idea.id) \(kind.rawValue) \(width): a door stops") }
+                }
+            }
+        }
+    }
+    expect("looks: \(KLookIdea.all.count) looks on \(made) pieces, every cut list can be built \(wrong)", wrong.isEmpty && made > 1000, true)
+}
+
+// G's own kitchen.
+if let saved = bKitchen(), let sinkID = saved.items.first(where: { $0.kind == .sink })?.id, var room = saved.widening(sinkID)?.plan {
+    let facts = KRoomFacts(room)
+    expect("looks: the kitchen's appliances are steel", facts.metal == .steel && facts.appliances.count == 2, true)
+    expect("looks: and it is small, about \(Int(facts.metres)) m²", facts.metres > 5 && facts.isSmall, true)
+    let three = room.proposals()
+    for p in three { print("     \(p.look.name): \(p.look.why) | \(p.look.choices.summary(counters: true))") }
+    expect("looks: three, a light one, a wood and a colour", three.count == 3 && Set(three.map(\.family.rawValue)).count == 3, true)
+    expect("looks: with different handles", Set(three.compactMap(\.look.choices.handle)).count >= 2, true)
+    expect("looks: each says why", three.allSatisfy { $0.look.why.count > 20 && $0.look.why.count < 220 }, true)
+    let more = room.proposals(skipping: Set(three.map(\.id)))
+    expect("looks: asked again it shows others", more.count == 3 && Set(more.map(\.id)).isDisjoint(with: three.map(\.id)), true)
+    expect("looks: and when they run out it starts over", room.proposals(skipping: Set(KLookIdea.all.map(\.id))).count == 3, true)
+    room.setFloorCabinets(height: 900, depth: 24 * kInch)
+    if let i = room.items.firstIndex(where: { $0.corner != nil }) { room.items[i].corner?.radius = 88.9; room.items[i].settle(.curve) }
+    var wrong: [String] = []
+    for idea in KLookIdea.all {
+        var plan = room
+        plan.put(KRoomLook(id: idea.id, name: idea.name, nombre: idea.nombre, why: "", choices: idea.choices))
+        for it in plan.madePieces {
+            guard let c = plan.cabinet(it) else { wrong.append("\(idea.id): \(it.title) is not built"); continue }
+            wrong += makingFaults(c, it).map { "\(idea.id) \(it.title): \($0)" }
+            if !c.cutList.allSatisfy(\.known) { wrong.append("\(idea.id) \(it.title): a size is missing") }
+            for door in c.doors where plan.opens(door, of: c, it) < 90 { wrong.append("\(idea.id) \(it.title): a door stops") }
+        }
+        if let worse = plan.issues().first(where: { $0.level == .error }) { wrong.append("\(idea.id): \(worse.text)") }
+    }
+    expect("looks: all of them fit this kitchen \(wrong.prefix(5))", wrong.isEmpty, true)
+}
+
+// A cabinet in an alcove: its door opens against a wall or the fridge, so nothing may stand out of it.
+do {
+    var plan = KitchenPlan(name: "N", corners: [kp(0, 0), kp(3000, 0), kp(3000, 3000), kp(0, 3000)], closed: true)
+    var fridge = kitem(.fridge, wall: 0, at: 300, width: 900); fridge.depth = 900
+    plan.items = [kitem(.base, wall: 0, at: 0, width: 300), fridge]
+    let it = plan.items[0]
+    let stopped = plan.cabinet(it).map { c in c.doors.map { plan.opens($0, of: c, it) }.min() ?? 0 } ?? 0
+    expect("looks: a bar stops this door at \(Int(stopped))°", stopped < 90, true)
+    let all = plan.proposals()
+    expect("looks: so what is proposed opens all the way", all.count == 3 && all.allSatisfy { p in
+        var q = plan
+        q.put(p.look)
+        guard let c = q.cabinet(it) else { return false }
+        return c.doors.allSatisfy { q.opens($0, of: c, it) >= 90 }
+    }, true)
+    expect("looks: and says why its handles changed", all.contains { $0.look.why.contains("would stop a door") }, true)
+}
+
+// In the person's own words, without a model.
+do {
+    let plan = bKitchen() ?? KitchenPlan(name: "W", corners: [kp(0, 0), kp(3000, 0), kp(3000, 2500)], closed: false)
+    let a = plan.proposal(fromWords: "Quiero la cocina verde salvia, con jaladeras doradas y granito negro")?.look.choices
+    expect("words: in Spanish", a?.frontTone == .sage && a?.metal == .brass && a?.top == .blackGranite, true)
+    let b = plan.proposal(fromWords: "Dark wood, no handles, concrete top")?.look.choices
+    expect("words: in English", b?.frontTone == .walnut && b?.handle == KHandleStyle.none && b?.hinge == .push && b?.top == .concrete, true)
+    expect("words: nothing it knows gives nothing", plan.proposal(fromWords: "something nice please") == nil, true)
+    // Whatever a model answers, the room gets something that can be built, or nothing.
+    var wrong: [String] = []
+    for tone in KWishAnswer.tones + ["plaid", ""] {
+        for door in KWishAnswer.doors + ["x"] {
+            for handle in KWishAnswer.handles + [""] {
+                let c = KWishAnswer(name: "N", tone: tone, door: door, handle: handle, metal: "brass", top: "blackGranite", hinge: "wide", reason: "r").choices
+                let f = KFinishing([(c, .suggested)], kind: .base)
+                if !f.fitted.isEmpty || (c.frontTone != nil && f.frontTone.value != c.frontTone) { wrong.append("\(tone) \(door) \(handle): \(f.fitted)") }
+            }
+        }
+    }
+    expect("words: any answer makes sense by itself \(wrong.prefix(3))", wrong.isEmpty, true)
+    expect("words: a model's name is kept short and clean", KWishAnswer.tidy("\"Calm\ngreen\"", most: 40, or: "x") == "Calm green" && KWishAnswer.tidy(String(repeating: "a", count: 90), most: 40, or: "x") == "x" && KWishAnswer.tidy("see http://x", most: 40, or: "x") == "x", true)
+}
+
+// MARK: furniture
+
+do {
+    var wrong: [String] = [], made = 0
+    for kind in [KItemKind.closet, .shelving, .media, .desk] {
+        for width in [250.0, 520, 900, 1200, 1500, 1800, 2400, 3000, 4200] {
+            for (depth, height) in [(kind.defaults.depth, kind.defaults.height), (400, 900), (600, 2400), (350, 450)] {
+                for mount in [0.0, 300] {
+                    var builds: [KCabinetBuild?] = [nil, KCabinetBuild(front: .open), KCabinetBuild(front: .drawers, shelves: 4, hinge: .left)]
+                    for section in KSection.allCases { builds.append(KCabinetBuild(shelves: nil, sections: [section, section])) }
+                    if kind == .desk { builds += [KCabinetBuild(support: .legs), KCabinetBuild(front: .drawers, drawers: 4, support: .legs), KCabinetBuild(front: .drawers, hinge: .left, support: .legs)] }
+                    for build in builds {
+                        for idea in [nil, KLookIdea.all[3], KLookIdea.all[5]] as [KLookIdea?] {
+                            var plan = KitchenPlan(name: "M", corners: [kp(0, 0), kp(6000, 0), kp(6000, 5000), kp(0, 5000)], closed: true)
+                            var it = kitem(kind, wall: 0, at: 500, width: width)
+                            (it.depth, it.height, it.mount, it.build) = (depth, height, mount, build)
+                            plan.items = [it]
+                            if let idea { plan.put(KRoomLook(id: idea.id, name: "", nombre: "", why: "", choices: idea.choices)) }
+                            guard let c = plan.cabinet(it) else { continue }
+                            made += 1
+                            for f in boardFaults(c) + drawingFaults(c, it) where wrong.count < 10 && !wrong.contains(where: { $0.hasSuffix(f) }) { wrong.append("\(kind.rawValue) \(width) x \(depth) x \(height) \(build?.sections?.first?.rawValue ?? build?.front?.rawValue ?? "usual") \(build?.support?.rawValue ?? "") \(idea?.id ?? ""): \(f)") }
+                            for rod in c.rods where c.panels.contains(where: { p in p.lo.x < rod.b.x - 1 && p.hi.x > rod.a.x + 1 && p.lo.y < rod.a.y && p.hi.y > rod.a.y && p.lo.z < rod.a.z && p.hi.z > rod.a.z }) && wrong.count < 10 { wrong.append("\(kind.rawValue) \(width): a rod goes through a board") }
+                            _ = c.parts(open: 1)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    expect("furniture: \(made) pieces with no board out of place \(wrong)", wrong.isEmpty && made > 2000, true)
+}
+do {
+    let style = KCabinetStyle()
+    var closet = KItem(kind: .closet, wall: 0)
+    guard let c = KCabinet.furniture(closet, style: style) else { print("FAIL closet: none"); exit(1) }
+    expect("closet: 180 cm is two boxes of 90", c.cutList.first { $0.name == "Costado" }?.count == 4 && bCut(c, "Piso") == "2 of 86.8 x 57.4", true)
+    expect("closet: four doors, each box with its own", c.doors.count == 4 && c.doors.map { $0.width.mm + 3 }.reduce(0, +) == 1800, true)
+    expect("closet: where drawers stand behind a door its hinges open to 155°", c.hardware.contains { $0.name.contains("71B7550") } && c.hardware.contains { $0.name.contains("71B3550") }, true)
+    expect("closet: one rod, high enough for a long coat", c.rods.count == 1 && (c.rods.first?.a.y ?? 0) > 1700 && (c.rods.first?.a.y ?? 0) < 2000, true)
+    expect("closet: it is fixed to the wall", c.hardware.contains { $0.name.contains("antivuelco") }, true)
+    expect("closet: and can be made", c.buildFaults.isEmpty, true)
+    closet.build = KCabinetBuild(sections: [.twoRods, .twoRods])
+    expect("closet: two rods in each", KCabinet.furniture(closet, style: style)?.rods.count == 4, true)
+    closet.depth = 400
+    expect("closet: too shallow for hangers, and it says so", KCabinet.furniture(closet, style: style)?.buildFaults.contains { $0.en.contains("hangers") } ?? false, true)
+    closet.height = 2700
+    expect("closet: taller than a sheet, and it says so", KCabinet.furniture(closet, style: style)?.buildFaults.contains { $0.en.contains("2.44 m sheet") } ?? false, true)
+
+    var unit = KItem(kind: .media, wall: 0)
+    expect("TV unit: on legs in the open, no toe kick", { var p = KitchenPlan(name: "T", corners: [kp(0, 0), kp(4000, 0), kp(4000, 3000)], closed: false); p.items = [unit]; let c = p.cabinet(unit); return c?.legs.isEmpty == false && boards(c, .kick).isEmpty }(), true)
+    unit.mount = 300
+    expect("TV unit: hung, somebody has to look at the wall", KCabinet.furniture(unit, style: style)?.professional.first?.en.contains("kg empty") ?? false, true)
+    expect("TV unit: and it has neither", KCabinet.furniture(unit, style: style).map { $0.legs.isEmpty && boards($0, .kick).isEmpty } ?? false, true)
+
+    var desk = KItem(kind: .desk, wall: 0)
+    desk.width = 2200
+    expect("desk: a long top asks the carpenter", KCabinet.furniture(desk, style: style)?.professional.first?.es.contains("sin apoyo") ?? false, true)
+    desk.width = 1500; desk.build = KCabinetBuild(front: .drawers)
+    let d = KCabinet.furniture(desk, style: style)
+    expect("desk: three drawers and one side panel", boards(d, .drawerFront).count == 3 && d?.panels.filter { $0.name == "Costado" }.count == 1, true)
+    expect("desk: room for the legs is on the sheet", d?.notes.contains { $0.contains("Hueco para las piernas: 108.2 cm") } ?? false, true)
+    // They are made by the workshop, and never count as worktop.
+    var plan = KitchenPlan(name: "S", corners: [kp(0, 0), kp(5000, 0), kp(5000, 4000), kp(0, 4000)], closed: true)
+    plan.roomType = .other
+    plan.items = [kitem(.shelving, wall: 0, at: 0, width: 900), kitem(.desk, wall: 0, at: 930, width: 1200)]
+    expect("furniture: on the workshop's list", plan.workshopPieces.map(\.what) == ["Librero", "Escritorio o mesa"], true)
+    expect("furniture: a gap beside it is no filler, and there is no worktop", plan.gaps.isEmpty && plan.counterLength == 0 && plan.worktopDrawing == nil, true)
+    expect("furniture: a bedroom has no work triangle", plan.issues().contains { $0.text.contains("triangle") }, false)
+    expect("furniture: looks for it talk of no worktop", plan.proposals().count == 3 && !plan.proposals().contains { $0.look.why.contains("worktop") }, true)
+    for kind in [KItemKind.closet, .shelving, .media, .desk] {
+        for mm in [0.0, 1, 30, 120, 260, 420, 999, 2600, 7999, 9000] {
+            for side in 0..<3 {
+                var it = KItem(kind: kind, wall: 0)
+                it.measure(side == 0 ? .width : side == 1 ? .depth : .height, mm)
+                bTyped += KCabinet.furniture(it, style: bOdd)?.parts(open: 1).count ?? 0
+                bTyped += KCabinet.furniture(it, style: KCabinetStyle())?.cutList.count ?? 0
+            }
+        }
+    }
+    expect("furniture: any size can be typed", bTyped > 0, true)
 }
 
 if failures > 0 {

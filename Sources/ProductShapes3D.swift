@@ -52,18 +52,95 @@ enum ProductShapes {
         }
     }
 
+    /// A surface somebody chose: its colour, with a wood's grain, a stone's specks or veins, drawn by the phone.
+    static func surface(_ tint: KTint) -> SCNMaterial {
+        let m: SCNMaterial
+        switch tint.kind {
+        case .metal: m = paint(UIColor(red: tint.r, green: tint.g, blue: tint.b, alpha: 1), shine: 0.8, hard: 0.55)
+        case .stone, .veined: m = paint(.white, shine: 0.22, hard: 0.5)
+        case .wood: m = paint(.white, shine: 0.05)
+        case .plain, .glass: m = paint(UIColor(red: tint.r, green: tint.g, blue: tint.b, alpha: 1), shine: 0.07)
+        }
+        if let drawn = pattern(tint) {
+            m.diffuse.contents = drawn
+            m.diffuse.wrapS = .repeat
+            m.diffuse.wrapT = .repeat
+            m.diffuse.mipFilter = .linear
+        }
+        return m
+    }
+
+    private static var patterns: [KTint: UIImage] = [:]
+
+    /// The same every time for the same colour. nil for a plain one.
+    private static func pattern(_ tint: KTint) -> UIImage? {
+        guard [.wood, .stone, .veined].contains(tint.kind) else { return nil }
+        if let ready = patterns[tint] { return ready }
+        var seed: UInt64 = 0x9E3779B97F4A7C15
+        func chance() -> Double {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            return Double((seed >> 33) & 0xFFFFFF) / Double(0xFFFFFF)
+        }
+        let side: CGFloat = 512
+        func shade(_ k: Double, _ alpha: Double) -> CGColor {
+            UIColor(red: min(1, tint.r * k), green: min(1, tint.g * k), blue: min(1, tint.b * k), alpha: alpha).cgColor
+        }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let image = UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).image { ctx in
+            let g = ctx.cgContext
+            g.setFillColor(shade(1, 1))
+            g.fill(CGRect(x: 0, y: 0, width: side, height: side))
+            switch tint.kind {
+            case .wood:
+                // Lines along the grain that wander a little.
+                if !tint.upright { g.translateBy(x: side, y: 0); g.rotate(by: .pi / 2) }
+                for _ in 0..<150 {
+                    let x = CGFloat(chance()) * side, sway = CGFloat(chance() - 0.5) * 16
+                    g.setStrokeColor(shade(chance() < 0.7 ? 0.72 : 1.16, 0.10 + chance() * 0.25))
+                    g.setLineWidth(0.6 + CGFloat(chance()) * 3)
+                    g.move(to: CGPoint(x: x, y: -4))
+                    g.addCurve(to: CGPoint(x: x, y: side + 4), control1: CGPoint(x: x + sway, y: side * 0.33), control2: CGPoint(x: x - sway, y: side * 0.66))
+                    g.strokePath()
+                }
+            case .veined:
+                for _ in 0..<7 {
+                    g.setStrokeColor(shade(0.62, 0.20 + chance() * 0.22))
+                    g.setLineWidth(1 + CGFloat(chance()) * 5)
+                    var at = CGPoint(x: CGFloat(chance()) * side, y: -8)
+                    g.move(to: at)
+                    while at.y < side {
+                        let next = CGPoint(x: at.x + CGFloat(chance() - 0.35) * 90, y: at.y + 40 + CGFloat(chance()) * 60)
+                        g.addQuadCurve(to: next, control: CGPoint(x: at.x + CGFloat(chance() - 0.5) * 60, y: (at.y + next.y) / 2))
+                        at = next
+                    }
+                    g.strokePath()
+                }
+            default:
+                for _ in 0..<2600 {
+                    let r = 0.6 + CGFloat(chance()) * 1.8
+                    g.setFillColor(shade(chance() < 0.5 ? 0.78 : 1.25, 0.35))
+                    g.fillEllipse(in: CGRect(x: CGFloat(chance()) * side, y: CGFloat(chance()) * side, width: r, height: r))
+                }
+            }
+        }
+        patterns[tint] = image
+        return image
+    }
+
     /// `side` is -1 when the item's own z runs towards the wall.
     static func nodes(_ parts: [KPart], finish: KFinish, side: Float = 1, picked: Bool = false) -> [SCNNode] {
         var made: [String: SCNMaterial] = [:]
         return parts.map { part in
-            let skin: SCNMaterial
-            if let ready = made[part.skin.rawValue] {
+            let skin: SCNMaterial, key = part.skin.rawValue + (part.tint.map { "\($0.r) \($0.g) \($0.b) \($0.kind.rawValue) \($0.upright)" } ?? "")
+            if let ready = made[key] {
                 skin = ready
             } else {
-                skin = material(part.skin, finish: finish)
+                skin = part.tint.map(surface) ?? material(part.skin, finish: finish)
                 // A picked item glows in the picking colour and keeps its shape.
                 if picked { skin.emission.contents = UIColor(red: 0, green: 0.28, blue: 0.30, alpha: 1) }
-                made[part.skin.rawValue] = skin
+                made[key] = skin
             }
             let at = part.centre / 1000
             let node: SCNNode

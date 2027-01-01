@@ -617,7 +617,7 @@ struct Room3DView: UIViewRepresentable {
 
     private static func colour(_ kind: KItemKind) -> UIColor {
         switch kind {
-        case .base, .filler, .tall, .island, .wallCabinet, .other, .vanity, .niche:
+        case .base, .filler, .tall, .island, .wallCabinet, .other, .vanity, .niche, .closet, .shelving, .media, .desk:
             return UIColor(red: 0.80, green: 0.66, blue: 0.45, alpha: 1)
         case .sink, .toilet, .shower, .tub:
             return UIColor(red: 0.90, green: 0.94, blue: 0.98, alpha: 1)
@@ -751,7 +751,8 @@ struct Room3DView: UIViewRepresentable {
         }
 
         // Items: one box each, a worktop slab on what carries one.
-        let top = material(UIColor(white: 0.93, alpha: 1))
+        let counterUp = solid ? 40 : plan.cabinetStyle.safe.worktop
+        let top = (solid ? nil : plan.roomFinishing.topTint).map(ProductShapes.surface) ?? material(UIColor(white: 0.93, alpha: 1))
         for it in plan.items {
             let isPicked = it.id == selected
             let mat = material(isPicked ? UIColor.systemTeal : colour(it.kind), alpha: it.kind == .shower ? 0.35 : 1)
@@ -761,7 +762,7 @@ struct Room3DView: UIViewRepresentable {
             if wLen < 1 || dLen < 1 || it.height < 1 { continue }
             let axis = across / wLen, normal = outward / dLen
             let carries = it.kind.hasCounter && it.standsOnFloor && it.height > 60
-            let bodyHeight = carries ? it.height - 40 : it.height
+            let bodyHeight = carries ? it.height - counterUp : it.height
 
             // An item's own frame: x along its width, y up, z out from the wall.
             func frame() -> SCNNode {
@@ -790,7 +791,7 @@ struct Room3DView: UIViewRepresentable {
                 body.name = it.id.uuidString
                 c.world.addChildNode(body)
                 if carries, let over = plan.cornerShape(it, overhang: 20) {
-                    let counter = raised(over.outline, bottom: it.mount + bodyHeight, up: 40, isPicked ? mat : top)
+                    let counter = raised(over.outline, bottom: it.mount + bodyHeight, up: counterUp, isPicked ? mat : top)
                     counter.name = it.id.uuidString
                     c.world.addChildNode(counter)
                 }
@@ -873,14 +874,14 @@ struct Room3DView: UIViewRepresentable {
             c.world.addChildNode(body)
             if carries {
                 let counter = slab(start: fp[0], axis: axis, normal: normal, along: wLen, thick: dLen + 20,
-                                   up: 40, out: 0, bottom: it.mount + bodyHeight, isPicked ? mat : top)
+                                   up: counterUp, out: 0, bottom: it.mount + bodyHeight, isPicked ? mat : top)
                 counter.name = it.id.uuidString
                 c.world.addChildNode(counter)
             }
         }
         // A narrow gap between two cabinets: the worktop runs over it, and a strip closes it.
         if !solid {
-            let s = plan.cabinetStyle.safe, wood = material(UIColor(red: 0.83, green: 0.70, blue: 0.50, alpha: 1))
+            let s = plan.cabinetStyle.safe, wood = plan.roomFinishing.frontTint.map(ProductShapes.surface) ?? material(UIColor(red: 0.83, green: 0.70, blue: 0.50, alpha: 1))
             for gap in plan.gaps {
                 let f = plan.frame(gap.wall), start = f.point(gap.span.a, 0), under = gap.height - s.worktop
                 c.world.addChildNode(slab(start: start, axis: f.axis, normal: f.normal, along: gap.span.length, thick: gap.depth + s.overhang,
