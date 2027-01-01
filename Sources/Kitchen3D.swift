@@ -882,11 +882,13 @@ struct Room3DView: UIViewRepresentable {
         if !solid {
             let s = plan.cabinetStyle.safe, wood = material(UIColor(red: 0.83, green: 0.70, blue: 0.50, alpha: 1))
             for gap in plan.gaps {
-                let f = plan.frame(gap.wall), start = f.point(gap.span.a, 0), under = gap.height - s.worktop
-                c.world.addChildNode(slab(start: start, axis: f.axis, normal: f.normal, along: gap.span.length, thick: gap.depth + s.overhang,
-                                          up: s.worktop, out: 0, bottom: under, top))
+                let f = plan.frame(gap.wall), start = f.point(gap.span.a, 0), under = gap.height - (gap.worktop ? s.worktop : 0)
+                if gap.worktop, s.worktop > 0 {
+                    c.world.addChildNode(slab(start: start, axis: f.axis, normal: f.normal, along: gap.span.length, thick: gap.depth + s.overhang,
+                                              up: s.worktop, out: gap.out, bottom: under, top))
+                }
                 c.world.addChildNode(slab(start: start, axis: f.axis, normal: f.normal, along: gap.span.length, thick: s.front,
-                                          up: max(1, under - s.kickHeight - 3), out: gap.depth - s.front, bottom: s.kickHeight, wood))
+                                          up: max(1, under - s.kickHeight - 3), out: gap.out + gap.depth - s.front, bottom: s.kickHeight, wood))
             }
         }
         if modern {

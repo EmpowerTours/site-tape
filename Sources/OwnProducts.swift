@@ -1081,16 +1081,26 @@ extension KItem {
     }
 
     /// What of a sink meets its cabinet or leaves too little worktop, or nil when it fits.
-    func sinkClash(_ style: KCabinetStyle) -> String? {
+    func sinkClash(_ style: KCabinetStyle) -> KitchenPlan.BeforeCutting? {
         guard kind == .sink, let own, own.widthMM > 0, own.depthMM > 0, own.widthFrom != .estimated, own.depthFrom != .estimated else { return nil }
         let top = depth + style.overhang, (a, b) = insetCorners(style), t = style.board
         let left = min(a.y, top - b.y)
-        if left < 20 { return "it is \(cmText(own.depthMM)) deep and the worktop \(cmText(top)), so only \(cmText(max(0, left))) of worktop is left in front of or behind it." }
+        func clash(_ es: String, _ en: String) -> KitchenPlan.BeforeCutting { .init(es: es, en: en) }
+        if left < 20 {
+            return clash("la pieza mide \(tallerCm(own.depthMM)) cm de fondo y la cubierta \(tallerCm(top)) cm: solo quedan \(tallerCm(max(0, left))) cm de cubierta delante o detrás de ella",
+                         "it is \(cmText(own.depthMM)) deep and the worktop \(cmText(top)), so only \(cmText(max(0, left))) of worktop is left in front of or behind it.")
+        }
+        let dividers = KCabinet.plain(self, style: style)?.panels.filter { $0.role == .divider } ?? []
         for bowl in own.look?.bowls ?? [] {
             let x = a.x + bowl.x, z = b.y - bowl.front
-            if x < t || x + bowl.width > width - t { return "a bowl meets the side of its cabinet." }
-            if z > depth - style.front - KCabinetStyle.bumper - t { return "a bowl meets the front rail of its cabinet." }
-            if z - bowl.depth < t { return "a bowl meets the back rail of its cabinet." }
+            if x < t || x + bowl.width > width - t { return clash("una tina choca con el costado del mueble", "a bowl meets the side of its cabinet.") }
+            if z > depth - style.front - KCabinetStyle.bumper - t { return clash("una tina choca con el travesaño del frente", "a bowl meets the front rail of its cabinet.") }
+            if z - bowl.depth < t { return clash("una tina choca con el travesaño trasero", "a bowl meets the back rail of its cabinet.") }
+            let low = height - max(bowl.deep, 60)
+            if dividers.contains(where: { x < $0.hi.x - 0.5 && x + bowl.width > $0.lo.x + 0.5 && low < $0.hi.y - 0.5 && z > $0.lo.z && z - bowl.depth < $0.hi.z }) {
+                return clash("una tina choca con la división entre las puertas: no cortar así. Hacer el mueble con dos puertas, sin división, o cambiar su ancho",
+                             "a bowl meets the upright board between the doors. Give the cabinet two doors, so it has no such board, or another width.")
+            }
         }
         return nil
     }

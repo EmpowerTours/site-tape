@@ -1933,6 +1933,130 @@ do {
     print("     \(none?.offer ?? "")")
 }
 
+// What can go wrong around a cabinet that grows, opens or is asked for something that does not fit.
+func bRoom(_ items: [KItem], _ openings: [KOpening] = []) -> KitchenPlan {
+    var plan = KitchenPlan(name: "R", corners: [kp(0, 0), kp(3000, 0), kp(3000, 2400), kp(0, 2400)], closed: true)
+    plan.typed = [3000, 2400, 3000, 2400]
+    plan.items = items
+    plan.openings = openings
+    return plan
+}
+func bWideSink(_ offset: Double, _ width: Double = 800, need: Double = 900) -> KItem {
+    var sink = kitem(.sink, wall: 0, at: offset, width: width)
+    sink.own = KOwnPiece(brand: "T", model: "Z", widthMM: 840, depthMM: 500, heightMM: 200, minBaseMM: need)
+    return sink
+}
+do {
+    // A cabinet, a doorway, the sink, a fridge: the cabinet past the doorway cannot give the sink its room.
+    let sink = bWideSink(1200), donor = kitem(.base, wall: 0, at: 100, width: 500), fridge = kitem(.fridge, wall: 0, at: 2000, width: 1000)
+    let door = KOpening(kind: .door, wall: 0, offset: 600, width: 600, sill: 0, height: 2000)
+    let past = bRoom([donor, sink, fridge], [door]).widening(sink.id)
+    expect("grow: never over a doorway: \(past?.offer ?? "none")", past != nil && past?.plan == nil && past?.offer.contains("is beside it") == true, true)
+    // With 6 cm of wall before the doorway only those are free, which is not enough.
+    var near = door; near.width = 540
+    expect("grow: nor part of the way over one", bRoom([donor, sink, fridge], [near]).widening(sink.id)?.plan == nil, true)
+    // A window over the worktop is no obstacle.
+    let window = KOpening(kind: .window, wall: 0, offset: 600, width: 600, sill: 1000, height: 900)
+    var beside = donor; beside.offset = 600; beside.width = 600
+    expect("grow: a window above the worktop does not matter", bRoom([beside, sink, fridge], [window]).widening(sink.id)?.cabinet.to == 900, true)
+
+    // A fridge on the next wall stands 65 cm out from it, over the end of this one.
+    let atEnd = bWideSink(1500)
+    var tall = kitem(.fridge, wall: 1, at: 0, width: 900); tall.depth = 650
+    let left = kitem(.fridge, wall: 0, at: 700, width: 800)
+    let round = bRoom([left, atEnd, tall]).widening(atEnd.id)
+    expect("grow: not into a fridge on the next wall: \(round?.offer ?? "none")", round != nil && round?.plan == nil, true)
+    // With room at its left it goes there, and nothing overlaps.
+    let other = bRoom([atEnd, tall]).widening(atEnd.id)
+    expect("grow: it goes the other way when it can", other?.cabinet.to == 900 && other?.plan.map { p in !p.overlap(p.items[0], p.items[1]) && p.items[0].offset + p.items[0].width <= 2350.01 } == true, true)
+    // An island in front of the free wall.
+    var island = KItem(kind: .island, wall: nil)
+    island.width = 600; island.depth = 600; island.centre = kp(2700, 500)
+    let blocked = bRoom([left, atEnd, island]).widening(atEnd.id)
+    expect("grow: nor into an island", blocked?.plan.map { p in !p.overlap(p.items[1], p.items[2]) } ?? true, true)
+}
+do {
+    // Three doors leave an upright board one bowl of 1 m would meet.
+    var sink = kitem(.sink, wall: 0, at: 0, width: 1200)
+    var piece = KOwnPiece(brand: "T", model: "Z", widthMM: 1100, depthMM: 500, heightMM: 200, minBaseMM: 0)
+    var look = KLook(); look.bowls = [KBowl(x: 40, front: 60, width: 1020, depth: 360, deep: 200)]
+    piece.look = look
+    sink.own = piece
+    sink.build = KCabinetBuild(front: nil, doors: 3, shelves: nil)
+    let clash = sink.sinkClash(KCabinetStyle())
+    expect("sink: a bowl that meets the board between the doors is said: \(clash?.en ?? "none")", clash?.en.contains("upright board") == true, true)
+    expect("sink: on the sheet too", bRoom([sink]).beforeCutting.contains { $0.es.contains("división entre las puertas") }, true)
+    sink.build = nil
+    expect("sink: with two doors there is no such board \(sink.sinkClash(KCabinetStyle())?.en ?? "")", sink.sinkClash(KCabinetStyle()) == nil, true)
+    // A worktop of no thickness does not take the sink away.
+    var plan = bRoom([sink]); var flat = KCabinetStyle(); flat.worktop = 0; plan.cabinets = flat
+    expect("sink: it is drawn with a worktop of no thickness", plan.cabinetParts(sink)?.contains { $0.skin == .steel } ?? false, true)
+}
+do {
+    // Too shallow for any slide: doors, and a word about it. Never a front with nothing behind it.
+    for front in [KFront.drawers, .drawerDoor] {
+        var it = KItem(kind: .base, wall: 0)
+        it.width = 600; it.depth = 270
+        it.build = KCabinetBuild(front: front)
+        let c = KCabinet.plain(it, style: KCabinetStyle())
+        expect("drawers: \(front.rawValue) too shallow for a slide becomes doors", c.map { boards($0, .drawerFront).isEmpty && !$0.doors.isEmpty && boards($0, .shelf).count == 1 && boardFaults($0).isEmpty && $0.notes.contains { $0.contains("Sin cajones") } } ?? false, true)
+        expect("drawers: and Checks says so", bRoom([it]).issues().contains { $0.text.contains("no room for drawers") }, true)
+        it.depth = 600
+        expect("drawers: \(front.rawValue) with room keeps them", bRoom([it]).cabinet(it).map { !boards($0, .drawerBox).isEmpty && !$0.notes.contains { $0.contains("Sin cajones") } } ?? false, true)
+    }
+    // Open means open, also round a corner.
+    let open = KCabinet.cornered(bCorner(1200, 600, 1200, 600, radius: nil, curved: false, front: .open), style: KCabinetStyle())
+    expect("corner cabinet: open has no front at all", open.map { c in !c.panels.contains { $0.role.isFront } && boards(c, .shelf).count == 1 } ?? false, true)
+    let bent = KCabinet.cornered(bCorner(1200, 600, 1200, 600, radius: 200, front: .open), style: KCabinetStyle())
+    expect("corner cabinet: nor with a curve", bent.map { c in !c.panels.contains { $0.role.isFront } && !c.notes.contains { $0.contains("panel curvo") } } ?? false, true)
+    let shut = KCabinet.cornered(bCorner(700, 600, 700, 600, radius: nil, curved: false), style: KCabinetStyle())
+    expect("corner cabinet: one too narrow for a door is still closed", shut.map { boards($0, .strip).count == 2 } ?? false, true)
+}
+do {
+    // A curved door turns out into the room: past a fridge that stands far out it cannot.
+    var corner = bCorner(900, 600, 900, 600, radius: 300)
+    corner.offset = 0
+    let alone = bRoom([corner])
+    guard let c = alone.cabinet(corner), let door = c.doors.first else { print("FAIL curved door: none"); exit(1) }
+    expectD("curved door: opens all the way with nothing beside it", alone.opens(door, of: c, corner), 90)
+    var fridge = kitem(.fridge, wall: 3, at: 700, width: 800); fridge.depth = 1000
+    let tight = bRoom([corner, fridge])
+    let got = tight.opens(door, of: c, corner)
+    expect("curved door: stops at a fridge beside it, at \(got)°", got < 80, true)
+    expect("curved door: and Checks says what to do", tight.issues().contains { $0.text.contains("make the curve smaller") }, true)
+}
+do {
+    // Split in two, each part keeps the sizes that were measured on it and no others.
+    var it = bCorner(1600, 600, 900, 600, radius: nil)
+    it.given = [.sideAlong, .height]
+    let two = bRoom([it]).splitCorner(it)
+    expect("split: a measured length stays with its own part", two.count == 2 && Set(two[0].given ?? []) == [.height] && Set(two[1].given ?? []) == [.along, .height], true)
+
+    // Three centimetres between two cabinets that stand 10 cm off the wall.
+    var a = kitem(.base, wall: 0, at: 0, width: 600), b = kitem(.base, wall: 0, at: 630, width: 600)
+    a.gap = 100; b.gap = 100
+    let gap = bRoom([a, b]).gaps.first
+    expect("gap: its strip stands where the cabinets' fronts are", gap?.out == 100 && gap?.depth == a.depth && gap?.worktop == true, true)
+    let high = [kitem(.tall, wall: 0, at: 0, width: 600), kitem(.tall, wall: 0, at: 630, width: 600)]
+    expect("gap: between two tall ones there is no worktop", bRoom(high).gaps.first.map { !$0.worktop && $0.height == high[0].height } ?? false, true)
+    expect("gap: and nothing says there is", bRoom(high).issues().contains { $0.text.contains("The worktop runs over it") }, false)
+    expect("gap: the strip there is the whole height", bRoom(high).beforeCutting.contains { $0.es.contains("de \(tallerCm(high[0].height - 103)) cm de alto") }, true)
+
+    // The worktop beside a sink reaches the sink, over the strip too.
+    let sink = kitem(.sink, wall: 0, at: 630, width: 800)
+    expectD("landing: counted to the sink's own edge", bRoom([kitem(.base, wall: 0, at: 0, width: 600), sink]).landing(for: sink).left, 630)
+    expectD("landing: not over an open gap", bRoom([kitem(.base, wall: 0, at: 0, width: 500), sink]).landing(for: sink).left, 0)
+
+    // One height for all, one depth for those on a wall.
+    var island = KItem(kind: .island, wall: nil); island.depth = 900
+    var all = bRoom([a, island])
+    all.setFloorCabinets(height: 870, depth: 580)
+    expect("floor cabinets: an island takes the height and keeps its depth", all.items.map(\.height) == [870, 870] && all.items.map(\.depth) == [580, 900], true)
+    expect("floor cabinets: a room without any says so", bRoom(high).hasFloorCabinets, false)
+    var past = KCabinetStyle(); past.kickHeight = 300
+    expect("style: what is past the limit is said: \(past.limited)", past.limited == ["Toe kick height: the sheet uses 25 cm, not 30 cm. That is the most it can be."] && KCabinetStyle().limited.isEmpty, true)
+}
+
 if failures > 0 {
     print("\(failures) geometry check(s) failed")
     exit(1)

@@ -29,7 +29,8 @@ struct NumberField: View {
         .onChange(of: text) { _, new in
             // Showing a size rounds it: only what somebody types may change it, or count as measured.
             guard focused || new != Self.show(value / factor) else { return }
-            if let v = Self.parse(new), abs(v * factor - value) > 0.01 { value = v * factor }
+            // Typing the number that was already there counts too: somebody has just said it is right.
+            if let v = Self.parse(new), focused || abs(v * factor - value) > 0.01 { value = v * factor }
         }
         .onChange(of: value) { _, new in
             if !focused { text = Self.show(new / factor) }
@@ -1264,7 +1265,7 @@ private struct ItemSheet: View {
             OwnProductScreen(plan: plan, target: id, starting: sheet.starting) { found, place in
                 if let place {
                     plan.replace(place, with: found)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { makeRoom() }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { makeRoom(for: place) }
                 } else {
                     _ = plan.add(found, wall: plan.items.first { $0.id == id }?.wall)
                 }
@@ -1281,8 +1282,8 @@ private struct ItemSheet: View {
     }
 
     /// Gives a sink's cabinet the width its maker asks for, and says what changed.
-    private func makeRoom() {
-        guard let change = plan.widening(id) else { return }
+    private func makeRoom(for item: UUID) {
+        guard let change = plan.widening(item) else { return }
         if let changed = change.plan {
             before = plan
             plan = changed
@@ -1413,7 +1414,7 @@ private struct ItemSheet: View {
             if let change = plan.widening(id) {
                 Section {
                     if change.plan != nil {
-                        Button { makeRoom() } label: { Label(change.offer, systemImage: "arrow.left.and.right") }
+                        Button { makeRoom(for: id) } label: { Label(change.offer, systemImage: "arrow.left.and.right") }
                     } else {
                         Text(change.offer).foregroundStyle(.orange)
                     }
