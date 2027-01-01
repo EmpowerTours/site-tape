@@ -1804,7 +1804,9 @@ extension KitchenPlan {
             if least < 80, let what {
                 add(.warning, "A door of \(it.title) opens only \(Int(least))° before it meets \(what). \(curved ? "Leave more room there, or make the curve smaller." : "Hang it on the other side, or put drawers there.")", [it.id])
             }
-            if let front = it.build?.front, front == .drawers || front == .drawerDoor, !cabinet.panels.contains(where: { $0.role == .drawerFront }) {
+            if cabinet.isFurniture, cabinet.notes.contains(where: { $0.hasPrefix("Sin cajones") }) {
+                add(.note, "There is no room for drawers in \(it.title), so it is drawn without them.", [it.id])
+            } else if let front = it.build?.front, front == .drawers || front == .drawerDoor, !cabinet.panels.contains(where: { $0.role == .drawerFront }) {
                 add(.note, "There is no room for drawers in \(it.title), so it is drawn with doors.", [it.id])
             }
             if let own = it.own, it.kind == .sink, let clash = it.sinkClash(cabinetStyle.safe) {

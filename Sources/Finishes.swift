@@ -466,10 +466,12 @@ struct KChoices: Codable, Equatable {
     var metal: KMetal?
     var hinge: KHinge?
     /// A hinge, a handle or a worktop picked from a shop. It counts while the kind it stands for is still the one chosen.
-    var hingePart: KShopPart?
-    var hingeHalfPart: KShopPart?
-    var handlePart: KShopPart?
-    var topPart: KShopPart?
+    /// Kept together and off to the side: with a dozen sizes each, they would make every copy of a plan heavy.
+    private var shop: [String: KShopPart] = [:]
+    var hingePart: KShopPart? { get { shop["hinge"] } set { shop["hinge"] = newValue } }
+    var hingeHalfPart: KShopPart? { get { shop["half"] } set { shop["half"] = newValue } }
+    var handlePart: KShopPart? { get { shop["handle"] } set { shop["handle"] = newValue } }
+    var topPart: KShopPart? { get { shop["top"] } set { shop["top"] = newValue } }
     var slide: KSlide?
     var top: KTop?
     var topMM: Double?
@@ -484,7 +486,7 @@ struct KChoices: Codable, Equatable {
         frontMaterial = read(.frontMaterial); frontTone = read(.frontTone); door = read(.door); frontMM = read(.frontMM)
         boxMaterial = read(.boxMaterial); boxTone = read(.boxTone); boxMM = read(.boxMM); edge = read(.edge)
         handle = read(.handle); barHoles = read(.barHoles); metal = read(.metal)
-        hinge = read(.hinge); hingePart = read(.hingePart); hingeHalfPart = read(.hingeHalfPart); handlePart = read(.handlePart); topPart = read(.topPart); slide = read(.slide)
+        hinge = read(.hinge); shop = read(.shop) ?? [:]; slide = read(.slide)
         top = read(.top); topMM = read(.topMM); feet = read(.feet)
     }
 
@@ -559,10 +561,11 @@ struct KFinishing: Equatable {
     var hinge = KDecision(KHinge.soft)
     /// Parts from a shop that are in use, for a full and for a half overlay door.
     var hingeParts: (full: KShopPart?, half: KShopPart?) { (fullPart, halfPart) }
-    private var fullPart: KShopPart?
-    private var halfPart: KShopPart?
-    var handlePart: KShopPart?
-    var topPart: KShopPart?
+    private var shop: [String: KShopPart] = [:]
+    private var fullPart: KShopPart? { get { shop["hinge"] } set { shop["hinge"] = newValue } }
+    private var halfPart: KShopPart? { get { shop["half"] } set { shop["half"] = newValue } }
+    private(set) var handlePart: KShopPart? { get { shop["handle"] } set { shop["handle"] = newValue } }
+    private(set) var topPart: KShopPart? { get { shop["top"] } set { shop["top"] = newValue } }
     var slide = KDecision(KSlide.full)
     var top = KDecision<KTop?>(nil)
     var feet = KDecision(KFeet.kick)
@@ -790,7 +793,10 @@ extension KitchenPlan {
     /// Puts a proposed look on the whole room. The room's own choices give way, what was chosen for one piece stays.
     mutating func put(_ look: KRoomLook) {
         self.look = look
-        picks = nil
+        // Board thicknesses typed for the workshop are no part of a look.
+        var kept = KChoices()
+        kept.boxMM = picks?.boxMM; kept.frontMM = picks?.frontMM
+        picks = kept.isEmpty ? nil : kept
     }
 
     /// The person says the look is what they want: from then on it is their choice, not a suggestion.
@@ -835,8 +841,17 @@ extension KFinishing {
         if handle.value != .none {
             out.append(line("Acabado de las jaladeras", metal.value?.nombre ?? "POR DEFINIR", metal.by, open: metal.value == nil, metalTint))
         }
-        out.append(line("Bisagras", "De cazoleta 35 mm, \(hinge.value.opens)°, " + (hinge.value == .plain ? "con resorte" : hinge.value == .push ? "sin resorte" : "cierre suave")
-                            + ": \(hingePart(half: false).model) recta y \(hingePart(half: true).model) semicurva" + (fullPart == nil && halfPart == nil ? ", con placa Blum \(KHingePart.plateModel), o equivalente" : ""), hinge.by))
+        let how = hinge.value == .plain ? "con resorte" : hinge.value == .push ? "sin resorte" : "cierre suave"
+        func says(_ shop: KShopPart?, _ half: Bool) -> String {
+            let what = half ? "Semicurva" : "Recta"
+            if let shop { return "\(what): \(hingePart(half: half).model), \(shop.hingeWords)" }
+            return "\(what): \(hingePart(half: half).model), \(hinge.value.opens)°, \(how), con placa Blum \(KHingePart.plateModel), o equivalente"
+        }
+        if fullPart == nil, halfPart == nil {
+            out.append(line("Bisagras", "De cazoleta 35 mm, \(hinge.value.opens)°, \(how): \(hingePart(half: false).model) recta y \(hingePart(half: true).model) semicurva, con placa Blum \(KHingePart.plateModel), o equivalente", hinge.by))
+        } else {
+            out.append(line("Bisagras", says(fullPart, false) + ". " + says(halfPart, true), hinge.by))
+        }
         out.append(line("Correderas de cajón", slide.value.nombre.replacingOccurrences(of: "Par de correderas telescópicas", with: "Telescópicas"), slide.by))
         if counters {
             out.append(line("Cubierta", (topPart?.line ?? top.value?.nombre ?? "POR DEFINIR") + ", \(tallerCm(s.worktop)) cm de grueso", top.by, open: top.value == nil, topTint))
@@ -852,7 +867,7 @@ extension KFinishing {
 
     /// The hinge to buy is above; this is the handle: the one picked, or one found on sale that is the same.
     var barPart: KBarPart {
-        handlePart.map { KBarPart(shop: $0) } ?? KBarPart.sold(holes: barHoles.value, metal: metal.value)
+        handlePart.map { KBarPart(shop: $0, holes: barHoles.value) } ?? KBarPart.sold(holes: barHoles.value, metal: metal.value)
             ?? KBarPart(name: KSay("Bar handle, \(tallerCm(barHoles.value)) cm between holes", "Jaladera de barra, \(tallerCm(barHoles.value)) cm entre tornillos"), holes: barHoles.value, long: barLong)
     }
 

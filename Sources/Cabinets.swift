@@ -518,10 +518,10 @@ struct KBuilder {
     }
 
     /// A door on a front at `face` from its wall, from `along.0` to `along.1`. `atStart`: hung where it starts.
-    mutating func door(arm: Int, along: (Double, Double), up: (Double, Double), face: Double, atStart: Bool, _ height: KSize, _ width: KSize, half: Bool) {
+    mutating func door(arm: Int, along: (Double, Double), up: (Double, Double), face: Double, atStart: Bool, _ height: KSize, _ width: KSize, half: Bool, wide: Bool = false) {
         let hinge = spot(arm, atStart ? along.0 : along.1, face), run = way(arm, atStart ? 1 : -1, 0), out = way(arm, 0, 1)
         put(.door, "Puerta", arm: arm, along: along, up: up, out: (face - s.front, face), height, width, s.front, .front, edges: "4 cantos",
-            note: half ? "bisagra de media cubierta" : "bisagra de cubierta total", move: .swing(hinge: hinge, along: run, out: out))
+            note: half ? "bisagra de media cubierta" : wide ? "bisagra de cubierta total, 155°" : "bisagra de cubierta total", move: .swing(hinge: hinge, along: run, out: out))
     }
 
     /// Drawers one over the other, highest first. `front`: their fronts along the cabinet; `inner`: the box's clear inside there.
@@ -581,11 +581,11 @@ extension KCabinet {
     /// From the door's edge to the middle of the hinge's cup, for those two on a 0 mm plate. Their sheets give how far the door
     /// covers the side as a fixed 11 mm, or 1.5 mm for the half one, plus what is left between the cup and the edge, which may
     /// be 3 to 7 mm. nil when this board needs another plate, and for a hinge whose sheet was not read.
-    static func cupCentre(half: Bool, style s: KCabinetStyle) -> Double? {
-        let hinge = s.finish.hinge.value
+    static func cupCentre(half: Bool, style s: KCabinetStyle, hinge other: KHinge? = nil) -> Double? {
+        let hinge = other ?? s.finish.hinge.value
         // A shop's own brand gives no sizes: another maker's must not stand in for them.
         let part = s.finish.hingePart(half: half)
-        if part.plate == nil { return part.shop?.centre }
+        if part.plate == nil, hinge == s.finish.hinge.value { return part.shop?.centre }
         guard hinge != .wide || !half else { return nil }
         let covers = (half ? s.board / 2 : s.board) - s.gap / 2, edge = covers - (half ? 1.5 : 11)
         return hinge.edge.contains(edge) ? edge + 17.5 : nil
@@ -620,22 +620,31 @@ extension KCabinet {
     }
 
     /// Hinges, slides, handles and shelf pins for the boards it has.
-    mutating func addHardware(full: Int, half: Int, pins: Int, hinge: KHinge? = nil) {
-        let f = style.finish, hinge = hinge ?? f.hinge.value
+    /// `wide`: hinges on doors with drawers behind them, which have to clear the opening.
+    mutating func addHardware(full: Int, half: Int, wide: Int = 0, pins: Int) {
+        let f = style.finish
         var plates = 0, other = 0
-        for (half, count) in [(false, full), (true, half)] where count > 0 {
+        let usual = f.hinge.value
+        for (half, count, hinge) in [(false, full, usual), (true, half, usual), (false, wide, KHinge.wide)] where count > 0 {
             guard KCabinet.hingesFit(style) else {
                 hardware.append(KHardware(name: "Bisagra \(half ? "de media cubierta" : "de cubierta total") con su placa, para puerta de \(tallerCm(style.front)) cm: POR ELEGIR", count: count, note: "no barrenar antes de tenerla"))
                 continue
             }
-            if let shop = f.hingePart(half: half).shop, hinge == f.hinge.value {
+            if hinge == .wide, usual == .push {
+                // No 155° one without a spring was read, so its maker's sheet gives the holes.
+                hardware.append(KHardware(name: "Bisagra de cazoleta 35 mm, recta (cubierta total), 155°, sin resorte: POR ELEGIR, por ejemplo Blum 70T7550.TL", count: count, note: "donde hay cajones detrás de la puerta. Barrenar según su propia hoja"))
+                other += count
+                continue
+            }
+            if let shop = f.hingePart(half: half).shop, hinge == usual {
                 let open = shop.missing.count
                 hardware.append(KHardware(name: "Bisagra \(half ? "semicurva (media cubierta)" : "recta (cubierta total)"): \(shop.line)", count: count,
                                           note: (shop.platesInBox == true ? "trae placa y tornillos" : "ver si trae placa y tornillos") + (open > 0 ? ". La tienda no da todos los barrenos: medirlos en la pieza y probar en un retazo" : "")))
             } else {
-                hardware.append(KHardware(name: hinge.name(half: half, chosen: f.hinge.by == .chosen), count: count))
+                hardware.append(KHardware(name: hinge.name(half: half, chosen: f.hinge.by == .chosen && hinge == usual), count: count,
+                                          note: hinge == .wide && usual != .wide ? "donde hay cajones detrás de la puerta: a 155° la puerta deja libre todo el hueco" : ""))
                 // With another board the hinge's own sheet may ask for a higher plate.
-                if KCabinet.cupCentre(half: half, style: style) != nil || hinge != f.hinge.value { plates += count } else { other += count }
+                if KCabinet.cupCentre(half: half, style: style, hinge: hinge) != nil { plates += count } else { other += count }
             }
         }
         if plates > 0 { hardware.append(KHardware(name: "Placa de montaje para esas bisagras, 0 mm, para atornillar. \(f.hinge.by == .chosen ? "Elegida" : "Sugerida"): Blum 173H7100 o equivalente", count: plates)) }
@@ -655,7 +664,7 @@ extension KCabinet {
             guard let grip = grip(p) else { continue }
             var name = grip.nombre + (f.metal.value.map { ", \($0.nombre)" } ?? "")
             // The shop's own, wherever it fits. A front too small for it gets the app's shorter one.
-            if let own = f.handlePart, grip.isLike(own) {
+            if let own = f.handlePart, grip.isLike(own, holes: f.barHoles.value, long: f.barLong) {
                 name = "Jaladera: \(own.line)" + (own.missing.contains(.holes) ? ". Medir en la pieza la distancia entre tornillos antes de perforar" : own.holes.map { ", \(tallerCm($0)) cm entre tornillos" + (own.fromName == true ? " según su nombre: confirmar en la pieza antes de perforar" : "") } ?? "")
             }
             if let i = grips.firstIndex(where: { $0.name == name }) { grips[i].count += 1 } else { grips.append((name, 1)) }
@@ -682,7 +691,7 @@ extension KCabinet {
     private static let noDrawersNote = "Sin cajones: no caben en este fondo, ancho o alto, así que lleva puertas"
 
     /// Whether a drawer fits: a slide in the depth of the box, and a box between its two slides.
-    private static func drawerFits(deep: Double, clear: Double, board: Double) -> Bool {
+    static func drawerFits(deep: Double, clear: Double, board: Double) -> Bool {
         deep - 10 >= (KCabinetStyle.slideLengths.last ?? 0) && clear - KCabinetStyle.slides > 4 * board
     }
 
@@ -1093,10 +1102,10 @@ enum KGrip: Equatable {
         }
     }
 
-    /// Whether a shop's handle is the one drawn here.
-    func isLike(_ part: KShopPart) -> Bool {
+    /// Whether a shop's handle is the one drawn here. `holes` and `long`: what a bar of it is drawn with.
+    func isLike(_ part: KShopPart, holes wanted: Double, long whole: Double) -> Bool {
         switch self {
-        case .bar(let holes, _): return part.style ?? .bar == .bar && (part.holes ?? holes) == holes
+        case .bar(let holes, let long): return part.style ?? .bar == .bar && holes == wanted && long == whole
         case .knob: return part.style == .knob
         case .cup: return part.style == .cup
         case .edge: return part.style == .edge
@@ -2248,6 +2257,23 @@ extension KitchenPlan {
         }
         // Those cups go 13 mm into the door: another thickness needs another hinge, so none is named and no hole is given.
         let word = f.hinge.by == .chosen ? "elegidas" : "sugeridas, por confirmar"
+        let usual = "de clip, cazoleta de 35 mm, \(hinge.opens)°, \(how)"
+        let kinds: String
+        switch (f.hingeParts.full, f.hingeParts.half) {
+        case (nil, nil): kinds = usual
+        case (let p?, nil): kinds = "la recta, \(p.hingeWords); la semicurva, \(usual)"
+        case (nil, let p?): kinds = "la recta, \(usual); la semicurva, \(p.hingeWords)"
+        case (let p?, let q?): kinds = "la recta, \(p.hingeWords); la semicurva, \(q.hingeWords)"
+        }
+        // Doors with drawers behind them have a hinge of their own.
+        var wide: [String] = []
+        if hinge != .wide, madePieces.contains(where: { cabinet($0)?.doors.contains { $0.note.contains("155°") } == true }) {
+            if hinge != .push, let mm = KCabinet.cupCentre(half: false, style: s, hinge: .wide) {
+                wide = ["Donde hay cajones detrás de una puerta: bisagra recta de 155° (\(KHingePart.blum(.wide, half: false).model)), cazoleta de 11.7 mm de fondo con el centro a \(KArt.mm(mm)) mm del canto; lo demás igual"]
+            } else {
+                wide = ["Donde hay cajones detrás de una puerta: bisagra recta de 155°, barrenada según su propia hoja"]
+            }
+        }
         // The holes of the hinges whose sheets were read. One from a shop is drilled from the part itself.
         var cups: [String] = [], bought: [String] = []
         if let p = f.hingeParts.full { bought.append("la recta (\(p.short))") } else { cups.append("a \(cup(false)) del canto en la recta") }
@@ -2259,8 +2285,8 @@ extension KitchenPlan {
         if !bought.isEmpty { drill += "Barrenos de \(bought.joined(separator: " y de ")): los que se midan en la pieza comprada, probados en un retazo. " }
         drill += "Primera y última bisagra a 10 cm de los extremos de la puerta. Con otra bisagra, los de su propia hoja"
         let hinges: [String] = KCabinet.hingesFit(s) ? [
-                "Bisagras \(word): de clip, cazoleta de 35 mm, \(hinge.opens)°, \(how). Recta (\(f.hingePart(half: false).model)) donde la puerta cubre todo el costado, semicurva (\(f.hingePart(half: true).model)) donde dos puertas comparten una división. El taller puede poner otra equivalente",
-                drill]
+                "Bisagras \(word): \(kinds). Recta (\(f.hingePart(half: false).model)) donde la puerta cubre todo el costado, semicurva (\(f.hingePart(half: true).model)) donde dos puertas comparten una división. El taller puede poner otra equivalente",
+                drill] + wide
             : ["Bisagras: POR ELEGIR. Las usuales de cazoleta (barreno de 13 mm de fondo) son para puertas de 1.6 a 2.4 cm, y estas son de \(tallerCm(s.front)) cm. Elegir una para este grueso y barrenar según su propia hoja"]
         let box: [String] = ["Caja: \(f.boxMaterial.value == .melamine ? "melamina" : f.boxMaterial.value.nombre.lowercased()) de \(tallerCm(s.board)) cm" + (f.boxMaterial.value == .melamine ? " (tablero MDP; en cocina conviene el resistente a la humedad)" : "") + ". Repisas de más de 80 cm de claro: 2.5 cm",
                 "Puertas y frentes: \(f.frontMaterial.value.nombre) de \(tallerCm(s.front)) cm, \(f.door.value.nombre), sobrepuestos a la caja, con \(tallerCm(s.gap)) cm entre puertas" + (f.door.value.hasFrame ? ". Marco de \(tallerCm(KDoorStyle.rail)) cm, tablero en ranura de \(tallerCm(KDoorStyle.groove + 1)) cm de fondo; los frentes de menos de 18 cm van de una pieza" : ""),
