@@ -2242,7 +2242,7 @@ do {
         expect("guide: and says where its numbers were read (\(g.name.en))", !g.sources.isEmpty && g.steps.count >= 6, true)
     } }
     let shop = KGuide.hinge(.handyHome, board: 16, door: 18, gap: 3)
-    expect("guide: a shop's hinge keeps open what its maker does not say", shop.specs.filter { $0.value == nil }.count == 5 && !shop.specs.contains { $0.value?.en.contains("35") == true || $0.value?.en.contains("45 mm") == true }
+    expect("guide: a shop's hinge keeps open what its maker does not say", shop.specs.filter { $0.value == nil }.count == 6 && !shop.specs.contains { $0.value?.en.contains("35") == true || $0.value?.en.contains("45 mm") == true }
            && !shop.art.contains { a in a.dims.contains { ["21", "45", "37", "32", "9.5", "13"].contains($0.text.en) } }, true)
     expect("guide: a bar on sale is 190 long with 128 between its holes", KHandleStyle.barPast == 62 && KBarPart.sold(holes: 128, metal: .darkGrey)?.long == 190 && KBarPart.sold(holes: 160, metal: .black) == nil && KBarPart.sold(holes: 128, metal: .brass) == nil, true)
 
@@ -2257,12 +2257,57 @@ do {
     expect("change: a knob moves the handles' holes", change { $0.handle = .knob }.contains { $0.contains("handles' holes") }, true)
     expect("change: a 155° hinge has a shallower cup", change { $0.hinge = .wide }.contains { $0.contains("hinges' holes") }, true)
     expect("change: marble lowers nothing unsaid", change { $0.top = .whiteMarble }.contains { $0.contains("2 cm thinner") }, true)
-    var p = plan; p.picks = KChoices(); p.picks?.hingeMaker = .handyHome
+    var p = plan; p.picks = KChoices(); p.picks?.use(KShopPart.known.first { $0.sku == "248645" }!)
     let list = p.cabinet(base)?.hardware.map(\.name) ?? []
-    expect("maker: the shop's hinge is on the list, with no other maker's drilling", list.contains { $0.contains("Handy Home 3643") } && !list.contains { $0.contains("Blum") } && KCabinet.cupCentre(half: false, style: p.cabinetStyle(for: base)) == nil, true)
+    expect("maker: the shop's hinge is on the list, with no other maker's drilling", list.contains { $0.contains("Handy Home") && $0.contains("248645") } && !list.contains { $0.contains("Blum") } && KCabinet.cupCentre(half: false, style: p.cabinetStyle(for: base)) == nil, true)
     expect("maker: where it has none, Blum's stays", p.roomFinishing.hingePart(half: true).model == "Blum 71B3650", true)
     p.picks?.hinge = .wide
-    expect("maker: and for a hinge it does not sell it says so", p.roomFinishing.hingeMaker.value == .blum && p.roomFinishing.fitted.contains { $0.contains("Handy Home") }, true)
+    expect("maker: and picking another kind of hinge puts it away", p.roomFinishing.hingePart(half: false).model == "Blum 71B7550", true)
+    p.picks?.hinge = .soft
+    p.picks?.hingePart?.measure(.centre, 22)
+    expect("shop: a size taken from the part drills the door", KCabinet.cupCentre(half: false, style: p.cabinetStyle(for: base)) == 22 && p.picks?.hingePart?.missing.count == 5, true)
+    expect("shop: a slip of the finger is not taken", p.picks?.hingePart?.measure(.centre, 220) == false && p.picks?.hingePart?.centre == 22, true)
+    // Handles from a shop: found by number or in words, drawn at their own size and named on the list.
+    expect("shop: by SKU, by model and in words, in both languages", KShopPart.find("137048", kind: .handle).count == 1 && KShopPart.find("Handy Home 3643", kind: .hinge).count == 1
+           && KShopPart.find("jaladera negra", kind: .handle).count == 0 && KShopPart.find("black bar", kind: .handle).map(\.sku) == ["137039"] && KShopPart.find("barra gris oscuro", kind: .handle).map(\.sku) == ["137048"]
+           && KShopPart.find("el 248645 por favor", kind: .hinge).count == 1 && KShopPart.find("para", kind: .hinge).isEmpty, true)
+    var q = plan; q.picks = KChoices(); q.picks?.use(KShopPart.known[0])
+    let hung = q.cabinet(base)
+    expect("shop: the handle is on the list with its number and its day", hung?.hardware.contains { $0.name.contains("137048") && $0.name.contains("$88 el 31 dic 2026") && $0.name.contains("12.8 cm entre tornillos") } == true, true)
+    var long = KShopPart(kind: .handle, name: "Jaladera barra dorada 224 mm"); long.sku = "1"; long.holes = 224; long.long = 280; long.out = 30
+    long.readWords()
+    q.picks?.use(long)
+    expect("shop: an odd length is drawn as it is", q.cabinet(base)?.doors.first.flatMap { d in q.cabinet(base)?.grip(d) } == .bar(holes: 224, long: 280) && q.roomFinishing.metal.value == .brass, true)
+    q.picks?.metal = .black
+    expect("shop: another finish puts it away", q.roomFinishing.handlePart == nil && q.roomFinishing.barHoles.value == 128, true)
+    var bare = KShopPart(kind: .handle, name: "Jaladera barra negra"); bare.sku = "2"; bare.readWords()
+    q.picks = KChoices(); q.picks?.use(bare)
+    expect("shop: with no size on the page the list says to measure", q.cabinet(base)?.hardware.contains { $0.name.contains("Medir en la pieza") } == true && bare.missing.map(\.rawValue) == ["holes", "long", "out"], true)
+    let saved = try? JSONDecoder().decode(KChoices.self, from: JSONEncoder().encode(p.picks))
+    expect("shop: it is kept with the plan", saved == p.picks && saved?.hingePart?.measured == ["centre"], true)
+    var slab = KShopPart(kind: .top, name: "Cubierta postformada mármol blanco 244 x 63 cm"); slab.sku = "3"; slab.readWords()
+    q.picks = KChoices(); q.picks?.use(slab)
+    expect("shop: a worktop is drawn like what it is and named on the sheet", q.roomFinishing.top.value == .whiteMarble && q.roomFinishing.rows(counters: true, style: q.cabinetStyle).contains { $0.what == "Cubierta" && $0.value.contains("SKU 3") }, true)
+    expect("shop: prices and days read well", KShopPart.pesos(1234567) == "1,234,567" && KShopPart.pesos(88.5) == "88.50" && KShopPart.day("2027-01-02", spanish: false) == "Jan 2, 2027", true)
+
+    // What the store search answers, in the shape its server gives it.
+    let said = Data("""
+    {"items":[{"sku":"137039","match":"close","kind":"handle","name":"JALADERA BARRA METAL NEGRO MATE 128 MM PARA CAJON","brand":"RISH","model":"","priceMXN":91.5,"priceReadAt":"2027-01-01T02:10:00Z","lengthMM":190,"widthMM":12,"heightMM":190,"depthMM":32,"holeSpacingMM":128,"holeSpacingFrom":"page","loadKG":null,"openingDegrees":null,"softClose":null,"pieces":1,"colour":"Negro","material":"Metal","image":"https://cdn.homedepot.com.mx/productos/137039/137039-z.jpg","url":"https://www.homedepot.com.mx/p/x-137039","detailed":true},
+    {"sku":"555","kind":"handle","name":"Jaladera 160 mm","brand":"","priceMXN":300,"priceReadAt":"2027-01-01T02:10:00Z","lengthMM":20,"heightMM":190,"holeSpacingMM":160,"holeSpacingFrom":"name","pieces":5,"colour":"Níquel","material":"Acero","image":"http://cdn.homedepot.com.mx/a.jpg","url":"https://homedepot.com.mx.evil.example/p/1","detailed":false},
+    {"sku":"777","kind":"slide","name":"Corredera 45 cm"}],"exact":false,"note":""}
+    """.utf8)
+    let mexico = TimeZone(identifier: "America/Mexico_City")!
+    let answer = KStoreAnswer(said, kind: .handle, zone: mexico)
+    expect("store: only handles, with the day where the person is", answer?.parts.map(\.sku) == ["137039", "555"] && answer?.parts[0].readOn == "2026-12-31" && answer?.parts[0].metal == .black && answer?.parts[0].missing.isEmpty == true && answer?.parts[0].pieces == nil, true)
+    let five = answer?.parts[1]
+    expect("store: a length shorter than its holes is not taken, and a name is not a measurement", five?.long == 190 && five?.out == nil && five?.fromName == true && five?.pieces == 5 && five?.metal == .steel && five?.partial == true, true)
+    expect("store: addresses that are not the store's are dropped", five?.url == "" && five?.image == "" && answer?.parts[0].url.isEmpty == false, true)
+    let both = KShopPart.together(answer?.parts ?? [], KShopPart.find("barra", kind: .handle))
+    expect("store: the same product comes once, with today's price and the app's own sizes", both.filter { $0.sku == "137039" }.count == 1 && both[0].price == 91.5 && both[0].name.contains("negro mate") && both.count == 4, true)
+    expect("store: something else is said to be something else", KStoreAnswer(said, kind: .hinge)?.parts.isEmpty == true && KStoreAnswer(said, kind: .hinge)?.note.contains("not a hinge") == true && KStoreAnswer(Data("{}".utf8), kind: .hinge) == nil, true)
+    if let five { q.picks = KChoices(); q.picks?.use(five) }
+    expect("store: holes known from a name are to be confirmed", q.cabinet(base)?.hardware.contains { $0.name.contains("confirmar en la pieza") && $0.name.contains("paquete de 5") } == true, true)
+
     let open = plan.cabinet(base)?.parts(open: 0.94).count ?? 0, shut = plan.cabinet(base)?.parts(open: 0).count ?? 0
     expect("3D: an open door shows its two hinges", open - shut >= 8, true)
     expect("tops: stone and marble have notes for the joint and the sink", KTop.allCases.allSatisfy { $0.sheetNotes.count >= 2 && !$0.care.isEmpty } && KTop.whiteMarble.sheetNotes.contains { $0.contains("limón") }, true)

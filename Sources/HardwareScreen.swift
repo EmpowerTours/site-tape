@@ -190,7 +190,7 @@ extension KitchenPlan {
     func barGuides(_ pieces: [KItem]) -> [KGuide] {
         var out: [KGuide] = []
         for it in pieces {
-            guard let c = cabinet(it), let d = c.doors.first(where: { $0.outline.isEmpty }), case .bar(let holes)? = c.grip(d) else { continue }
+            guard let c = cabinet(it), let d = c.doors.first(where: { $0.outline.isEmpty }), case .bar(let holes, _)? = c.grip(d) else { continue }
             let part = holes == c.style.finish.barHoles.value ? c.style.finish.barPart : KBarPart.sold(holes: holes, metal: c.style.finish.metal.value) ?? c.style.finish.barPart
             let g = KGuide.bar(part, wide: d.width.mm, high: d.length.mm, door: d.thick, inset: c.handleInset(d))
             if !out.contains(where: { $0.name == g.name }) { out.append(g) }

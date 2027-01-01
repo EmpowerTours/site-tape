@@ -44,7 +44,7 @@ jobs:
       # reload, so both are checked with known inputs.
       - name: Geometry and point cloud check
         run: |
-          swiftc Sources/Geometry.swift Sources/PointCloud.swift Sources/Terrain.swift Sources/Kitchen.swift Sources/OwnProducts.swift Sources/Cabinets.swift Sources/Finishes.swift Sources/Furniture.swift Sources/LookRules.swift Sources/HardwareGuide.swift Tests/main.swift -o "$RUNNER_TEMP/geocheck"
+          swiftc Sources/Geometry.swift Sources/PointCloud.swift Sources/Terrain.swift Sources/Kitchen.swift Sources/OwnProducts.swift Sources/Cabinets.swift Sources/Finishes.swift Sources/Furniture.swift Sources/LookRules.swift Sources/ShopParts.swift Sources/HardwareGuide.swift Tests/main.swift -o "$RUNNER_TEMP/geocheck"
           "$RUNNER_TEMP/geocheck"
 
       - name: Generate the Xcode project
@@ -88,7 +88,7 @@ jobs:
       # Same check as the pull request job: nothing is uploaded if it fails.
       - name: Geometry and point cloud check
         run: |
-          swiftc Sources/Geometry.swift Sources/PointCloud.swift Sources/Terrain.swift Sources/Kitchen.swift Sources/OwnProducts.swift Sources/Cabinets.swift Sources/Finishes.swift Sources/Furniture.swift Sources/LookRules.swift Sources/HardwareGuide.swift Tests/main.swift -o "$RUNNER_TEMP/geocheck"
+          swiftc Sources/Geometry.swift Sources/PointCloud.swift Sources/Terrain.swift Sources/Kitchen.swift Sources/OwnProducts.swift Sources/Cabinets.swift Sources/Finishes.swift Sources/Furniture.swift Sources/LookRules.swift Sources/ShopParts.swift Sources/HardwareGuide.swift Tests/main.swift -o "$RUNNER_TEMP/geocheck"
           "$RUNNER_TEMP/geocheck"
 
       - name: Check for App Store Connect credentials
