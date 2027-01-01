@@ -2283,6 +2283,7 @@ do {
     var bare = KShopPart(kind: .handle, name: "Jaladera barra negra"); bare.sku = "2"; bare.readWords()
     q.picks = KChoices(); q.picks?.use(bare)
     expect("shop: with no size on the page the list says to measure", q.cabinet(base)?.hardware.contains { $0.name.contains("Medir en la pieza") } == true && bare.missing.map(\.rawValue) == ["holes", "long", "out"], true)
+    expect("shop: what its page lacks is on the list before cutting", p.beforeCutting.contains { $0.es.contains("Medir en la pieza") && $0.es.contains("SKU 248645") && $0.es.contains("diámetro de la cazoleta") && !$0.es.contains("al centro de la cazoleta") } && !plan.beforeCutting.contains { $0.es.contains("Medir en la pieza") }, true)
     let saved = try? JSONDecoder().decode(KChoices.self, from: JSONEncoder().encode(p.picks))
     expect("shop: it is kept with the plan", saved == p.picks && saved?.hingePart?.measured == ["centre"], true)
     var slab = KShopPart(kind: .top, name: "Cubierta postformada mármol blanco 244 x 63 cm"); slab.sku = "3"; slab.readWords()

@@ -191,6 +191,42 @@ struct KShopPart: Codable, Equatable, Identifiable {
     }
 }
 
+extension KShopPart.Size {
+    /// For the sheet's list of what to measure first.
+    var mide: String {
+        switch self {
+        case .holes: return "distancia entre tornillos"
+        case .long: return "largo"
+        case .out: return "cuánto sale"
+        case .cup: return "diámetro de la cazoleta"
+        case .cupDeep: return "fondo de la cazoleta"
+        case .centre: return "del canto de la puerta al centro de la cazoleta"
+        case .cupScrews: return "tornillos de la cazoleta, entre sí"
+        case .plateFront: return "del frente del costado a los tornillos de la placa"
+        case .plateScrews: return "tornillos de la placa, entre sí"
+        case .thick: return "grueso"
+        }
+    }
+}
+
+extension KitchenPlan {
+    /// What to measure on the parts picked from a shop before any hole, where their page does not say.
+    var partsToMeasure: [BeforeCutting] {
+        var seen: [KShopPart] = []
+        for it in madePieces {
+            let f = finishing(it), parts: [KShopPart?] = [f.hingeParts.full, f.hingeParts.half, f.handlePart, f.topPart]
+            for p in parts.compactMap({ $0 }) where !seen.contains(p) { seen.append(p) }
+        }
+        return seen.compactMap { p in
+            var open = p.missing
+            if p.fromName == true { open.append(.holes) }
+            guard !open.isEmpty else { return nil }
+            return BeforeCutting(es: "Medir en la pieza, antes de barrenar o cortar, \(p.short.isEmpty ? p.name : p.short): " + open.map(\.mide).joined(separator: ", "),
+                                 en: "Measure on the \(p.kind.label) itself, \(p.short.isEmpty ? p.name : p.short): \(open.count) size\(open.count == 1 ? "" : "s") its page does not give.")
+        }
+    }
+}
+
 // MARK: reading a page's words
 
 extension KShopPart {

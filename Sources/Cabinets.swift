@@ -1950,6 +1950,7 @@ extension KitchenPlan {
                 out.append(BeforeCutting(es: "\(it.title): alto de \(tallerCm(it.height)) cm, valor usual sin confirmar", en: "\(it.title): \(cmText(it.height)) high, a usual size nobody has confirmed."))
             } else if usual.contains(.height) { heights.append("\(it.title) \(tallerCm(it.height)) cm") }
         }
+        out += partsToMeasure
         if !depths.isEmpty { out.append(BeforeCutting(es: "Fondo, valor usual sin confirmar: \(depths.joined(separator: ", "))", en: "Depth, a usual size nobody has confirmed: \(depths.joined(separator: ", ")).")) }
         if !heights.isEmpty { out.append(BeforeCutting(es: "Alto con cubierta, valor usual sin confirmar: \(heights.joined(separator: ", "))", en: "Height with the worktop, a usual size nobody has confirmed: \(heights.joined(separator: ", ")).")) }
         for gap in gaps {
