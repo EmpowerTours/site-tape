@@ -648,11 +648,11 @@ enum WorkshopSheet {
         heading(guide.name.es, guide.about.es, plan: plan)
         let g = ctx.cgContext, left: CGFloat = 40, across = (page.width - 80 - 24) / 3
         // Three drawings in a row, two rows at most.
-        var y: CGFloat = 78
+        var y: CGFloat = 74
         for start in stride(from: 0, to: guide.art.count, by: 3) {
             var deepest = y
             for (k, art) in guide.art[start..<min(start + 3, guide.art.count)].enumerated() {
-                let x = left + CGFloat(k) * (across + 12), high = ArtDrawer.height(art, width: across, most: 150)
+                let x = left + CGFloat(k) * (across + 12), high = ArtDrawer.height(art, width: across, most: 124)
                 write(art.title.es, at: CGPoint(x: x, y: y), size: 8.5, bold: true)
                 ArtDrawer.draw(art, in: CGRect(x: x, y: y + 14, width: across, height: high), size: 7, spanish: true, g)
                 var under = y + 16 + high

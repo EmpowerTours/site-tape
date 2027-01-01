@@ -2247,10 +2247,20 @@ extension KitchenPlan {
         case .none: handles = "Sin jaladeras: pulsador detrás de cada puerta y correderas que abren al empujar. Dejar libres 3 mm detrás del frente para empujarlo"
         }
         // Those cups go 13 mm into the door: another thickness needs another hinge, so none is named and no hole is given.
-        let word = f.hinge.by == .chosen ? "elegidas" : "sugeridas, por confirmar", own = f.hingeParts.full == nil && f.hingeParts.half == nil
+        let word = f.hinge.by == .chosen ? "elegidas" : "sugeridas, por confirmar"
+        // The holes of the hinges whose sheets were read. One from a shop is drilled from the part itself.
+        var cups: [String] = [], bought: [String] = []
+        if let p = f.hingeParts.full { bought.append("la recta (\(p.short))") } else { cups.append("a \(cup(false)) del canto en la recta") }
+        if let p = f.hingeParts.half { bought.append("la semicurva (\(p.short))") } else { cups.append("a \(cup(true)) en la semicurva") }
+        var drill = ""
+        if !cups.isEmpty {
+            drill = "Barrenos para \(bought.isEmpty ? "esas dos" : "la Blum"), con placa de 0 mm (\(KHingePart.plateModel)): cazoleta de \(depth) mm de fondo con el centro \(cups.joined(separator: " y ")), tornillos a 45 mm entre sí y 9.5 mm más adentro, placa a 37 mm del frente del costado. "
+        }
+        if !bought.isEmpty { drill += "Barrenos de \(bought.joined(separator: " y de ")): los que se midan en la pieza comprada, probados en un retazo. " }
+        drill += "Primera y última bisagra a 10 cm de los extremos de la puerta. Con otra bisagra, los de su propia hoja"
         let hinges: [String] = KCabinet.hingesFit(s) ? [
                 "Bisagras \(word): de clip, cazoleta de 35 mm, \(hinge.opens)°, \(how). Recta (\(f.hingePart(half: false).model)) donde la puerta cubre todo el costado, semicurva (\(f.hingePart(half: true).model)) donde dos puertas comparten una división. El taller puede poner otra equivalente",
-                "Barrenos para \(own ? "esas dos" : "las Blum"), con placa de 0 mm (\(KHingePart.plateModel)): cazoleta de \(depth) mm de fondo con el centro a \(cup(false)) del canto en la recta y a \(cup(true)) en la semicurva, tornillos a 45 mm entre sí y 9.5 mm más adentro, placa a 37 mm del frente del costado. Primera y última bisagra a 10 cm de los extremos de la puerta. Con otra bisagra, los de su propia hoja"]
+                drill]
             : ["Bisagras: POR ELEGIR. Las usuales de cazoleta (barreno de 13 mm de fondo) son para puertas de 1.6 a 2.4 cm, y estas son de \(tallerCm(s.front)) cm. Elegir una para este grueso y barrenar según su propia hoja"]
         let box: [String] = ["Caja: \(f.boxMaterial.value == .melamine ? "melamina" : f.boxMaterial.value.nombre.lowercased()) de \(tallerCm(s.board)) cm" + (f.boxMaterial.value == .melamine ? " (tablero MDP; en cocina conviene el resistente a la humedad)" : "") + ". Repisas de más de 80 cm de claro: 2.5 cm",
                 "Puertas y frentes: \(f.frontMaterial.value.nombre) de \(tallerCm(s.front)) cm, \(f.door.value.nombre), sobrepuestos a la caja, con \(tallerCm(s.gap)) cm entre puertas" + (f.door.value.hasFrame ? ". Marco de \(tallerCm(KDoorStyle.rail)) cm, tablero en ranura de \(tallerCm(KDoorStyle.groove + 1)) cm de fondo; los frentes de menos de 18 cm van de una pieza" : ""),
