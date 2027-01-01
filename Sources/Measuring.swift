@@ -98,6 +98,8 @@ struct KTaken: Codable, Equatable {
     var mm: Double
     var by: KMeasuredBy
     var at = Date()
+    /// What it was measured on: the product a hole was taken from, or the wall a distance runs along. On another it says nothing.
+    var of: String? = nil
 }
 
 // MARK: reading what is typed
@@ -162,7 +164,53 @@ struct KMeasureTask: Identifiable, Equatable {
 }
 
 extension KitchenPlan {
-    func measure(_ what: KMeasureWhat) -> KTaken? { measures?.last { $0.what == what } }
+    /// Who measured a number, as long as it still holds: the plan has that number, on the same wall, for the same product.
+    func measure(_ what: KMeasureWhat) -> KTaken? {
+        guard let taken = measures?.last(where: { Self.isSame($0.what, what) }), taken.of == ties(what) else { return nil }
+        if let now = drawn(what), abs(now - taken.mm) > 0.5 { return nil }
+        return taken
+    }
+
+    /// The diagonal across a corner is the same one from either wall.
+    private static func isSame(_ a: KMeasureWhat, _ b: KMeasureWhat) -> Bool {
+        if case .square(let p, let q) = a, case .square(let r, let s) = b { return (p, q) == (r, s) || (p, q) == (s, r) }
+        return a == b
+    }
+
+    private func ties(_ what: KMeasureWhat) -> String? {
+        switch what {
+        case .hole(let id, _): return items.first { $0.id == id }.map { it in "\(it.kind.rawValue)|\(it.own?.brand ?? "")|\(it.own?.model ?? "")|\(Int(it.own?.widthMM ?? 0))|\(Int(it.own?.depthMM ?? 0))" }
+        case .service(let id, _): return services.first { $0.id == id }.map { "wall \($0.wall)" }
+        case .opening(let id, .left): return openings.first { $0.id == id }.map { "wall \($0.wall)" }
+        default: return nil
+        }
+    }
+
+    /// What the plan is drawn with now, for the numbers it keeps as they were measured.
+    private func drawn(_ what: KMeasureWhat) -> Double? {
+        switch what {
+        case .service(let id, let up): return services.first { $0.id == id }.map { up ? $0.height : $0.offset }
+        case .opening(let id, let side):
+            return openings.first { $0.id == id }.map { o in side == .left ? o.offset : side == .width ? o.width : side == .sill ? o.sill : o.height }
+        case .ceiling: return ceiling
+        default: return nil
+        }
+    }
+
+    /// Several numbers said as one are as good as the worst of them. nil when somebody only put one of them there by eye.
+    private func worst(_ all: [KMeasuredBy?]) -> KMeasuredBy? {
+        let known = all.compactMap { $0 }
+        guard known.count == all.count else { return nil }
+        return known.first { !$0.isExact } ?? known.first
+    }
+
+    /// Who measured each size of a door or window. nil for a usual size nobody gave.
+    private func openingParts(_ o: KOpening) -> [(side: KOpeningSide, by: KMeasuredBy?)] {
+        KOpeningSide.allCases.filter { o.kind == .window || $0 != .sill }.map { (side: $0, by: measure(.opening(o.id, $0))?.by ?? (o.scanned ? .scan : nil)) }
+    }
+
+    /// Whether a door or window is measured well enough to build beside it.
+    func isMeasured(opening o: KOpening) -> Bool { openingParts(o).allSatisfy { $0.by?.isExact == true } }
 
     private func madeHere(_ it: KItem) -> Bool { it.kind.isCabinetry && it.product == nil && modernBath != true }
 
@@ -177,30 +225,47 @@ extension KitchenPlan {
         let kept = KWallLevel.allCases.filter { measure(.wall(w, $0)) != nil }
         // A length typed for the wall as a whole, before there were levels, counts for all of them.
         let whole = w < typed.count && typed[w] != nil && !kept.contains { measure(.wall(w, $0))?.by.isExact == true }
+        // With one height taped the wall is drawn to that, so it says nothing about the other heights.
+        let taped = kept.contains { measure(.wall(w, $0))?.by.isExact == true }
         return levels(wall: w).map { level in
             let m = measure(.wall(w, level))
-            return KMeasurePart(what: .wall(w, level), label: level.label, now: m?.mm ?? wallLength(w),
-                                by: whole ? .hand : m?.by ?? (source == "scan" ? .scan : nil), range: 100...20000)
+            return KMeasurePart(what: .wall(w, level), label: level.label, now: m?.mm ?? (taped ? nil : wallLength(w)),
+                                by: whole ? .hand : m?.by ?? (source == "scan" && !taped ? .scan : nil), range: 100...20000)
         }
     }
 
     /// Whether a wall's length is one to cut to.
     func isMeasured(wall w: Int) -> Bool { wallParts(w).allSatisfy(\.isDone) }
 
-    /// The pipe, tap or outlet that serves an item: its own, else the nearest one that is nobody's.
+    /// What is connected to a pipe, gas tap or outlet.
+    private func uses(_ kind: KItemKind, _ service: KServiceKind) -> Bool {
+        switch service {
+        case .water, .drain: return [.sink, .dishwasher, .washer].contains(kind)
+        case .gas: return [.stove, .cooktop].contains(kind)
+        case .outlet: return [.stove, .fridge, .hood, .microwave, .dishwasher, .washer].contains(kind)
+        }
+    }
+
+    /// The pipe, tap or outlet that serves an item: its own, else one that is nobody's and nearer to it than to anything
+    /// else that could use it. One pipe never stands for two items.
     func service(_ kind: KServiceKind, for it: KItem) -> KService? {
-        if let own = services.first(where: { $0.kind == kind && $0.serves == it.id }) { return own }
-        guard let w = it.wall else { return nil }
-        let middle = offset(of: it) + it.width / 2
-        return services.filter { $0.kind == kind && $0.serves == nil && $0.wall == w && abs($0.offset - middle) < 1500 }
-            .min { abs($0.offset - middle) < abs($1.offset - middle) }
+        let here = services.filter { $0.kind == kind }
+        if let own = here.first(where: { $0.serves == it.id }) { return own }
+        // One whose item is gone from the plan is nobody's again.
+        let free = here.filter { s in s.serves == nil || !items.contains { $0.id == s.serves } }
+        func far(_ s: KService, _ other: KItem) -> Double { other.wall == s.wall ? abs(s.offset - offset(of: other) - other.width / 2) : .infinity }
+        let without = items.filter { other in uses(other.kind, kind) && !here.contains { $0.serves == other.id } }
+        return free.filter { s in far(s, it) < 1500 && !without.contains { $0.id != it.id && far(s, $0) < far(s, it) } }
+            .min { far($0, it) < far($1, it) }
     }
 
     private func serviceTask(_ kind: KServiceKind, for it: KItem, _ level: KMeasureTask.Level, _ how: String) -> KMeasureTask? {
         guard let w = it.wall, w < wallCount else { return nil }
-        let s = service(kind, for: it), at = s?.wall ?? w
+        // A sink moved to another wall has left its pipes behind: they are asked for where it stands now.
+        let s = service(kind, for: it).flatMap { it.kind == .sink && $0.wall != w ? nil : $0 }, at = s?.wall ?? w
         func part(_ up: Bool) -> KMeasurePart {
-            KMeasurePart(what: s.map { .service($0.id, up: up) } ?? .newService(kind, it.id, up: up), label: up ? "Above the floor" : "From the left corner",
+            // One that is nobody's yet becomes this item's when it is measured for it.
+            KMeasurePart(what: s.flatMap { $0.serves == it.id ? .service($0.id, up: up) : nil } ?? .newService(kind, it.id, up: up), label: up ? "Above the floor" : "From the left corner",
                          now: s.map { up ? $0.height : $0.offset }, by: s.flatMap { measure(.service($0.id, up: up))?.by },
                          range: 0...(up ? max(ceiling, 2000) : max(wallLength(at), 500) + 300))
         }
@@ -238,8 +303,13 @@ extension KitchenPlan {
         }
         for it in made {
             let inFloor = floor.contains { $0.id == it.id }
-            let sizes = it.missingSizes.filter { !inFloor || ![.height, .depth, .sideDepth].contains($0) }
-            let all = KCornerSize.allCases.filter { which in sizes.contains(which) || (which == .curve && it.corner?.curved == true) }
+            // A usual size nobody confirmed is asked for too. Once given it stays in the list, ticked.
+            func own(_ sizes: [KCornerSize]) -> [KCornerSize] { sizes.filter { !inFloor || ![.height, .depth, .sideDepth].contains($0) } }
+            let sizes = own(it.missingSizes + usualSizes(it)), given = inFloor && it.corner == nil ? [] : own(it.given ?? [])
+            let all = KCornerSize.allCases.filter { which in
+                if it.corner == nil, [.sideAlong, .sideDepth, .curve].contains(which) { return false }
+                return sizes.contains(which) || given.contains(which) || (which == .curve && it.corner?.curved == true)
+            }
             guard !all.isEmpty else { continue }
             let w = (it.wall ?? 0) + 1, other = (cornerSide(it)?.wall ?? 0) + 1, most = cornerShape(it)?.largestRadius ?? 0
             let parts = all.map { which -> KMeasurePart in
@@ -274,9 +344,9 @@ extension KitchenPlan {
         }
         for o in openings where o.wall < wallCount && items.contains(where: { stretch(of: $0, on: o.wall) != nil }) {
             let over = made.contains { it in stretch(of: it, on: o.wall).map { $0.a < o.offset + o.width && $0.b > o.offset } ?? false }
-            let parts = KOpeningSide.allCases.filter { o.kind == .window || $0 != .sill }.map { side -> KMeasurePart in
+            let parts = openingParts(o).map { side, by -> KMeasurePart in
                 let now = side == .left ? o.offset : side == .width ? o.width : side == .sill ? o.sill : o.height
-                return KMeasurePart(what: .opening(o.id, side), label: side.label, now: now, by: measure(.opening(o.id, side))?.by ?? (o.scanned ? .scan : .hand), range: 0...10000)
+                return KMeasurePart(what: .opening(o.id, side), label: side.label, now: now, by: by, range: 0...10000)
             }
             out.append(KMeasureTask(id: "opening-\(o.id)", title: "\(o.kind.label) on wall \(o.wall + 1)",
                                     how: o.kind == .window ? "Its clear opening, and how high its sill is: the worktop and the tap have to fit under it." : "Its clear opening, frame included, so no cabinet stands in it.",
@@ -285,7 +355,7 @@ extension KitchenPlan {
         if items.contains(where: { ($0.kind == .hood || madeHere($0)) && $0.top > 1300 }) {
             out.append(KMeasureTask(id: "ceiling", title: "Height of the ceiling", how: "From the finished floor, where the tall or hung pieces go.",
                                     wall: nil, level: .cut, camera: .no,
-                                    parts: [KMeasurePart(what: .ceiling, label: "Floor to ceiling", now: ceiling, by: measure(.ceiling)?.by ?? (source == "scan" ? .scan : .hand), range: 1800...6000)]))
+                                    parts: [KMeasurePart(what: .ceiling, label: "Floor to ceiling", now: ceiling, by: measure(.ceiling)?.by ?? (source == "scan" ? .scan : nil), range: 1800...6000)]))
         }
         for it in items where it.wall != nil {
             switch it.kind {
@@ -312,13 +382,18 @@ extension KitchenPlan {
             if service(kind, for: it) == nil {
                 services.append(KService(kind: kind, wall: w, offset: offset(of: it) + it.width / 2, height: kind.usualHeight, serves: id))
             }
-            guard let s = service(kind, for: it) else { return }
+            guard let s = service(kind, for: it), let i = services.firstIndex(where: { $0.id == s.id }) else { return }
+            services[i].serves = id
+            if it.kind == .sink { services[i].wall = w }
             what = .service(s.id, up: up)
         }
+        // What the camera reads past the wall's end is its own error. A tape is right, and it is the drawn wall that is short.
+        var mm = mm
+        if case .service(let id, up: false) = what, !by.isExact, let s = services.first(where: { $0.id == id }) { mm = min(mm, wallLength(s.wall)) }
         if let old = measure(what), old.by.isExact, !by.isExact { return }
         switch what {
         case .wall, .square, .ceiling, .hole, .service, .opening:
-            measures = (measures ?? []).filter { $0.what != what } + [KTaken(what: what, mm: mm, by: by)]
+            measures = (measures ?? []).filter { !Self.isSame($0.what, what) } + [KTaken(what: what, mm: mm, by: by, of: ties(what))]
         default: break
         }
         switch what {
@@ -337,7 +412,7 @@ extension KitchenPlan {
             items[i].settle(which)
         case .service(let id, let up):
             guard let i = services.firstIndex(where: { $0.id == id }) else { return }
-            if up { services[i].height = mm } else { services[i].offset = min(mm, wallLength(services[i].wall)) }
+            if up { services[i].height = mm } else { services[i].offset = mm }
         case .opening(let id, let side):
             guard let i = openings.firstIndex(where: { $0.id == id }) else { return }
             switch side {
@@ -346,7 +421,7 @@ extension KitchenPlan {
             case .sill: openings[i].sill = mm
             case .height: openings[i].height = mm
             }
-            if KOpeningSide.allCases.allSatisfy({ measure(.opening(id, $0))?.by.isExact == true || ($0 == .sill && openings[i].kind != .window) }) { openings[i].scanned = false }
+            if isMeasured(opening: openings[i]) { openings[i].scanned = false }
         case .ceiling: ceiling = mm
         case .counterHeight: setFloorCabinets(height: mm)
         case .counterDepth: setFloorCabinets(depth: mm)
@@ -360,8 +435,9 @@ extension KitchenPlan {
         if let exact = all.filter({ $0.by.isExact }).map(\.mm).min() {
             setLength(wall: w, to: exact)
         } else if w >= typed.count || typed[w] == nil, let seen = all.map(\.mm).min() {
+            // Drawn to it, then let go again: where taped walls leave no room for it, it is the camera's that gives.
             setLength(wall: w, to: seen)
-            typed[w] = nil
+            clearLength(wall: w)
         }
     }
 
@@ -374,15 +450,17 @@ extension KitchenPlan {
 
     /// The angle two walls really meet at, in degrees, from the line between the 60 and 80 cm marks.
     func measuredCorner(_ a: Int, _ b: Int) -> Double? {
-        guard let m = measure(.square(a, b)) ?? measure(.square(b, a)) else { return nil }
+        guard let m = measure(.square(a, b)) else { return nil }
         let c = (600.0 * 600 + 800 * 800 - m.mm * m.mm) / (2 * 600 * 800)
         return acos(max(-1, min(1, c))) * 180 / Double.pi
     }
 
-    /// How far a corner that is not square leaves the end of a run of `length` from where a square one would have it. nil when square enough.
+    /// How far a corner that is not square leaves the end of a run of `length` from where a square one would have it. nil under 1 cm,
+    /// which a filler strip takes up.
     func outOfSquare(_ a: Int, _ b: Int, over length: Double) -> (degrees: Double, off: Double)? {
-        guard let angle = measuredCorner(a, b), abs(angle - 90) >= 0.4 else { return nil }
-        return (angle, abs(sin((angle - 90) * Double.pi / 180)) * length)
+        guard let angle = measuredCorner(a, b) else { return nil }
+        let off = abs(sin((angle - 90) * Double.pi / 180)) * length
+        return off >= 10 ? (angle, off) : nil
     }
 
     /// What is wrong with what was measured: a corner out of square, a leaning wall, a pipe where a board goes.
@@ -392,7 +470,12 @@ extension KitchenPlan {
             if let w = it.wall, let side = cornerSide(it), let skew = outOfSquare(w, side.wall, over: max(it.width, it.corner?.length ?? 0)) {
                 out.append(("Walls \(w + 1) and \(side.wall + 1) meet at \(String(format: "%.1f", skew.degrees))°, not square: \(cmText(skew.off)) off at the end of \(it.title). The workshop has to fit it to the walls.", [it.id]))
             }
-            guard it.kind == .sink, let c = cabinet(it), it.corner == nil, let w = it.wall else { continue }
+            guard it.kind == .sink, let w = it.wall else { continue }
+            for kind in [KServiceKind.water, .drain] {
+                guard let s = service(kind, for: it), s.wall != w else { continue }
+                out.append(("The \(kind.label.lowercased()) for \(it.title) was measured on wall \(s.wall + 1), and it stands on wall \(w + 1). Measure it again where it is now.", [it.id]))
+            }
+            guard let c = cabinet(it), it.corner == nil else { continue }
             for kind in [KServiceKind.water, .drain] {
                 guard let s = service(kind, for: it), s.wall == w, measure(.service(s.id, up: false)) != nil, measure(.service(s.id, up: true)) != nil else { continue }
                 let x = s.offset - it.offset, name = kind.label.lowercased()
@@ -429,7 +512,7 @@ extension KitchenPlan {
                 for p in parts {
                     guard case .wall(_, let level) = p.what else { continue }
                     let at = level == .floor ? "al piso" : level == .counter ? "a 90 cm" : "a 2 m"
-                    out.append(Origin(es: "Pared \(w + 1), largo \(at)", value: "\(tallerCm(p.now ?? 0)) cm", by: p.by))
+                    out.append(Origin(es: "Pared \(w + 1), largo \(at)", value: p.now.map { "\(tallerCm($0)) cm" } ?? "por medir", by: p.by))
                 }
             }
         }
@@ -440,17 +523,15 @@ extension KitchenPlan {
         for s in services.sorted(by: { ($0.wall, $0.offset) < ($1.wall, $1.offset) }) where s.wall < wallCount {
             let a = measure(.service(s.id, up: false))?.by, b = measure(.service(s.id, up: true))?.by
             out.append(Origin(es: "\(s.kind.nombre), pared \(s.wall + 1)", value: "\(tallerCm(s.offset)) cm de la esquina izquierda, \(tallerCm(s.height)) cm del piso",
-                              by: a == b ? a : [a, b].contains(.camera) ? .camera : nil))
+                              by: worst([a, b])))
         }
         for o in openings where o.wall < wallCount {
-            let all = KOpeningSide.allCases.filter { o.kind == .window || $0 != .sill }.map { measure(.opening(o.id, $0))?.by ?? (o.scanned ? .scan : .hand) }
-            let worst = all.contains(.scan) ? KMeasuredBy.scan : all.contains(.camera) ? .camera : all.first ?? .hand
             let name = o.kind == .window ? "Ventana" : o.kind == .door ? "Puerta" : "Paso"
-            out.append(Origin(es: "\(name), pared \(o.wall + 1)", value: "\(tallerCm(o.width)) × \(tallerCm(o.height)) cm, a \(tallerCm(o.offset)) de la esquina izquierda" + (o.sill > 0 ? " y \(tallerCm(o.sill)) del piso" : ""), by: worst))
+            out.append(Origin(es: "\(name), pared \(o.wall + 1)", value: "\(tallerCm(o.width)) × \(tallerCm(o.height)) cm, a \(tallerCm(o.offset)) de la esquina izquierda" + (o.sill > 0 ? " y \(tallerCm(o.sill)) del piso" : ""), by: worst(openingParts(o).map(\.by))))
         }
         for it in items where madeHere(it) && it.kind.isSetIntoCabinet {
             guard let a = measure(.hole(it.id, across: true)), let b = measure(.hole(it.id, across: false)) else { continue }
-            out.append(Origin(es: "Hueco de la cubierta para \(it.title)", value: "\(tallerCm(a.mm)) × \(tallerCm(b.mm)) cm", by: a.by == b.by ? a.by : .hand))
+            out.append(Origin(es: "Hueco de la cubierta para \(it.title)", value: "\(tallerCm(a.mm)) × \(tallerCm(b.mm)) cm", by: worst([a.by, b.by])))
         }
         return out
     }

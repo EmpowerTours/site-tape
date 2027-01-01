@@ -118,6 +118,7 @@ struct MeasureStep: View {
         guard !text.isEmpty else { return nil }
         guard let mm = value(p) else { return ("That is not a length. Write 283.9, or 2.839 m.", true) }
         if !p.range.contains(mm) { return ("\(cmText(mm)) can't be right here. It is between \(cmText(p.range.lowerBound)) and \(cmText(p.range.upperBound)).", true) }
+        if mm < 30, p.range.lowerBound < 30, !text.contains(where: \.isLetter) { return ("That is \(cmText(mm)). For metres write the m too, as in 1.512 m.", false) }
         if let now = p.now, let by = p.by, !by.isExact, abs(now - mm) > 100 { return ("That is \(cmText(abs(now - mm))) from what the \(by.label) saw. Worth measuring once more.", false) }
         return nil
     }
@@ -128,7 +129,8 @@ struct MeasureStep: View {
             Form {
                 Section {
                     Text(t.title).font(.title3.weight(.semibold))
-                    MeasureDiagram(plan: plan, task: t).frame(height: 230).listRowInsets(EdgeInsets())
+                    // What stands free has no wall to be drawn on.
+                    if t.wall != nil || t.id == "ceiling" { MeasureDiagram(plan: plan, task: t).frame(height: 230).listRowInsets(EdgeInsets()) }
                     Text(t.how).font(.subheadline)
                 }
                 Section {
@@ -137,7 +139,7 @@ struct MeasureStep: View {
                             LabeledContent(p.label) {
                                 HStack(spacing: 4) {
                                     TextField(p.now.map { NumberField.show($0 / 10) } ?? "0", text: Binding(get: { typed[p.label] ?? "" }, set: { typed[p.label] = $0 }))
-                                        .keyboardType(.decimalPad).multilineTextAlignment(.trailing).frame(maxWidth: 110)
+                                        .keyboardType(.numbersAndPunctuation).autocorrectionDisabled().textInputAutocapitalization(.never).multilineTextAlignment(.trailing).frame(maxWidth: 110)
                                     Text("cm").foregroundStyle(.secondary)
                                 }
                             }
@@ -174,7 +176,7 @@ struct MeasureStep: View {
             }
             .navigationTitle("Measure")
             .navigationBarTitleDisplayMode(.inline)
-            .fullScreenCover(item: $camera) { w in CameraWallScreen(plan: $plan, wall: w.id) }
+            .fullScreenCover(item: $camera) { w in CameraWallScreen(plan: $plan, wall: w.id, forLength: t.id.hasPrefix("wall-")) }
         } else {
             Text("This is no longer in the room.").foregroundStyle(.secondary)
         }
@@ -193,11 +195,18 @@ struct MeasureStep: View {
 
     private func save(_ t: KMeasureTask) {
         let by = t.id.hasPrefix("counter") || t.id.hasPrefix("sizes") ? KMeasuredBy.hand : with
+        let planned = next(after: t)?.id
         for p in t.parts { if let mm = value(p) { plan.record(p.what, mm, by: by) } }
         typed = [:]
         UINotificationFeedbackGenerator().notificationOccurred(.success)
-        guard plan.measureTasks.first(where: { $0.id == t.id })?.isDone == true else { return }
-        if let after = next(after: t) { go(after) } else { dismiss() }
+        let all = plan.measureTasks
+        if let now = all.first(where: { $0.id == t.id }) {
+            guard now.isDone else { return }
+            if let after = next(after: now) { go(after) } else { dismiss() }
+        } else if let after = all.first(where: { $0.id == planned && !$0.isDone }) ?? all.first(where: { !$0.isDone }) {
+            // Its last size is given, and it is off the list.
+            go(after)
+        } else { dismiss() }
     }
 }
 
@@ -232,6 +241,7 @@ private struct MeasureDiagram: View {
         for o in plan.openings where o.wall == w { top = max(top, o.sill + o.height) }
         for part in task.parts {
             if case .wall(_, let level) = part.what { top = max(top, level.height) }
+            if case .newService(_, _, let up) = part.what, up { top = max(top, part.now ?? 0) }
             if case .service(_, let up) = part.what, up { top = max(top, part.now ?? 0) }
         }
         p.ceiling = min(plan.ceiling, top + 200)
@@ -330,6 +340,8 @@ private struct MeasureDiagram: View {
     @Published var trouble: String?
     /// Where something was taken, to mark it in the view.
     @Published var taken: [SIMD3<Float>] = []
+    /// Counts the times the phone lost its place altogether, as after a call: what was taken before no longer lines up.
+    @Published var breaks = 0
     private var steady = KSteady()
     private(set) var eye = SIMD3<Double>(0, 0, 0)
 
@@ -351,13 +363,26 @@ private struct MeasureDiagram: View {
 
     func middle() -> SIMD3<Double>? { steady.middle() }
     func clear() { steady = KSteady(); isSteady = false }
+
+    /// Back to the wall's first corner.
+    func restart() {
+        wall = nil
+        first = nil
+        reading = nil
+        taken = []
+        clear()
+    }
 }
 
 struct CameraWallScreen: View {
     @Binding var plan: KitchenPlan
     let wall: Int
+    /// Opened to read the wall's own length.
+    var forLength = false
     @Environment(\.dismiss) private var dismiss
     @StateObject private var sight = WallSight()
+    /// The phone lost its place while the readings were being looked over: they stand, and nothing can be added to them.
+    @State private var isOver = false
     @State private var targets: [Target] = []
     @State private var at = 0
     @State private var note: String?
@@ -415,6 +440,18 @@ struct CameraWallScreen: View {
         }
         .preferredColorScheme(.dark)
         .onAppear(perform: gather)
+        .onChange(of: sight.breaks) { _, _ in
+            if reviewing { isOver = true } else { restart() }
+        }
+    }
+
+    /// From the first corner again, with nothing taken.
+    private func restart() {
+        sight.restart()
+        for i in targets.indices { targets[i].spot = nil }
+        at = 0
+        isOver = false
+        note = "The camera was interrupted, so this wall starts again: point at its bottom LEFT corner."
     }
 
     private func finish() {
@@ -445,7 +482,7 @@ struct CameraWallScreen: View {
             Button { take() } label: {
                 Text(sight.isSteady ? "Take it" : "Hold still…").fontWeight(.semibold).frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent).tint(.teal).controlSize(.large).disabled(!sight.isSteady)
+            .buttonStyle(.borderedProminent).tint(.teal).controlSize(.large).disabled(!sight.isSteady || sight.trouble != nil)
             HStack {
                 Button("Back") { back() }.disabled(sight.first == nil && sight.wall == nil)
                 Spacer()
@@ -461,6 +498,7 @@ struct CameraWallScreen: View {
 
     private func gather() {
         guard targets.isEmpty else { return }
+        defer { if forLength || targets.isEmpty { useLength = true } }
         for t in plan.measureTasks where t.wall == wall && t.camera == .wall && !t.isDone {
             if t.id.hasPrefix("service"), t.parts.count == 2 {
                 targets.append(Target(title: t.title, ask: "\(t.title): point at its middle.", kind: .point(along: t.parts[0].what, up: t.parts[1].what)))
@@ -505,7 +543,9 @@ struct CameraWallScreen: View {
         // A window's or door's two corners go together.
         switch targets[at].kind {
         case .lowCorner, .newLow: at += 2
-        case .highCorner, .newHigh: targets[at - 1].spot = nil; at += 1
+        case .highCorner, .newHigh:
+            if targets[at - 1].spot != nil { targets[at - 1].spot = nil; if !sight.taken.isEmpty { sight.taken.removeLast() } }
+            at += 1
         default: at += 1
         }
         at = min(at, targets.count)
@@ -514,8 +554,14 @@ struct CameraWallScreen: View {
 
     private func back() {
         note = nil
+        if isOver { restart(); return }
         if sight.wall != nil, at > 0 {
             at -= 1
+            // A window's second corner means nothing without its first.
+            switch targets[at].kind {
+            case .highCorner, .newHigh: if at > 0, targets[at - 1].spot == nil { at -= 1 }
+            default: break
+            }
             if targets[at].spot != nil { targets[at].spot = nil; if !sight.taken.isEmpty { sight.taken.removeLast() } }
         } else if sight.wall != nil {
             sight.wall = nil
@@ -577,6 +623,7 @@ struct CameraWallScreen: View {
                     ForEach(KServiceKind.allCases) { kind in Button(kind.label) { more(kind) } }
                     Button("Window") { moreWindow() }
                 } label: { Label("Point at something else", systemImage: "plus") }
+                .disabled(isOver)
                 Spacer()
                 Button("Back") { back() }
             }
@@ -590,10 +637,11 @@ struct CameraWallScreen: View {
 
     private func use() {
         var p = plan
-        let k = stretch, long = p.wallLength(wall)
+        let k = stretch
+        if useLength, taped == nil, let seen = sight.wall { p.record(.wall(wall, .floor), KSeenWall.rounded(seen.length), by: .camera) }
+        let long = p.wallLength(wall)
         func along(_ x: Double) -> Double { KSeenWall.rounded(min(max(x * k, 0), long)) }
         func up(_ y: Double) -> Double { KSeenWall.rounded(max(y, 0)) }
-        if useLength, let seen = sight.wall { p.record(.wall(wall, .floor), KSeenWall.rounded(seen.length), by: .camera) }
         for (i, t) in targets.enumerated() {
             guard let s = t.spot else { continue }
             switch t.kind {
@@ -726,7 +774,10 @@ private struct WallCamera: UIViewRepresentable {
 
         nonisolated func sessionWasInterrupted(_ session: ARSession) {
             // After a pause what was taken may no longer line up.
-            Task { @MainActor in self.sight.trouble = "Paused. Start this wall again when it is back." }
+            Task { @MainActor in
+                self.sight.trouble = "Paused"
+                self.sight.breaks += 1
+            }
         }
     }
 }

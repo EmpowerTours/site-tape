@@ -505,7 +505,7 @@ private struct KitchenEditorBody: View {
         .alert("Ceiling height", isPresented: $showCeiling) {
             TextField("cm", text: $ceilingText).keyboardType(.decimalPad)
             Button("Set") {
-                if let cm = NumberField.parse(ceilingText), cm >= 150 { plan.ceiling = cm * 10 }
+                if let cm = NumberField.parse(ceilingText), cm >= 150 { plan.record(.ceiling, cm * 10, by: .hand) }
             }
             Button("Cancel", role: .cancel) {}
         }
