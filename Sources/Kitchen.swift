@@ -512,6 +512,8 @@ struct KService: Identifiable, Codable, Equatable {
     var wall: Int
     var offset: Double
     var height: Double
+    /// The item it was measured for.
+    var serves: UUID? = nil
 }
 
 /// One wall as you face it from inside the room.
@@ -565,6 +567,8 @@ struct KitchenPlan: Identifiable, Codable, Equatable {
     /// Boards, toe kick, worktop and handles of the made-to-measure cabinets, when changed from the usual.
     /// Optional so rooms saved before this still load.
     var cabinets: KCabinetStyle? = nil
+    /// Numbers taken with a tape, a laser or the camera, and which. Optional so rooms saved before this still load.
+    var measures: [KTaken]? = nil
 
     /// How far a niche is drawn out from its wall on the plan: it is recessed, so only a thin strip.
     static let nichePlanDepth = 30.0
@@ -1766,6 +1770,9 @@ extension KitchenPlan {
             if !items.contains(where: { $0.kind == .fridge }) { missing.append("fridge") }
             add(.note, "No work triangle yet: add a \(missing.joined(separator: ", ")).")
         }
+
+        // What a tape found: a corner out of square, a leaning wall, a pipe behind a board.
+        for p in measuredProblems { add(.warning, p.text, p.items) }
 
         // Made-to-measure cabinets: doors that cannot open, fronts that do not line up, and gaps.
         for it in items {

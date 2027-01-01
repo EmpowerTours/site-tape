@@ -350,6 +350,7 @@ private struct KitchenEditorBody: View {
     @State private var showCatalog = false
     @State private var showOwn = false
     @State private var showWorkshop = false
+    @State private var showMeasure = false
     @State private var showShare = false
     @State private var exportError: String?
 
@@ -380,6 +381,7 @@ private struct KitchenEditorBody: View {
             if tab == .plan {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
+                        Button { showMeasure = true } label: { Label("Measure", systemImage: "ruler") }
                         Button { showDrawing = true } label: { Label("Add a drawing", systemImage: "doc.viewfinder") }
                         Button { showOwn = true } label: { Label("Something I own", systemImage: "camera.viewfinder") }
                         Button { showArrange = true } label: { Label("Generate a design", systemImage: "wand.and.stars") }
@@ -478,11 +480,15 @@ private struct KitchenEditorBody: View {
         .sheet(isPresented: $showOwn) {
             OwnProductScreen(plan: plan, target: pickedItem) { found, place in useOwn(found, place) }
         }
+        .sheet(isPresented: $showMeasure) { MeasureScreen(plan: $plan) }
         .sheet(isPresented: $showWorkshop) { WorkshopScreen(plan: $plan) }
         .alert("Wall \(currentWall + 1) length", isPresented: $showLength) {
             TextField("cm", text: $lengthText).keyboardType(.decimalPad)
             Button("Set") {
-                if let cm = NumberField.parse(lengthText), cm >= 1 { plan.setLength(wall: currentWall, to: cm * 10) }
+                if let cm = NumberField.parse(lengthText), cm >= 1 {
+                    plan.forgetLevels(wall: currentWall)
+                    plan.setLength(wall: currentWall, to: cm * 10)
+                }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
@@ -499,7 +505,7 @@ private struct KitchenEditorBody: View {
         .alert("Ceiling height", isPresented: $showCeiling) {
             TextField("cm", text: $ceilingText).keyboardType(.decimalPad)
             Button("Set") {
-                if let cm = NumberField.parse(ceilingText), cm >= 150 { plan.ceiling = cm * 10 }
+                if let cm = NumberField.parse(ceilingText), cm >= 150 { plan.record(.ceiling, cm * 10, by: .hand) }
             }
             Button("Cancel", role: .cancel) {}
         }
@@ -542,6 +548,7 @@ private struct KitchenEditorBody: View {
             Divider()
             Button { showArrange = true } label: { Label("Generate a design for me", systemImage: "wand.and.stars") }
             Button { showOwn = true } label: { Label("Something I own, from a photo", systemImage: "camera.viewfinder") }
+            Button { showMeasure = true } label: { Label("Measure what is missing", systemImage: "ruler") }
             Button { showWorkshop = true } label: { Label("Workshop sheet and finding a workshop", systemImage: "hammer") }
             Button { showRender = true } label: { Label("Render this room to scale", systemImage: "photo.artframe") }
             Button { showTiles = true } label: { Label("Floor and wall tiles", systemImage: "square.grid.3x3") }
@@ -1079,6 +1086,12 @@ private struct KitchenEditorBody: View {
                 Section {
                     Label(plan.items.isEmpty ? "Nothing placed yet." : "No problems found.", systemImage: "checkmark.circle")
                         .foregroundStyle(plan.items.isEmpty ? Color.secondary : Color.green)
+                }
+            }
+            let left = plan.measureTasks.filter { $0.level == .cut && !$0.isDone }.count
+            if left > 0 {
+                Section {
+                    Button { showMeasure = true } label: { Label("\(left) \(left == 1 ? "thing" : "things") to measure before anybody cuts", systemImage: "ruler") }
                 }
             }
             let narrow = plan.items.filter { plan.neededWidth($0) != nil }
@@ -1670,10 +1683,10 @@ private struct OpeningSheet: View {
                         }
                     }
                     Section {
-                        NumberField(label: "From the left corner", value: o.offset)
-                        NumberField(label: "Width", value: o.width)
-                        NumberField(label: "Bottom above floor", value: o.sill)
-                        NumberField(label: "Height", value: o.height)
+                        NumberField(label: "From the left corner", value: Binding(get: { o.wrappedValue.offset }, set: { plan.record(.opening(id, .left), $0, by: .hand) }))
+                        NumberField(label: "Width", value: Binding(get: { o.wrappedValue.width }, set: { plan.record(.opening(id, .width), $0, by: .hand) }))
+                        NumberField(label: "Bottom above floor", value: Binding(get: { o.wrappedValue.sill }, set: { plan.record(.opening(id, .sill), $0, by: .hand) }))
+                        NumberField(label: "Height", value: Binding(get: { o.wrappedValue.height }, set: { plan.record(.opening(id, .height), $0, by: .hand) }))
                     } footer: {
                         Text(o.wrappedValue.scanned
                              ? "From the room scan, good to a few cm. Measure it: a window sill decides what fits under it."
@@ -1737,8 +1750,9 @@ private struct ServiceSheet: View {
                         }
                     }
                     Section {
-                        NumberField(label: "From the left corner", value: s.offset)
-                        NumberField(label: "Above the floor", value: s.height)
+                        NumberField(label: "From the left corner", value: Binding(get: { s.wrappedValue.offset }, set: { plan.record(.service(id, up: false), $0, by: .hand) }))
+                        NumberField(label: "Above the floor", value: Binding(get: { s.wrappedValue.height }, set: { plan.record(.service(id, up: true), $0, by: .hand) }))
+                        if let by = plan.measure(.service(id, up: false))?.by { LabeledContent("Measured with", value: by.label) }
                     } footer: {
                         Text("Mark where the pipe, gas tap or outlet really is, measured on the wall.")
                     }
