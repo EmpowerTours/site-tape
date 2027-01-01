@@ -190,9 +190,10 @@ enum WorkshopSheet {
             g.fill(r)
             g.stroke(r)
             let name = o.kind == .window ? "Ventana" : (o.kind == .door ? "Puerta" : "Paso")
-            write("\(name) \(cm(o.width)) × \(cm(o.height))", at: CGPoint(x: r.midX, y: r.midY), size: 7, colour: .gray, centred: true)
+            let sure = plan.isMeasured(opening: o)
+            write("\(name) \(cm(o.width)) × \(cm(o.height))" + (sure ? "" : ", confirmar"), at: CGPoint(x: r.midX, y: r.midY), size: 7, colour: sure ? .gray : .red, centred: true)
             if o.sill > 0 {
-                write("a \(cm(o.sill)) del piso", at: CGPoint(x: r.midX, y: r.midY + 9), size: 6, colour: .gray, centred: true)
+                write("a \(cm(o.sill)) del piso", at: CGPoint(x: r.midX, y: r.midY + 9), size: 6, colour: sure ? .gray : .red, centred: true)
             }
         }
 

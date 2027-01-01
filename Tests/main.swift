@@ -2073,7 +2073,7 @@ do {
     expect("grow: not into a fridge on the next wall: \(round?.offer ?? "none")", round != nil && round?.plan == nil, true)
     // With room at its left it goes there, and nothing overlaps.
     let other = bRoom([atEnd, tall]).widening(atEnd.id)
-    expect("grow: it goes the other way when it can", other?.cabinet.to == 900 && other?.plan?.issues().contains { $0.level == .error } == false, true)
+    expect("grow: it goes the other way when it can", other?.cabinet.to == 900 && other?.plan.map { p in !p.overlap(p.items[0], p.items[1]) && p.items[0].offset + p.items[0].width <= 2350.01 } == true, true)
     // An island in front of the free wall.
     var island = KItem(kind: .island, wall: nil)
     island.width = 600; island.depth = 600; island.centre = kp(2700, 500)
@@ -2160,6 +2160,73 @@ do {
     expect("floor cabinets: a room without any says so", bRoom(high).hasFloorCabinets, false)
     var past = KCabinetStyle(); past.kickHeight = 300
     expect("style: what is past the limit is said: \(past.limited)", past.limited == ["Toe kick height: the sheet uses 25 cm, not 30 cm. That is the most it can be."] && KCabinetStyle().limited.isEmpty, true)
+}
+
+// What was measured holds for what it was measured on, and for nothing else.
+do {
+    func has(_ p: KitchenPlan, _ id: String) -> KMeasureTask? { p.measureTasks.first { $0.id == id } }
+    var sink = bWideSink(1200, 900)
+    sink.own?.model = "A"
+    var plan = bRoom([sink])
+    plan.record(.hole(sink.id, across: true), 820, by: .tape); plan.record(.hole(sink.id, across: false), 480, by: .tape)
+    expect("taken: a hole is that sink's", has(plan, "hole-\(sink.id)")?.isDone == true, true)
+    var other = plan; other.items[0].own?.model = "B"; other.items[0].own?.widthMM = 780
+    expect("taken: another sink in its place has none yet", has(other, "hole-\(sink.id)")?.isDone == false && other.beforeCutting.contains { $0.es.contains("plantilla") }
+           && other.worktopDrawing?.notes.contains { $0.text.contains("POR MEDIR") } == true, true)
+
+    // A tape is right where the wall is drawn too short.
+    plan.record(.newService(.drain, sink.id, up: false), 3040, by: .tape); plan.record(.newService(.drain, sink.id, up: true), 400, by: .laser)
+    expect("taken: a taped pipe is never cut down to the drawn wall", plan.services.first?.offset == 3040 && plan.origins.contains { $0.es.contains("Desagüe") && $0.value.hasPrefix("304 cm") && $0.by?.isExact == true }, true)
+    plan.record(.newService(.drain, sink.id, up: false), 1600, by: .tape)
+    guard let drain = plan.services.first?.id else { print("FAIL taken: no drain"); exit(1) }
+    var turned = plan; turned.services[0].wall = 2
+    expect("taken: on another wall nobody measured it", turned.measure(.service(drain, up: false)) == nil && turned.origins.contains { $0.es.contains("Desagüe") && $0.by == nil }, true)
+    var moved = plan; moved.items[0].wall = 2
+    expect("taken: a sink moved to another wall has to have its drain measured there", has(moved, "service-drain-\(sink.id)")?.isDone == false && moved.issues().contains { $0.text.contains("was measured on wall 1") }
+           && moved.beforeCutting.contains { $0.es.contains("se midió en la pared 1") }, true)
+    moved.record(.newService(.drain, sink.id, up: false), 900, by: .tape); moved.record(.newService(.drain, sink.id, up: true), 400, by: .tape)
+    expect("taken: and then it has one drain, there", moved.services.count == 1 && moved.services[0].wall == 2 && has(moved, "service-drain-\(sink.id)")?.isDone == true, true)
+    // Deleted and put back: its pipes are found again, not asked for twice.
+    var back = plan; var fresh = sink; fresh.id = UUID(); back.items = [fresh]
+    expect("taken: a new sink in the same place finds the pipes", back.service(.drain, for: fresh)?.id == drain, true)
+
+    // One outlet for three: it is the nearest one's, and the others get their own.
+    let stove = kitem(.stove, wall: 0, at: 0, width: 760), fridge = kitem(.fridge, wall: 0, at: 900, width: 900)
+    var plugs = bRoom([stove, fridge])
+    plugs.services = [KService(kind: .outlet, wall: 0, offset: 500, height: 300)]
+    plugs.record(.newService(.outlet, fridge.id, up: false), 1400, by: .camera); plugs.record(.newService(.outlet, fridge.id, up: true), 1100, by: .camera)
+    plugs.record(.newService(.outlet, stove.id, up: false), 420, by: .camera); plugs.record(.newService(.outlet, stove.id, up: true), 300, by: .camera)
+    expect("taken: one outlet never stands for two things \(plugs.services.map(\.offset))", plugs.services.count == 2 && plugs.service(.outlet, for: stove)?.offset == 420 && plugs.service(.outlet, for: fridge)?.offset == 1400, true)
+
+    // Usual sizes of a window, a door or a ceiling are nobody's measurements.
+    var base = kitem(.base, wall: 0, at: 900, width: 900); base.settle(.along)
+    let window = KOpening(kind: .window, wall: 0, offset: 1000, width: 1000, sill: 1000, height: 1000)
+    var room = bRoom([base, kitem(.tall, wall: 0, at: 0, width: 600)], [window])
+    expect("taken: a usual window is not a typed one", has(room, "opening-\(window.id)")?.isDone == false && room.beforeCutting.contains { $0.es.contains("la ventana") } && room.origins.contains { $0.es.hasPrefix("Ventana") && $0.by == nil }, true)
+    for (side, mm) in [(KOpeningSide.left, 1000.0), (.width, 1000), (.sill, 1000), (.height, 1000)] { room.record(.opening(window.id, side), mm, by: .tape) }
+    expect("taken: the same numbers from a tape are", has(room, "opening-\(window.id)")?.isDone == true && !room.beforeCutting.contains { $0.es.contains("la ventana") }, true)
+    room.openings[0].offset = 1200
+    expect("taken: until it is moved", has(room, "opening-\(window.id)")?.isDone == true, false)
+    expect("taken: a ceiling nobody gave is asked for", has(room, "ceiling")?.isDone == false && room.beforeCutting.contains { $0.es.contains("techo") }, true)
+    room.record(.ceiling, 2430, by: .laser)
+    expect("taken: and then it is known", has(room, "ceiling")?.isDone == true && !room.beforeCutting.contains { $0.es.contains("techo") }, true)
+    let tall = room.items[1]
+    expect("taken: a tall cabinet's usual sizes are asked for", has(room, "sizes-\(tall.id)")?.parts.filter { !$0.isDone }.map(\.what) == [.size(tall.id, .depth), .size(tall.id, .height)], true)
+    room.record(.size(tall.id, .depth), 580, by: .hand); room.record(.size(tall.id, .height), 2100, by: .hand)
+    expect("taken: and stay on the list, done", has(room, "sizes-\(tall.id)")?.isDone == true && !room.beforeCutting.contains { $0.es.contains("usual sin confirmar") && $0.es.contains(tall.title) }, true)
+
+    // The camera's length of a wall gives way to taped ones.
+    var closed = bRoom([base]); closed.typed = [nil, 2400, 3000, 2400]
+    closed.record(.wall(0, .floor), 3060, by: .camera)
+    expect("taken: a camera length never bends taped walls, closed to \(closed.closureGap)", closed.closureGap < 1 && (closed.typed.first ?? nil) == nil, true)
+
+    // A quarter of a degree is nothing on a short run, and 18 mm on a long one.
+    plan.record(.square(0, 1), 1003, by: .tape)
+    expect("taken: a corner is judged by what it does at the end", plan.outOfSquare(0, 1, over: 2839).map { $0.off > 15 && $0.off < 20 } == true && plan.outOfSquare(1, 0, over: 700) == nil, true)
+    // One height taped says nothing about the other.
+    plan.source = "scan"; plan.typed = [nil, nil, nil, nil]
+    plan.record(.wall(0, .floor), 2990, by: .tape)
+    expect("taken: one height's tape is not the other's scan", has(plan, "wall-0")?.parts.last.map { $0.now == nil && $0.by == nil } ?? false, true)
 }
 
 if failures > 0 {

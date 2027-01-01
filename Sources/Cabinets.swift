@@ -1546,6 +1546,11 @@ extension KitchenPlan {
                     out.append(BeforeCutting(es: "\(it.title): dónde sale \(es) en la pared, a lo ancho y a lo alto", en: "\(it.title): where \(en) comes out of the wall, across and up."))
                     continue
                 }
+                if let w = it.wall, s.wall != w {
+                    out.append(BeforeCutting(es: "\(it.title): \(es) se midió en la pared \(s.wall + 1) y el mueble está en la pared \(w + 1). Medir dónde sale en la pared \(w + 1)",
+                                             en: "\(it.title): \(en) was measured on wall \(s.wall + 1), and the cabinet is on wall \(w + 1). Measure where it comes out of wall \(w + 1)."))
+                    continue
+                }
                 if measure(.service(s.id, up: false))?.by.isExact == true, measure(.service(s.id, up: true))?.by.isExact == true { continue }
                 out.append(BeforeCutting(es: "\(it.title): confirmar con cinta dónde sale \(es): en el plano a \(tallerCm(s.offset)) cm de la esquina izquierda y \(tallerCm(s.height)) cm del piso",
                                          en: "\(it.title): confirm with a tape where \(en) comes out. The plan has it \(cmText(s.offset)) from the left corner and \(cmText(s.height)) up."))
@@ -1556,11 +1561,15 @@ extension KitchenPlan {
                                          en: "\(it.title): the hole in the worktop, from its template or the sink itself; its cut-out size is not published."))
             }
         }
-        for o in openings where o.scanned || KOpeningSide.allCases.contains(where: { measure(.opening(o.id, $0))?.by == .camera }) {
+        for o in openings where !isMeasured(opening: o) {
             guard o.wall < wallCount, made.contains(where: { it in stretch(of: it, on: o.wall).map { $0.a < o.offset + o.width && $0.b > o.offset } ?? false }) else { continue }
             let es = o.kind == .window ? "la ventana" : o.kind == .door ? "la puerta" : "el paso"
             out.append(BeforeCutting(es: "Pared \(o.wall + 1): confirmar con cinta \(es)" + (o.sill > 0 ? ", en el plano a \(tallerCm(o.sill)) cm del piso" : ""),
                                      en: "Wall \(o.wall + 1): confirm the \(o.kind.label.lowercased()) with a tape" + (o.sill > 0 ? ". The plan has its bottom \(cmText(o.sill)) up." : ".")))
+        }
+        if made.contains(where: { $0.top > 1300 }), measure(.ceiling)?.by.isExact != true {
+            out.append(BeforeCutting(es: "Altura del techo donde van los muebles altos o colgados: en el plano \(tallerCm(ceiling)) cm, sin confirmar",
+                                     en: "The ceiling where the tall or hung cabinets go: the plan has \(cmText(ceiling)), which nobody has confirmed."))
         }
         return out
     }
