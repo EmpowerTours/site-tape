@@ -571,6 +571,8 @@ extension KCabinet {
     /// be 3 to 7 mm. nil when this board needs another plate, and for a hinge whose sheet was not read.
     static func cupCentre(half: Bool, style s: KCabinetStyle) -> Double? {
         let hinge = s.finish.hinge.value
+        // A shop's own brand gives no sizes: another maker's must not stand in for them.
+        guard s.finish.hingePart(half: half).plate != nil else { return nil }
         guard hinge == .soft || hinge == .plain || (hinge == .wide && !half) else { return nil }
         let covers = (half ? s.board / 2 : s.board) - s.gap / 2, edge = covers - (half ? 1.5 : 11)
         return hinge.edge.contains(edge) ? edge + 17.5 : nil
@@ -598,8 +600,17 @@ extension KCabinet {
     /// Hinges, slides, handles and shelf pins for the boards it has.
     mutating func addHardware(full: Int, half: Int, pins: Int, hinge: KHinge? = nil) {
         let f = style.finish, hinge = hinge ?? f.hinge.value
-        if full > 0 { hardware.append(KHardware(name: hinge.name(half: false), count: full)) }
-        if half > 0 { hardware.append(KHardware(name: hinge.name(half: true), count: half)) }
+        var plates = 0
+        for (half, count) in [(false, full), (true, half)] where count > 0 {
+            if f.hingeMaker.value == .handyHome, f.hingeMaker.value.has(hinge, half: half) {
+                hardware.append(KHardware(name: "Bisagra de cazoleta, recta (cubierta total), 110°, anunciada con cierre suave: Handy Home 3643, Home Depot SKU 248645", count: count,
+                                          note: "trae placa y 4 tornillos. Su fabricante no da barrenos: medirlos en la pieza y probar en un retazo"))
+            } else {
+                hardware.append(KHardware(name: hinge.name(half: half), count: count))
+                plates += count
+            }
+        }
+        if plates > 0 { hardware.append(KHardware(name: "Placa de montaje de 0 mm, cruciforme, con leva de altura: Blum \(KHingePart.plateModel) o equivalente", count: plates, note: "una por bisagra, con tornillos para aglomerado de 3.5 × 15 mm: 2 en la placa y 2 en la cazoleta")) }
         if f.handle.value == .none, !doors.isEmpty { hardware.append(KHardware(name: "Pulsador para abrir la puerta al empujar", count: doors.count, note: "va detrás de la puerta, del lado que abre")) }
         for inside in [false, true] {
             let fronts = panels.filter { $0.role == (inside ? .innerFront : .drawerFront) }
@@ -1162,6 +1173,7 @@ extension KCabinet {
             }
             if let face = face(of: p, open: open) {
                 out += front(p, face, tint) + handle(of: p, face)
+                if open > 0.3 { out += hinges(of: p, face) }
                 continue
             }
             var part = KPart(shape: .box(p.hi - p.lo, round: p.role.isFront ? 1.5 : 0), centre: (p.lo + p.hi) / 2, skin: skin)
@@ -1196,6 +1208,39 @@ extension KCabinet {
             return KFace(origin: start + out * (by * open * share(of: p)), along: along, out: out)
         case nil: return nil
         }
+    }
+
+    /// How high each of a door's hinges sits: 10 cm from its ends and evenly between, with the second of two doors on one
+    /// division 3.2 cm higher.
+    func hingeHeights(_ p: KPanel) -> [Double] {
+        guard p.role == .door, p.outline.isEmpty, case .swing(let at, _, _)? = p.move else { return [] }
+        let n = max(2, hingeCount(p)), from = min(100, (p.hi.y - p.lo.y) / 4), step = (p.hi.y - p.lo.y - 2 * from) / Double(n - 1)
+        let first = doors.firstIndex { d in
+            if case .swing(let h, _, _)? = d.move, d.outline.isEmpty { return simd_distance(h, at) < 2 * KCabinetStyle().board }
+            return false
+        }
+        let second = first.map { doors[$0].lo != p.lo || doors[$0].hi != p.hi } ?? false
+        return (0..<n).map { p.lo.y + from + step * Double($0) + (second ? 32 : 0) }
+    }
+
+    /// The hinges behind a door that stands open: cup and flange on its back, plate and arm on the cabinet's side.
+    private func hinges(of p: KPanel, _ face: KFace) -> [KPart] {
+        guard case .swing(let at, let along, let way)? = p.move, p.outline.isEmpty else { return [] }
+        let half = p.note.contains("media"), t = p.thick, steel = KMetal.steel.tint, dark = KTint(SIMD3(0.40, 0.42, 0.44), .metal)
+        let covers = (half ? style.board / 2 : style.board) - style.gap / 2, cup = KCabinet.cupCentre(half: half, style: style) ?? 21.5
+        let shut = KFace(origin: at, along: along, out: way), wide = style.finish.hinge.value == .wide
+        var out: [KPart] = []
+        for y in hingeHeights(p) {
+            out.append(face.solid((cup - 4, cup + 18), (y - 28.5, y + 28.5), (-t - 2, -t), .chrome, round: 1, tint: steel))
+            out.append(face.solid((cup - 15, cup + 13), (y - 13, y + 13), (-t - 2.6, -t), .chrome, round: 1, tint: dark))
+            out.append(shut.solid((covers, covers + 4), (y - 28, y + 28), (-t - 1.5 - 47, -t - 1.5 - 27), .chrome, round: 1, tint: steel))
+            let thick = half ? 24.0 : wide ? 30 : 16
+            out.append(shut.solid((covers + 3, covers + thick), (y - 9, y + 9), (-t - 1.5 - 65, -t - 3), .chrome, round: 2, tint: steel))
+            // The links between the arm's nose and the cup, wherever the door stands.
+            let a = shut.at(covers + thick - 6, -t - 5), b = face.at(cup, -t + 3), run = b - a, long = simd_length(run)
+            if long > 4 { out.append(KFace(origin: a, along: run / long, out: P2(-run.y, run.x) / long).solid((0, long), (y - 6, y + 6), (-2.5, 2.5), .chrome, tint: dark)) }
+        }
+        return out
     }
 
     /// The pieces of a front as they are seen: a plain board, a frame with its panel set back, grooves, or a glass.
@@ -2044,7 +2089,7 @@ extension KitchenPlan {
     var cabinetDefaults: [String] {
         let s = cabinetStyle.safe, f = s.finish, hinge = f.hinge.value
         func cup(_ half: Bool) -> String {
-            guard let mm = KCabinet.cupCentre(half: half, style: s) else { return "lo que pida su hoja con este tablero" }
+            guard let mm = KCabinet.cupCentre(half: half, style: s) else { return f.hingeMaker.value == .blum ? "lo que pida su hoja con este tablero" : "lo que se mida en la bisagra comprada (su fabricante no lo publica)" }
             return mm == mm.rounded() ? "\(Int(mm)) mm" : String(format: "%.1f mm", mm)
         }
         let how = hinge == .plain ? "con resorte" : hinge == .push ? "sin resorte" : "cierre suave"
@@ -2063,8 +2108,8 @@ extension KitchenPlan {
                 "Respaldo: MDF de \(tallerCm(s.back)) cm sobrepuesto por atrás",
                 "Zoclo de \(tallerCm(s.kickHeight)) cm de alto, remetido \(tallerCm(s.kickRecess)) cm, sobre patas niveladoras",
                 "Cubierta de \(tallerCm(s.worktop)) cm de grueso que vuela \(tallerCm(s.overhang)) cm; " + (f.top.value?.nombre.lowercased() ?? "material por definir"),
-                "Bisagras recomendadas: de clip, cazoleta de 35 mm, \(hinge.opens)°, \(how). Recta (Blum \(hinge.model(half: false))) donde la puerta cubre todo el costado, semicurva (\(hinge.model(half: true))) donde dos puertas comparten una división. El taller puede poner otra equivalente",
-                "Barrenos para esas dos, con placa de 0 mm: cazoleta de \(depth) mm de fondo con el centro a \(cup(false)) del canto en la recta y a \(cup(true)) en la semicurva, tornillos a 45 mm entre sí y 9.5 mm más adentro, placa a 37 mm del frente del costado. Primera y última bisagra a 10 cm de los extremos de la puerta. Con otra bisagra, los de su propia hoja",
+                "Bisagras recomendadas: de clip, cazoleta de 35 mm, \(hinge.opens)°, \(how). Recta (\(f.hingePart(half: false).model)) donde la puerta cubre todo el costado, semicurva (\(f.hingePart(half: true).model)) donde dos puertas comparten una división. El taller puede poner otra equivalente",
+                "Barrenos para \(f.hingeMaker.value == .blum ? "esas dos" : "las Blum"), con placa de 0 mm (\(KHingePart.plateModel)): cazoleta de \(depth) mm de fondo con el centro a \(cup(false)) del canto en la recta y a \(cup(true)) en la semicurva, tornillos a 45 mm entre sí y 9.5 mm más adentro, placa a 37 mm del frente del costado. Primera y última bisagra a 10 cm de los extremos de la puerta. Con otra bisagra, los de su propia hoja",
                 handles,
                 "Las medidas de la lista de corte son de la pieza terminada, con su cubrecanto: descontar el grueso del canto al cortar"]
     }

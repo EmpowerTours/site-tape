@@ -637,6 +637,43 @@ enum WorkshopSheet {
                   at: CGPoint(x: 40, y: y), width: page.width - 80, size: 8.5, colour: .darkGray)
     }
 
+    /// A hinge or a handle with its drawings, sizes and steps.
+    private static func guidePage(_ guide: KGuide, _ plan: KitchenPlan, _ ctx: UIGraphicsPDFRendererContext) {
+        ctx.beginPage()
+        heading(guide.name.es, guide.about.es, plan: plan)
+        let g = ctx.cgContext, left: CGFloat = 40, across = (page.width - 80 - 24) / 3
+        // Three drawings in a row, two rows at most.
+        var y: CGFloat = 78
+        for start in stride(from: 0, to: guide.art.count, by: 3) {
+            var deepest = y
+            for (k, art) in guide.art[start..<min(start + 3, guide.art.count)].enumerated() {
+                let x = left + CGFloat(k) * (across + 12), high = ArtDrawer.height(art, width: across, most: 150)
+                write(art.title.es, at: CGPoint(x: x, y: y), size: 8.5, bold: true)
+                ArtDrawer.draw(art, in: CGRect(x: x, y: y + 14, width: across, height: high), size: 7, spanish: true, g)
+                var under = y + 16 + high
+                for line in art.key { under += paragraph(line.es, at: CGPoint(x: x, y: under), width: across, size: 7) }
+                deepest = max(deepest, under)
+            }
+            y = deepest + 8
+        }
+        // Sizes on the left, steps on the right.
+        let half = (page.width - 80 - 24) / 2
+        var a = y, b = y
+        write("Medidas", at: CGPoint(x: left, y: a), size: 9.5, bold: true)
+        a += 15
+        for s in guide.specs {
+            let one = paragraph(s.what.es, at: CGPoint(x: left, y: a), width: half * 0.48, size: 7.5, colour: .darkGray)
+            let two = paragraph(s.value?.es ?? "medir en la pieza: ______", at: CGPoint(x: left + half * 0.5, y: a), width: half * 0.5, size: 7.5, bold: true, colour: s.value == nil ? .red : .black)
+            a += max(one, two) + 2
+        }
+        write("Cómo se instala", at: CGPoint(x: left + half + 24, y: b), size: 9.5, bold: true)
+        b += 15
+        for (i, s) in guide.steps.enumerated() { b += paragraph("\(i + 1). \(s.es)", at: CGPoint(x: left + half + 24, y: b), width: half, size: 7.5) + 2 }
+        for s in guide.notes { b += paragraph(s.es, at: CGPoint(x: left + half + 24, y: b), width: half, size: 7.5, bold: true) + 2 }
+        var end = max(a, b) + 2
+        for s in guide.sources { end += paragraph(s.es, at: CGPoint(x: left, y: end), width: page.width - 80, size: 6.5, colour: .darkGray) }
+    }
+
     /// What has to be settled before cutting, and the usual values the sheet is drawn with.
     private static func beforePage(_ plan: KitchenPlan, _ ctx: UIGraphicsPDFRendererContext) {
         ctx.beginPage()
@@ -683,6 +720,7 @@ enum WorkshopSheet {
 
             if pieces.contains(where: { plan.cabinet($0.item) != nil }) { beforePage(plan, ctx) }
             if pieces.contains(where: { plan.cabinet($0.item) != nil }) { finishesPage(plan, pieces, ctx) }
+            for guide in plan.hingeGuides(pieces.map(\.item)) + plan.barGuides(pieces.map(\.item)) { guidePage(guide, plan, ctx) }
 
             for w in walls {
                 let f = plan.frame(w)
@@ -707,7 +745,9 @@ enum WorkshopSheet {
             if let worktop = plan.worktopDrawing {
                 ctx.beginPage()
                 heading("Cubierta" + (plan.roomFinishing.top.value.map { ": \($0.nombre.lowercased())" } ?? ""), "Vista desde arriba · grueso \(cm(plan.cabinetStyle.safe.worktop)) cm · en azul, el contorno de la pieza que se empotra: el hueco se corta con su plantilla", plan: plan)
-                draw(worktop, in: CGRect(x: 60, y: 74, width: page.width - 120, height: page.height - 130), size: 8, g)
+                let notes = plan.roomFinishing.top.value?.sheetNotes ?? []
+                draw(worktop, in: CGRect(x: 60, y: 74, width: page.width - 120, height: page.height - 130 - CGFloat(notes.count) * 13), size: 8, g)
+                for (i, line) in notes.enumerated() { write("• " + line, at: CGPoint(x: 60, y: page.height - 44 - CGFloat(notes.count - i) * 13), size: 8.5) }
             }
 
             // The list, on as many pages as it needs.

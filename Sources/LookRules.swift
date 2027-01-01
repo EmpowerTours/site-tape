@@ -47,8 +47,8 @@ struct KLookIdea: Equatable, Identifiable {
             look("parota", "Parota and concrete", "Parota y concreto", .wood, "Parota is a wood carpenters in Guerrero know well.") {
                 $0.frontMaterial = .parota; $0.frontTone = .parota; $0.door = .framed; $0.handle = .bar; $0.barHoles = 128; $0.metal = .black; $0.top = .concrete
             },
-            look("navy-brass", "Navy blue and brass", "Azul marino y latón", .colour, follows: false, "A strong colour below and white above it.") {
-                $0.frontMaterial = .lacquer; $0.frontTone = .navy; $0.door = .framed; $0.handle = .bar; $0.barHoles = 160; $0.metal = .brass; $0.top = .whiteQuartz
+            look("navy-brass", "Navy blue and brass", "Azul marino y latón", .colour, follows: false, "A strong colour below and marble above it. Marble marks with lemon and vinegar: white quartz looks close to it and does not.") {
+                $0.frontMaterial = .lacquer; $0.frontTone = .navy; $0.door = .framed; $0.handle = .bar; $0.barHoles = 160; $0.metal = .brass; $0.top = .whiteMarble
             },
             look("walnut-beige", "Walnut and beige stone", "Nogal y granito beige", .wood, "Brown next to beige stone is warm and does not show dust.") {
                 $0.frontMaterial = .melamine; $0.frontTone = .walnut; $0.door = .flat; $0.handle = .edge; $0.metal = .bronze; $0.top = .beigeGranite
@@ -226,6 +226,42 @@ extension KChoices {
     }
 }
 
+// MARK: what a change does to the sheet
+
+extension KitchenPlan {
+    /// What one choice changed of what is cut and drilled, said beside the choice. Empty when only the looks did.
+    func changes(since old: KitchenPlan) -> [String] {
+        var boards = 0, hinges = false, handles = false, plates = false
+        for it in madePieces {
+            guard let now = cabinet(it), let then = old.items.first(where: { $0.id == it.id }).flatMap({ old.cabinet($0) }) else { continue }
+            /// Colour alone cuts nothing differently.
+            func cuts(_ c: KCabinet) -> [String: Int] {
+                Dictionary(c.cutList.map { ("\($0.length)|\($0.width)|\($0.thick)|\($0.board)", $0.count) }, uniquingKeysWith: +)
+            }
+            let a = cuts(then), b = cuts(now)
+            boards += b.reduce(0) { $0 + max(0, $1.value - (a[$1.key] ?? 0)) }
+            guard !now.doors.isEmpty || !then.doors.isEmpty else { continue }
+            func drilled(_ c: KCabinet) -> [String] {
+                let f = c.style.finish
+                return [false, true].map { "\(KCabinet.cupCentre(half: $0, style: c.style) ?? -1)|\(f.hinge.value.cup)|\(f.hingePart(half: $0).plate ?? "")" }
+            }
+            if drilled(now) != drilled(then) { hinges = true }
+            if now.hardware.filter({ $0.name.hasPrefix("Bisagra") }) != then.hardware.filter({ $0.name.hasPrefix("Bisagra") }) { plates = true }
+            func grips(_ c: KCabinet) -> [String] { c.panels.map { p in c.grip(p).map { "\($0)" } ?? "" } }
+            if grips(now) != grips(then) { handles = true }
+        }
+        var out: [String] = []
+        if boards > 0 { out.append("The cut list changes: \(boards) board\(boards == 1 ? "" : "s").") }
+        if hinges { out.append("The hinges' holes change.") } else if plates { out.append("The hinges to buy change, their holes don't.") }
+        if handles { out.append("The handles' holes change.") }
+        let up = cabinetStyle.safe.worktop - old.cabinetStyle.safe.worktop
+        if abs(up) > 0.5, madePieces.contains(where: { $0.kind.hasCounter && $0.standsOnFloor }) {
+            out.append("The worktop is \(cmText(abs(up))) \(up > 0 ? "thicker, so the boxes are that much lower" : "thinner, so the boxes are that much taller").")
+        }
+        return out
+    }
+}
+
 // MARK: a look in the person's own words
 
 /// What Apple's model on the phone may answer with: words from these lists and nothing else. Whatever comes back is
@@ -301,8 +337,8 @@ extension KitchenPlan {
         a.tone = tone.rawValue
         a.door = has(["glass", "vidrio"]) ? "glass" : has(["groov", "ranura"]) ? "grooved" : has(["frame", "shaker", "classic", "clasic", "marco", "tradicional"]) ? "framed" : tone == .parota ? "framed" : "flat"
         a.handle = has(["no handle", "without handle", "handleless", "sin jaladera", "push"]) ? "none" : has(["knob", "perilla"]) ? "knob" : has(["cup", "concha"]) ? "cup" : has(["edge", "profile", "perfil"]) ? "edge" : "bar"
-        a.metal = has(["brass", "gold", "laton", "dorad"]) ? "brass" : has(["bronze", "bronce"]) ? "bronze" : has(["chrome", "cromo"]) ? "chrome" : has(["black handle", "black bar", "black knob", "jaladeras negras", "negro"]) ? "black" : (KRoomFacts(self).metal ?? .steel).rawValue
-        a.top = has(["concrete", "concreto"]) ? "concrete" : has(["black granite", "granito negro"]) ? "blackGranite" : has(["granite", "granito"]) ? "beigeGranite" : has(["marble", "marmol", "vein", "veta"]) ? "veinedQuartz" : has(["steel top", "cubierta de acero"]) ? "steel" : "whiteQuartz"
+        a.metal = has(["brass", "gold", "laton", "dorad"]) ? "brass" : has(["bronze", "bronce"]) ? "bronze" : has(["chrome", "cromo"]) ? "chrome" : has(["dark gray handle", "dark grey handle", "jaladeras gris oscuro"]) ? "darkGrey" : has(["black handle", "black bar", "black knob", "jaladeras negras", "negro"]) ? "black" : (KRoomFacts(self).metal ?? .steel).rawValue
+        a.top = has(["concrete", "concreto"]) ? "concrete" : has(["black granite", "granito negro"]) ? "blackGranite" : has(["granite", "granito"]) ? "beigeGranite" : has(["black marble", "marmol negro"]) ? "blackMarble" : has(["marble", "marmol"]) ? "whiteMarble" : has(["vein", "veta"]) ? "veinedQuartz" : has(["steel top", "cubierta de acero"]) ? "steel" : "whiteQuartz"
         a.hinge = "soft"
         a.name = tone.label
         a.reason = "Put together from the words you wrote"

@@ -1635,16 +1635,37 @@ private struct LookSummary: View {
     let plan: KitchenPlan
     let item: KItem
     let open: () -> Void
+    @State private var guides: [KGuide] = []
+    @State private var showGuides = false
+
+    private func row(_ title: String, _ value: String, _ found: @escaping () -> [KGuide]) -> some View {
+        Button {
+            guides = found()
+            showGuides = !guides.isEmpty
+        } label: {
+            HStack {
+                LabeledContent(title, value: value)
+                Image(systemName: "info.circle").foregroundStyle(.teal)
+            }
+        }
+        .foregroundStyle(.primary)
+        .accessibilityHint("Shows how it looks and how it is installed")
+    }
 
     var body: some View {
         let f = plan.finishing(item)
         Section {
             LabeledContent("Fronts", value: [f.frontTone.value?.label ?? "Color not chosen", f.door.value.label.lowercased()].joined(separator: ", "))
-            LabeledContent("Handles", value: f.handle.value.label)
-            LabeledContent("Hinges", value: f.hinge.value.label)
+            if f.handle.value == .bar {
+                row("Handles", f.handle.value.label) { plan.barGuides([item]) }
+            } else {
+                LabeledContent("Handles", value: f.handle.value.label)
+            }
+            if !(plan.cabinet(item)?.doors.isEmpty ?? true) { row("Hinges", f.hinge.value.label) { plan.hingeGuides([item]) } }
             Button(action: open) { Label("Change its look and hardware", systemImage: "paintpalette") }
         } header: {
             Text("Look and hardware")
+                .sheet(isPresented: $showGuides) { GuideScreen(guides: guides) }
         } footer: {
             if f.hasSuggestions { Text("Part of this is the app's suggestion. Nobody has confirmed it yet.") }
         }
