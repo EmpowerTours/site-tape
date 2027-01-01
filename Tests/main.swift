@@ -2057,6 +2057,56 @@ do {
     expect("style: what is past the limit is said: \(past.limited)", past.limited == ["Toe kick height: the sheet uses 25 cm, not 30 cm. That is the most it can be."] && KCabinetStyle().limited.isEmpty, true)
 }
 
+// Too low, too thin, off the floor, at the edge of the room.
+do {
+    var low = KItem(kind: .base, wall: 0); low.height = 400
+    for front in [KFront.drawers, .drawerDoor] {
+        low.build = KCabinetBuild(front: front)
+        let c = KCabinet.plain(low, style: KCabinetStyle())
+        expect("drawers: \(front.rawValue) too low for the stack becomes doors", c.map { boards($0, .drawerFront).isEmpty && !$0.doors.isEmpty && $0.notes.contains { $0.contains("Sin cajones") } } ?? false, true)
+    }
+    var turn = bCorner(2400, 600, 2000, 600, radius: 90, front: .drawers); turn.height = 400
+    expect("corner cabinet: the same there", KCabinet.cornered(turn, style: KCabinetStyle()).map { boards($0, .drawerFront).isEmpty && !$0.doors.isEmpty && $0.notes.contains { $0.contains("Sin cajones") } } ?? false, true)
+    for left in [true, false] {
+        let it = bCorner(1200, 600, 1200, 600, radius: nil, curved: false, left: left, front: .open)
+        guard let c = KCabinet.cornered(it, style: KCabinetStyle()) else { expect("corner cabinet: open is built", false, true); continue }
+        for arm in 0..<2 {
+            let reach = Set(c.sideDrawing(arm).shapes.filter { $0.look == .cut }.compactMap { $0.points.map(\.x).max() })
+            expect("corner cabinet: open, its section goes as deep as its boards \(reach.sorted())", reach.contains(600) && reach.contains(580) && !reach.contains(518), true)
+        }
+    }
+
+    var thin = KCabinetStyle(); thin.front = 12
+    let door = KCabinet.plain(KItem(kind: .base, wall: 0), style: thin)
+    expect("hinges: none is named for a door their cup would go through", door?.hardware.contains { $0.name.contains("Blum") } == false && door?.hardware.first?.name.contains("POR ELEGIR") == true && door?.hardware.first?.count == 2, true)
+    var room = bRoom([kitem(.base, wall: 0, at: 0, width: 600)]); room.cabinets = thin
+    expect("hinges: nor a hole", room.cabinetDefaults.contains { $0.contains("Barrenos") } == false && room.cabinetDefaults.contains { $0.contains("barrenar según su propia hoja") }, true)
+    room.cabinets = nil
+    expect("hinges: on a usual door both are", room.cabinetDefaults.contains { $0.contains("71B3550") } && room.cabinetDefaults.contains { $0.contains("21 mm") && $0.contains("22.5 mm") }, true)
+
+    var a = kitem(.base, wall: 0, at: 0, width: 600), b = kitem(.base, wall: 0, at: 630, width: 600)
+    a.mount = 100; b.mount = 100
+    let gap = bRoom([a, b]).gaps.first
+    expect("gap: off the floor as its neighbours are", gap?.bottom == 100 && gap?.height == a.height, true)
+
+    var free = bWideSink(0, 800, need: 1200); free.wall = nil; free.centre = kp(2500, 1200)
+    let out = bRoom([free]).widening(free.id)
+    expect("grow: one that stands free stays in the room: \(out?.offer ?? "none")", out != nil && out?.plan == nil, true)
+    free.centre = kp(1500, 1200)
+    expect("grow: and grows where there is room", bRoom([free]).widening(free.id)?.plan?.items.first?.width == 1200, true)
+
+    var long = kitem(.base, wall: 0, at: 0, width: 1600), short = kitem(.base, wall: 3, at: 1500, width: 900)
+    long.settle(.depth); short.settle(.along)
+    var joined = bRoom([long, short])
+    let did = joined.joinCorner(long.id)
+    let whole = joined.items.first
+    expect("join: what was given on either part stays given \(whole?.given ?? [])", did && whole?.given.map(Set.init) == [.depth, .sideAlong], true)
+    expect("join: and goes back with it", whole.map { joined.splitCorner($0).map { Set($0.given ?? []) } } == [[.depth], [.along]], true)
+
+    var gone = bRoom([low]); gone.items[0].height = 300
+    expect("style: its settings stay while nothing can be built", gone.cabinet(gone.items[0]) == nil && gone.hasMadeToMeasure, true)
+}
+
 if failures > 0 {
     print("\(failures) geometry check(s) failed")
     exit(1)

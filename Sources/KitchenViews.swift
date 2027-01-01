@@ -1245,6 +1245,8 @@ private struct ItemSheet: View {
     @State private var owning: Owning?
     @State private var roomNote: String?
     @State private var before: KitchenPlan?
+    /// Waiting for the product screen to close. Cancelled with this sheet, which has to be there to say what moved and to undo it.
+    @State private var growing: Task<Void, Never>?
 
     /// The own-product screen, on nothing yet or on what was found before.
     private struct Owning: Identifiable {
@@ -1265,12 +1267,16 @@ private struct ItemSheet: View {
             OwnProductScreen(plan: plan, target: id, starting: sheet.starting) { found, place in
                 if let place {
                     plan.replace(place, with: found)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { makeRoom(for: place) }
+                    growing = Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 700_000_000)
+                        if !Task.isCancelled { makeRoom(for: place) }
+                    }
                 } else {
                     _ = plan.add(found, wall: plan.items.first { $0.id == id }?.wall)
                 }
             }
         }
+        .onDisappear { growing?.cancel() }
         .alert("Its cabinet", isPresented: Binding(get: { roomNote != nil }, set: { if !$0 { roomNote = nil } })) {
             if let old = before {
                 Button("Undo") { plan = old; before = nil }
