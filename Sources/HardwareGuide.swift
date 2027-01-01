@@ -116,16 +116,16 @@ struct KHingePart: Codable, Equatable {
         var covers: Double
         var deep: Double
         /// How far the arm stands off the side, how deep it reaches in, and how much of the opening the open door takes.
-        var arm: Double
-        var reach: Double
-        var takes: Double
+        var arm: Double?
+        var reach: Double?
+        var takes: Double?
     }
 
     static let plateModel = "173H7100"
 
     static func blum(_ hinge: KHinge, half: Bool) -> KHingePart {
         KHingePart(model: "Blum \(hinge.model(half: half))", half: half, opens: hinge.opens, soft: hinge == .soft || hinge == .wide, plate: "Blum \(plateModel)",
-                   drill: hinge == .wide ? nil : Drill(least: 3, most: 7, covers: half ? 1.5 : 11, deep: 13, arm: half ? 31 : 21.5, reach: 66.5, takes: half ? 21.5 : 12))
+                   drill: hinge == .wide ? (half ? nil : Drill(least: 3, most: 8, covers: 11, deep: 11.7)) : Drill(least: 3, most: 7, covers: half ? 1.5 : 11, deep: 13, arm: half ? 31 : 21.5, reach: 66.5, takes: half ? 21.5 : 12))
     }
 
     /// Home Depot México's, read on its page on December 31, 2026: 110°, listed as soft close, plate and four screws in the
@@ -143,7 +143,8 @@ extension KArt {
 
     /// Cut across at the height of the hinge and seen from above, closed or open: the side on the left, the door in front.
     static func hingeFromAbove(_ part: KHingePart, board: Double, door thick: Double, gap: Double, open: Bool) -> KArt {
-        let d = part.drill ?? KHingePart.blum(.soft, half: part.half).drill!, known = part.drill != nil
+        // What its maker does not publish is drawn like the common one, and carries no number.
+        let like = KHingePart.blum(.soft, half: part.half).drill!, d = part.drill ?? like, takes = d.takes ?? like.takes!
         let covers = (part.half ? board / 2 : board) - gap / 2
         let edge = -covers, cup = edge + (covers - d.covers) + 17.5
         var a = KArt(title: open ? KSay("Open, from above", "Abierta, vista desde arriba") : KSay("Closed, from above", "Cerrada, vista desde arriba"),
@@ -167,7 +168,7 @@ extension KArt {
         let nose = part.half ? P2(22, 5) : P2(13, 5)
         if open {
             // At its full opening, where the door's back takes `takes` of the way in.
-            let corner = P2(d.takes, -9), turn = -Double(part.opens)
+            let corner = P2(takes, -9), turn = -Double(part.opens)
             doorParts({ corner + turned($0, turn) }, ghost: false)
             let m = cup - edge, b1 = corner + turned(P2(m - 9, -5), turn), b2 = corner + turned(P2(m + 6, -7), turn)
             for (p, q) in [(nose + P2(-5, 0), b1), (nose + P2(5, 1), b2)] {
@@ -177,12 +178,14 @@ extension KArt {
                 a.disc(q, 4, .dark)
             }
             a.put(arm, .metal)
-            a.put(stride(from: -12.0, through: -Double(part.opens) + 14, by: -6).map { P2(d.takes, -9) + turned(P2(80, 0), $0) }, .move, closed: false)
-            let tip = P2(d.takes, -9) + turned(P2(80, 0), -Double(part.opens) + 14)
+            a.put(stride(from: -12.0, through: -Double(part.opens) + 14, by: -6).map { P2(takes, -9) + turned(P2(80, 0), $0) }, .move, closed: false)
+            let tip = P2(takes, -9) + turned(P2(80, 0), -Double(part.opens) + 14)
             a.put([tip + P2(9, 4), tip, tip + P2(4, 9)], .move, closed: false)
             a.note(P2(48, 30), KSay("opens \(part.opens)°", "abre \(part.opens)°"), .left)
-            if known { a.dim(P2(0, 78), P2(d.takes, 78), 6, KSay(mm(d.takes))) }
-            if known { a.put([P2(d.takes, 78), P2(d.takes, -9)], .ghost, closed: false) }
+            if let takes = part.drill?.takes {
+                a.dim(P2(0, 78), P2(takes, 78), 6, KSay(mm(takes)))
+                a.put([P2(takes, 78), P2(takes, -9)], .ghost, closed: false)
+            }
         } else {
             doorParts({ P2(edge, -1.5) + $0 }, ghost: false)
             a.put(arm, .metal)
@@ -191,9 +194,11 @@ extension KArt {
                 a.put([P2(-board - edge, -1.5), P2(-58, -1.5), P2(-58, -1.5 - thick), P2(-board - edge, -1.5 - thick)], .ghost)
             }
             a.note(P2(edge + 72, -1.5 - thick / 2), KSay("door", "puerta"))
-            if known {
-                a.dim(P2(0, 65), P2(d.arm, 65), 8, KSay(mm(d.arm)))
-                a.dim(P2(40, 65), P2(40, -1.5), 0, KSay(mm(d.reach)))
+            if let arm = part.drill?.arm, let reach = part.drill?.reach {
+                a.dim(P2(0, 65), P2(arm, 65), 8, KSay(mm(arm)))
+                a.dim(P2(40, 65), P2(40, -1.5), 0, KSay(mm(reach)))
+            }
+            if part.drill != nil {
                 a.dim(P2(edge, -1.5 - thick), P2(cup, -1.5 - thick), -9, KSay(mm(cup - edge)))
                 a.dim(P2(-board - (part.half ? 0 : 0), 82), P2(0, 82), -46, KSay(mm(board)))
             }
@@ -308,7 +313,7 @@ extension KGuide {
             let k = covers - d.covers
             return k >= d.least && k <= d.most ? k + 17.5 : nil
         }
-        let local = part.drill == nil
+        let local = part.plate == nil, unread = part.drill == nil && !local
         var g = KGuide(name: KSay("\(part.model), \(part.half ? "half overlay" : "full overlay")", "\(part.model), \(part.half ? "media cubierta (semicurva)" : "cubierta total (recta)")"),
                        about: part.half
                         ? KSay("For two doors that share one board: each covers half of it, so the arm is bent.", "Para dos puertas que comparten un tablero: cada una cubre la mitad, por eso el brazo es curvo.")
@@ -324,10 +329,10 @@ extension KGuide {
                         KSpec(what: KSay("Cup screws", "Tornillos de la cazoleta"), value: KSay("45 mm apart, 9.5 mm behind its middle", "a 45 mm entre sí, 9.5 mm detrás del centro")),
                         KSpec(what: KSay("Plate", "Placa"), value: KSay("\(part.plate ?? ""), 0 mm, sold separately", "\(part.plate ?? ""), de 0 mm, se compra aparte")),
                         KSpec(what: KSay("Plate screws", "Tornillos de la placa"), value: KSay("37 mm from the front edge, 32 mm apart", "a 37 mm del canto del frente, 32 mm entre sí")),
-                        KSpec(what: KSay("All four screws", "Los cuatro tornillos"), value: KSay("3.5 × 15 mm, for chipboard", "3.5 × 15 mm, para aglomerado")),
-                        KSpec(what: KSay("Open, the door takes", "Abierta, la puerta ocupa"), value: KSay("\(KArt.mm(d.takes)) mm of the opening", "\(KArt.mm(d.takes)) mm del hueco"))]
+                        KSpec(what: KSay("All four screws", "Los cuatro tornillos"), value: KSay("3.5 × 15 mm, for chipboard", "3.5 × 15 mm, para aglomerado"))]
+            if let takes = d.takes { g.specs.append(KSpec(what: KSay("Open, the door takes", "Abierta, la puerta ocupa"), value: KSay("\(KArt.mm(takes)) mm of the opening", "\(KArt.mm(takes)) mm del hueco"))) }
         } else {
-            g.specs += [KSpec(what: KSay("Plate and screws", "Placa y tornillos"), value: KSay("in the box, 4 screws", "incluidos, 4 tornillos")),
+            g.specs += [KSpec(what: KSay("Plate and screws", "Placa y tornillos"), value: local ? KSay("in the box, 4 screws", "incluidos, 4 tornillos") : KSay("\(part.plate ?? ""), sold separately", "\(part.plate ?? ""), se compra aparte")),
                         KSpec(what: KSay("Cup: across and deep", "Cazoleta: diámetro y fondo"), value: nil),
                         KSpec(what: KSay("Cup to the door's edge", "De la cazoleta al canto"), value: nil),
                         KSpec(what: KSay("Cup screws, apart", "Tornillos de la cazoleta, entre sí"), value: nil),
@@ -348,6 +353,10 @@ extension KGuide {
         if local {
             g.notes.append(KSay("Where it says to measure, neither the shop nor the maker gives the size. Measure it on the hinge you bought. Don't use another brand's.", "Donde dice medir, ni la tienda ni el fabricante dan la medida. Medirla en la bisagra comprada. No usar la de otra marca."))
             g.sources = [KSay("Home Depot México, SKU 248645, page read December 31, 2026. The drawing follows its photo and is not to measure.", "Home Depot México, SKU 248645, página leída el 31 de diciembre de 2026. El dibujo sigue su foto y no es para medir.")]
+        } else if unread {
+            g.sources = [KSay("The app has not read this hinge's own sheet, so it gives no sizes: drill it as Blum's sheet for \(part.model) says.", "La app no ha leído la hoja de esta bisagra, por eso no da medidas: taladrar como diga la hoja de Blum de la \(part.model).")]
+        } else if part.opens > 110 {
+            g.sources = [KSay("Hinge: Blum's data sheet for 71B7550, read December 31, 2026. Plate: Blum catalogue 2022/2023, page 146. The drawing shows the 110° one's arm; this one's is bulkier.", "Bisagra: hoja de datos de Blum de la 71B7550, leída el 31 de diciembre de 2026. Placa: catálogo Blum 2022/2023, página 146. El dibujo muestra el brazo de la de 110°; el de esta es más grueso.")]
         } else {
             g.sources = [KSay("Hinge: Blum catalogue 2022/2023, pages 74 and 75. Plate: page 146. Number of hinges: page 706.", "Bisagra: catálogo Blum 2022/2023, páginas 74 y 75. Placa: página 146. Cuántas bisagras: página 706."),
                          KSay("Predrilling, steps and adjusting: Blum's assembly leaflet for this hinge. The 12 mm depth is ours, for a \(KArt.mm(board)) mm side.", "Guías, pasos y ajuste: instructivo de montaje de Blum para esta bisagra. El fondo de 12 mm es nuestro, para un costado de \(KArt.mm(board)) mm.")]

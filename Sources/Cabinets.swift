@@ -573,7 +573,7 @@ extension KCabinet {
         let hinge = s.finish.hinge.value
         // A shop's own brand gives no sizes: another maker's must not stand in for them.
         guard s.finish.hingePart(half: half).plate != nil else { return nil }
-        guard hinge == .soft || hinge == .plain || (hinge == .wide && !half) else { return nil }
+        guard hinge != .wide || !half else { return nil }
         let covers = (half ? s.board / 2 : s.board) - s.gap / 2, edge = covers - (half ? 1.5 : 11)
         return hinge.edge.contains(edge) ? edge + 17.5 : nil
     }
@@ -1473,7 +1473,7 @@ extension KCabinet {
     private func heights(from leftmost: Double) -> [KDrawing.Note] {
         var out: [KDrawing.Note] = []
         for rod in rods {
-            out.append(.init(at: P2((rod.a.x + rod.b.x) / 2, rod.a.y - 45), text: "tubo a \(tallerCm(rod.a.y)) del piso"))
+            out.append(.init(at: P2((rod.a.x + rod.b.x) / 2, rod.a.y - 45), text: "tubo a \(tallerCm(rod.a.y))"))
         }
         let shelves = panels.filter { $0.role == .shelf }
         let first = Set(shelves.filter { $0.lo.x < leftmost + 1 }.map { ($0.lo.y * 10).rounded() })

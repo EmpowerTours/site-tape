@@ -75,6 +75,12 @@ part can be cut and whose doors open. A wish in the person's own words is read b
 (`Sources/LookWriter.swift`, iOS 26 with Apple Intelligence; nothing is sent and it costs nothing), which may answer
 only with words from the app's own lists; other phones match the words themselves.
 
+Hinges and handles explained (`Sources/HardwareGuide.swift`): the app's own drawings of each part closed and open, its
+drilling, screws, steps and adjusting, in English on screen and in Spanish on the sheet. Each number names where it was
+read (Blum's 2022/2023 catalogue, Home Depot México's product pages); one that its maker does not publish stays open, to
+be measured on the part, and is never filled in from another maker's. After every pick the app says what it changed:
+boards to cut, hinge holes, handle holes, or only the looks (`KitchenPlan.changes(since:)`).
+
 Closets, bookcases, TV units and desks (`Sources/Furniture.swift`) are worked out with the same boards, drawings and
 sheet. The sheet asks for a professional where a piece hangs from a wall with its load or has to be tied back to one.
 
