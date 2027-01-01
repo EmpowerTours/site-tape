@@ -8,6 +8,7 @@ sed -i '' '/UIRequiredDeviceCapabilities/d' project.yml
 sed -i '' 's/^\( *\)\.navigationTitle(it.wrappedValue.title)/\1.defaultScrollAnchor(Shots.anchor).navigationTitle(it.wrappedValue.title)/' Sources/KitchenViews.swift
 sed -i '' 's/^\( *\)\.navigationTitle("Workshop")/\1.defaultScrollAnchor(Shots.anchor).navigationTitle("Workshop")/' Sources/Workshop.swift
 sed -i '' 's/^                choices$/                choices.defaultScrollAnchor(Shots.anchor)/; s/@State private var wish = ""/@State private var wish = Shots.env["WISH"] ?? ""/' Sources/LookScreen.swift
+sed -i '' 's/@State private var picked: KShopPart?$/@State private var picked: KShopPart? = Shots.part/' Sources/PartSearchScreen.swift
 xcodegen generate
 xcodebuild -project SiteTape.xcodeproj -scheme SiteTape -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' ARCHS=arm64 -derivedDataPath sim CODE_SIGNING_ALLOWED=NO build > "$O/build.txt" 2>&1 || { grep -E "error:" "$O/build.txt" | sort -u | head -60; exit 1; }
 APP=$(ls -d sim/Build/Products/Debug-iphonesimulator/*.app)
@@ -29,5 +30,8 @@ shot item-closet SIMCTL_CHILD_SHOT=e SIMCTL_CHILD_PLAN=room SIMCTL_CHILD_EDIT=cl
 shot item-desk SIMCTL_CHILD_SHOT=e SIMCTL_CHILD_PLAN=room SIMCTL_CHILD_EDIT=desk SIMCTL_CHILD_LOW=mid
 shot guide SIMCTL_CHILD_SHOT=guide SIMCTL_CHILD_PLAN=look
 shot guide-bar SIMCTL_CHILD_SHOT=guide SIMCTL_CHILD_PLAN=look SIMCTL_CHILD_BAR=1
+shot search SIMCTL_CHILD_SHOT=search SIMCTL_CHILD_KIND=handle
+shot search-hinge SIMCTL_CHILD_SHOT=search SIMCTL_CHILD_KIND=hinge SIMCTL_CHILD_PART=248645
+shot look-shop SIMCTL_CHILD_SHOT=look SIMCTL_CHILD_PLAN=shop SIMCTL_CHILD_LOW=mid
 shot workshop SIMCTL_CHILD_SHOT=workshop SIMCTL_CHILD_PLAN=look
 rm "$O/build.txt"

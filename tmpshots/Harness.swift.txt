@@ -48,7 +48,7 @@ enum Shots {
         }
         return plan
     }()
-    static let plan = env["PLAN"] == "saved" ? saved : env["PLAN"] == "room" ? room : env["PLAN"] == "look" ? looked : mine
+    static let plan = env["PLAN"] == "saved" ? saved : env["PLAN"] == "room" ? room : env["PLAN"] == "look" ? looked : env["PLAN"] == "shop" ? bought : mine
     static let pick: KSelection? = env["PICK"].flatMap { p in plan.items.first { p == "corner" ? $0.corner != nil : $0.kind.rawValue == p && $0.corner == nil }.map { .item($0.id) } }
     static let edit: KSelection? = env["EDIT"].flatMap { p in plan.items.first { p == "corner" ? $0.corner != nil : $0.kind.rawValue == p && $0.corner == nil }.map { .item($0.id) } }
 
@@ -60,6 +60,14 @@ enum Shots {
         p.picks?.handle = .bar; p.picks?.barHoles = 128; p.picks?.metal = .black; p.picks?.top = .whiteMarble
         return p
     }()
+    /// The same with a hinge, a handle and a worktop from the store.
+    static let bought: KitchenPlan = {
+        var p = looked
+        p.picks?.use(KShopPart.known[0])
+        p.picks?.use(KShopPart.known.first { $0.kind == .hinge }!)
+        return p
+    }()
+    static let part: KShopPart? = env["PART"].flatMap { s in KShopPart.known.first { $0.sku == s } }
     /// A bedroom with the four pieces of furniture.
     static let room: KitchenPlan = {
         var p = KitchenPlan(name: "Cuarto", corners: [P2(0, 3200), P2(0, 0), P2(4200, 0), P2(4200, 3200)], closed: false)
@@ -112,7 +120,7 @@ enum Shots {
             for r in c.cutList { log += "  \(r.mark) \(r.count) x \(r.name) \(r.length) x \(r.width) x \(r.thick) \(r.material) \(r.edges) \(r.note)\n" }
             for h in c.hardware { log += "  + \(h.count) \(h.name) \(h.note)\n" }
         }
-        for (name, p) in [("kitchen", looked), ("room", room)] {
+        for (name, p) in [("kitchen", looked), ("room", room), ("bought", bought)] {
             if let pdf = try? WorkshopSheet.pdf(for: p) { try? FileManager.default.copyItem(at: pdf, to: out.appendingPathComponent("sheet-\(name).pdf")) }
         }
         try? log.write(to: out.appendingPathComponent("log.txt"), atomically: true, encoding: .utf8)
@@ -130,6 +138,7 @@ struct ShotRoot: View {
             case "pictures": Text("Drawing").task { await Shots.pictures() }
             case "look": LookScreen(plan: $plan, target: Shots.env["KIND"].flatMap { k in Shots.plan.items.first { $0.kind.rawValue == k }?.id })
             case "guide": GuideScreen(guides: Shots.env["BAR"] != nil ? plan.barGuides(plan.madePieces) : plan.hingeGuides(plan.madePieces))
+            case "search": PartSearchScreen(kind: KPartKind(rawValue: Shots.env["KIND"] ?? "") ?? .handle) { _ in }
             case "workshop": WorkshopScreen(plan: $plan)
             default:
                 NavigationStack {
