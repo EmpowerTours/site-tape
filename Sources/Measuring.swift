@@ -93,7 +93,7 @@ enum KMeasureWhat: Codable, Hashable {
 }
 
 /// A number somebody measured, and how.
-struct KMeasure: Codable, Equatable {
+struct KTaken: Codable, Equatable {
     var what: KMeasureWhat
     var mm: Double
     var by: KMeasuredBy
@@ -162,7 +162,7 @@ struct KMeasureTask: Identifiable, Equatable {
 }
 
 extension KitchenPlan {
-    func measure(_ what: KMeasureWhat) -> KMeasure? { measures?.last { $0.what == what } }
+    func measure(_ what: KMeasureWhat) -> KTaken? { measures?.last { $0.what == what } }
 
     private func madeHere(_ it: KItem) -> Bool { it.kind.isCabinetry && it.product == nil && modernBath != true }
 
@@ -318,7 +318,7 @@ extension KitchenPlan {
         if let old = measure(what), old.by.isExact, !by.isExact { return }
         switch what {
         case .wall, .square, .ceiling, .hole, .service, .opening:
-            measures = (measures ?? []).filter { $0.what != what } + [KMeasure(what: what, mm: mm, by: by)]
+            measures = (measures ?? []).filter { $0.what != what } + [KTaken(what: what, mm: mm, by: by)]
         default: break
         }
         switch what {
