@@ -956,6 +956,7 @@ struct Room3DView: UIViewRepresentable {
         // A narrow gap between two cabinets: the worktop runs over it, and a strip closes it.
         if !solid {
             let s = plan.cabinetStyle.safe, wood = plan.roomFinishing.frontTint.map(ProductShapes.surface) ?? material(UIColor(red: 0.83, green: 0.70, blue: 0.50, alpha: 1))
+            let kickMat = material(UIColor(white: 0.1, alpha: 1))
             for gap in plan.gaps {
                 let f = plan.frame(gap.wall), start = f.point(gap.span.a, 0), under = gap.bottom + gap.height - (gap.worktop ? s.worktop : 0)
                 if gap.worktop, s.worktop > 0 {
@@ -964,6 +965,10 @@ struct Room3DView: UIViewRepresentable {
                 }
                 c.world.addChildNode(slab(start: start, axis: f.axis, normal: f.normal, along: gap.span.length, thick: s.front,
                                           up: max(1, under - gap.bottom - s.kickHeight - 3), out: gap.out + gap.depth - s.front, bottom: gap.bottom + s.kickHeight, wood))
+                if gap.bottom < 1, s.kickHeight > 1 {
+                    c.world.addChildNode(slab(start: start, axis: f.axis, normal: f.normal, along: gap.span.length, thick: s.board,
+                                              up: s.kickHeight, out: gap.out + gap.depth - s.kickRecess - s.board, bottom: 0, kickMat))
+                }
             }
         }
         if modern {

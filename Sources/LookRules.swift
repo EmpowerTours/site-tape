@@ -358,7 +358,26 @@ extension KitchenPlan {
         let tall = items.filter { !ids.contains($0.id) && $0.mount < 1500 && $0.top > 1250 }
         let rings = tall.flatMap { parts(of: $0) }
         guard !rings.isEmpty else { return straight }
-        let marks = made.flatMap { outline(of: $0) }, arm = straight - middle
+        let arm = straight - middle
+        var marks: [P2] = []
+        for it in made {
+            let ring = outline(of: it)
+            for (i, a) in ring.enumerated() {
+                let b = ring[(i + 1) % ring.count]
+                for k in 0..<6 { marks.append(a + (b - a) * (Double(k) / 6)) }
+            }
+        }
+        /// How much of the picture something tall takes up, from 0 to 1.
+        func filled(_ eye: P2) -> Double {
+            let to = middle - eye, axis = atan2(to.y, to.x), half = 33 * Double.pi / 180
+            var n = 0
+            for k in 0..<24 {
+                let a: Double = axis - half + 2 * half * Double(k) / 23
+                let ray = P2(cos(a), sin(a))
+                if (1...36).contains(where: { s in rings.contains { pointInside(eye + ray * (Double(s) * 95), $0) } }) { n += 1 }
+            }
+            return Double(n) / 24
+        }
         func hidden(_ eye: P2) -> Double {
             var n = 0
             for m in marks {
@@ -370,14 +389,14 @@ extension KitchenPlan {
             }
             // Right behind something tall, or inside it, there is nothing to see.
             let close = rings.contains { ring in pointInside(eye, ring) || ring.contains { simd_distance($0, eye) < 700 } }
-            return Double(n) / Double(max(marks.count, 1)) + (close ? 1 : 0)
+            return Double(n) / Double(max(marks.count, 1)) + (close ? 1 : 0) + filled(eye) / 2
         }
         var best = straight, least = hidden(straight)
-        for step in 1...7 {
+        for step in 1...9 {
             for way in [1.0, -1.0] {
-                let a = way * Double(step) * 9 * Double.pi / 180
+                let a = way * Double(step) * 8 * Double.pi / 180
                 let eye = middle + P2(arm.x * cos(a) - arm.y * sin(a), arm.x * sin(a) + arm.y * cos(a))
-                let now = hidden(eye) + Double(step) * 0.02
+                let now = hidden(eye) + Double(step) * 0.008
                 if now < least - 0.001 { least = now; best = eye }
             }
         }

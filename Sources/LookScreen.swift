@@ -78,8 +78,10 @@ struct LookScreen: View {
             Button { opened.toggle() } label: {
                 Label(opened ? "Close doors" : "Open doors", systemImage: opened ? "cabinet" : "cabinet.fill").lineLimit(1).fixedSize()
             }
-            .buttonStyle(.bordered)
-            .font(.footnote)
+            .buttonStyle(.plain)
+            .font(.footnote.weight(.medium))
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .background(.regularMaterial, in: Capsule())
             .padding(10)
         }
         .frame(height: 260)
