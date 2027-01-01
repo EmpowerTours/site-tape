@@ -104,10 +104,14 @@ struct Room3DView: UIViewRepresentable {
     let selected: UUID?
     /// Every cabinet's doors and drawers open, to see inside.
     var opened = false
+    /// Lit and seen from in front of the made-to-measure pieces, for choosing colours and hardware.
+    var showcase = false
     /// Called with the item that was tapped.
     var onTap: ((UUID) -> Void)? = nil
 
     final class Coordinator: NSObject {
+        /// Where a showcase is seen from, in plan millimetres. Walls between it and the room are left out.
+        var seenFrom: P2?
         var shown: KitchenPlan?
         var picked: UUID?
         var world = SCNNode()
@@ -549,11 +553,67 @@ struct Room3DView: UIViewRepresentable {
         scene.rootNode.addChildNode(eye)
         view.pointOfView = eye
         view.defaultCameraController.target = centre
+        if showcase, let at = Self.stage(scene, eye, plan) {
+            context.coordinator.seenFrom = at.from
+            view.defaultCameraController.target = at.target
+            view.backgroundColor = UIColor(white: 0.94, alpha: 1)
+            view.autoenablesDefaultLighting = false
+        }
         view.scene = scene
         context.coordinator.onTap = onTap
         view.addGestureRecognizer(UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped(_:))))
-        Self.rebuild(context.coordinator, plan, selected)
+        Self.rebuild(context.coordinator, plan, selected, opened: opened)
         return view
+    }
+
+    /// Puts the eye in front of what is made to measure, as somebody stands in the room, with a lamp over its shoulder and
+    /// light from all round, so a colour reads as it was chosen. nil when there is nothing made.
+    fileprivate static func stage(_ scene: SCNScene, _ eye: SCNNode, _ plan: KitchenPlan) -> (from: P2, target: SCNVector3)? {
+        var spots: [P2] = [], way = P2(0, 0)
+        for it in plan.madePieces {
+            spots += plan.outline(of: it)
+            if let w = it.wall, w >= 0, w < plan.wallCount { way += plan.frame(w).normal }
+            if let c = it.corner, let w = it.wall, c.length > 0 { way += plan.frame(w).axis * (c.atLeft ? 1 : -1) * 0.8 }
+        }
+        guard let first = spots.first else { return nil }
+        if simd_length(way) < 0.2 { way = bounds(plan).centre * 1000 - first }
+        let to = simd_length(way) > 1 ? simd_normalize(way) : P2(0, 1), side = P2(-to.y, to.x)
+        let across = spots.map { simd_dot($0, side) }, ahead = spots.map { simd_dot($0, to) }
+        guard let a = across.min(), let b = across.max(), let near = ahead.max(), let back = ahead.min() else { return nil }
+        let middle = side * ((a + b) / 2) + to * ((near + back) / 2)
+        let tall = plan.madePieces.map(\.top).max() ?? 900
+        let far = max((b - a) * 0.72, tall * 1.15, 1700)
+        let from = side * ((a + b) / 2 - (b - a) * 0.12) + to * (near + far)
+        let target = SCNVector3(Float(middle.x / 1000), Float(min(tall * 0.52, 1150) / 1000), Float(middle.y / 1000))
+        eye.position = SCNVector3(Float(from.x / 1000), 1.62, Float(from.y / 1000))
+        eye.look(at: target)
+        eye.camera?.fieldOfView = 52
+        eye.camera?.screenSpaceAmbientOcclusionIntensity = 1.1
+        eye.camera?.screenSpaceAmbientOcclusionRadius = 0.25
+
+        let all = SCNLight()
+        all.type = .ambient
+        all.intensity = 560
+        let allNode = SCNNode()
+        allNode.light = all
+        scene.rootNode.addChildNode(allNode)
+        let lamp = SCNLight()
+        lamp.type = .directional
+        lamp.intensity = 520
+        lamp.castsShadow = true
+        lamp.shadowMode = .forward
+        lamp.shadowSampleCount = 12
+        lamp.shadowRadius = 9
+        lamp.shadowMapSize = CGSize(width: 2048, height: 2048)
+        lamp.shadowColor = UIColor(white: 0, alpha: 0.32)
+        lamp.orthographicScale = 4
+        lamp.automaticallyAdjustsShadowProjection = true
+        let lampNode = SCNNode(), high = from + side * 900
+        lampNode.light = lamp
+        lampNode.position = SCNVector3(Float(high.x / 1000), 3.6, Float(high.y / 1000))
+        lampNode.look(at: target)
+        scene.rootNode.addChildNode(lampNode)
+        return (from, target)
     }
 
     func updateUIView(_ view: SCNView, context: Context) {
@@ -668,6 +728,7 @@ struct Room3DView: UIViewRepresentable {
         let modern = plan.modernBath == true && !solid
         // The modern bathroom's floor is the light stone of the reference video.
         let plainFloor = modern ? material(UIColor(red: 0.88, green: 0.86, blue: 0.82, alpha: 1))
+            : c.seenFrom != nil ? material(UIColor(red: 0.74, green: 0.71, blue: 0.67, alpha: 1))
             : material(UIColor(white: finished ? 0.72 : 0.55, alpha: 1))
         floor.materials = [plainFloor]
         if finished, let laid = tiles(plan.floorTile, across: (box.size.x + 0.4) * 1000, up: (box.size.y + 0.4) * 1000, for: c) {
@@ -687,7 +748,7 @@ struct Room3DView: UIViewRepresentable {
         }
 
         // Walls, built from pieces so doors, passages and windows are real holes.
-        let wallMat = material(UIColor(white: finished ? 0.93 : 0.86, alpha: 1), alpha: solid || finished ? 1 : 0.55)
+        let wallMat = material(UIColor(white: finished || c.seenFrom != nil ? 0.93 : 0.86, alpha: 1), alpha: solid || finished || c.seenFrom != nil ? 1 : 0.55)
         // Two-tone walls: light grey below, dusty pink above, meeting at about 120 cm.
         let wallAlpha: CGFloat = solid || finished ? 1 : 0.55
         let lowerWall = material(UIColor(red: 0.80, green: 0.80, blue: 0.78, alpha: 1), alpha: wallAlpha)
@@ -697,6 +758,8 @@ struct Room3DView: UIViewRepresentable {
         let thick = 100.0
         for w in 0..<plan.wallCount {
             let f = plan.frame(w)
+            // Seen from behind, a wall would hide the room.
+            if let eye = c.seenFrom, f.out(eye) < 50 { continue }
             let holes = plan.openings.filter { $0.wall == w }.sorted { $0.offset < $1.offset }
             var x = 0.0
             func piece(_ from: Double, _ to: Double, _ bottom: Double, _ top: Double, _ mat: SCNMaterial) {

@@ -382,7 +382,12 @@ private struct KitchenEditorBody: View {
                     HStack(spacing: 8) {
                         Button { showDrawing = true } label: { Label("Add a drawing", systemImage: "doc.viewfinder") }
                         Button { showOwn = true } label: { Label("Something I own", systemImage: "camera.viewfinder") }
-                        Button { showArrange = true } label: { Label("Generate a design", systemImage: "wand.and.stars") }
+                        if plan.roomType != .other {
+                            Button { showArrange = true } label: { Label("Generate a design", systemImage: "wand.and.stars") }
+                        }
+                        if !plan.madePieces.isEmpty {
+                            Button { showLook = true } label: { Label("Look and hardware", systemImage: "paintpalette") }
+                        }
                         if Catalog.shared != nil {
                             Button { showCatalog = true } label: { Label("Store products", systemImage: "cart") }
                         }
