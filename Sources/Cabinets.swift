@@ -90,9 +90,11 @@ struct KCabinetStyle: Codable, Equatable {
     /// The widest a shelf of ordinary board spans before it sags under dishes.
     static let shelfSpan = 800.0
     static let thickShelf = 25.0
-    /// How far a bar handle stands out from the door, and how long it is.
-    static let handleOut = 35.0
-    static let handleLength = 160.0
+    /// The bar handle suggested: how far it stands out from the door, how long it is, and between its two screws. The last is
+    /// what gets drilled, so the sheet always gives both lengths.
+    static let handleOut = 37.0
+    static let handleLength = 190.0
+    static let handleHoles = 128.0
     /// Two doors that meet in an inside corner start this far from it, so each clears the other's handle.
     static let cornerClear = 60.0
     /// A straight front narrower than this gets a fixed panel, not a door.
@@ -476,8 +478,8 @@ extension KCabinet {
     }
 
     // The hinges recommended: clip-on, 110°, soft close, a cup of 35 mm. Any maker's equivalent does, drilled as its own sheet says.
-    static let fullHinge = "Bisagra de cazoleta 35 mm, recta (cubierta total), 110°, cierre suave: Blum 71B3550 o equivalente"
-    static let halfHinge = "Bisagra de cazoleta 35 mm, semicurva (media cubierta), 110°, cierre suave: Blum 71B3650 o equivalente"
+    static let fullHinge = "Bisagra de cazoleta 35 mm, recta (cubierta total), 110°, cierre suave. Sugerida: Blum 71B3550 o equivalente"
+    static let halfHinge = "Bisagra de cazoleta 35 mm, semicurva (media cubierta), 110°, cierre suave. Sugerida: Blum 71B3650 o equivalente"
 
     private static let sharedNote = "Dos puertas cuelgan de la misma división: poner las bisagras de una 3.2 cm más arriba, para que los tornillos de sus placas no se encuentren dentro del tablero"
 
@@ -509,9 +511,29 @@ extension KCabinet {
     /// so none is named and no hole is given.
     static func hingesFit(_ s: KCabinetStyle) -> Bool { s.front >= 16 && s.front <= 24 }
 
-    private static func hingeHardware(half: Bool, count: Int, _ s: KCabinetStyle) -> KHardware {
-        guard !hingesFit(s) else { return KHardware(name: half ? halfHinge : fullHinge, count: count) }
-        return KHardware(name: "Bisagra \(half ? "de media cubierta" : "de cubierta total") para puerta de \(tallerCm(s.front)) cm: POR ELEGIR", count: count, note: "no barrenar antes de tenerla")
+    static let plate = "Placa de montaje para esas bisagras, 0 mm, para atornillar. Sugerida: Blum 173H7100 o equivalente"
+
+    /// The hinges, a plate for each, and the screws of both.
+    private static func hingeHardware(full: Int, half: Int, _ s: KCabinetStyle) -> [KHardware] {
+        guard full + half > 0 else { return [] }
+        guard hingesFit(s) else {
+            return [(full, "de cubierta total"), (half, "de media cubierta")].filter { $0.0 > 0 }.map { count, covers in
+                KHardware(name: "Bisagra \(covers) con su placa, para puerta de \(tallerCm(s.front)) cm: POR ELEGIR", count: count, note: "no barrenar antes de tenerla")
+            }
+        }
+        var out: [KHardware] = []
+        if full > 0 { out.append(KHardware(name: fullHinge, count: full)) }
+        if half > 0 { out.append(KHardware(name: halfHinge, count: half)) }
+        // With another board the hinge's own sheet may ask for a higher plate.
+        let usual = (cupCentre(half: false, style: s) != nil ? full : 0) + (cupCentre(half: true, style: s) != nil ? half : 0)
+        if usual > 0 { out.append(KHardware(name: plate, count: usual)) }
+        if full + half > usual { out.append(KHardware(name: "Placa de montaje para tablero de \(tallerCm(s.board)) cm: POR ELEGIR", count: full + half - usual, note: "la que pida la hoja de la bisagra")) }
+        out.append(KHardware(name: "Tornillo para aglomerado, 3.5 × 15 mm", count: 4 * (full + half), note: "2 en cada cazoleta y 2 en cada placa"))
+        return out
+    }
+
+    private static func handleHardware(_ count: Int) -> KHardware {
+        KHardware(name: "Jaladera de barra: \(tallerCm(KCabinetStyle.handleHoles)) cm entre barrenos, \(tallerCm(KCabinetStyle.handleLength)) cm de largo", count: count, note: "sugerida; medir la que se compre antes de barrenar")
     }
 
     /// Whether a drawer fits: a slide in the depth of the box, and a box between its two slides.
@@ -671,13 +693,12 @@ extension KCabinet {
         c.panels = b.panels
         if noDrawers { c.notes.append(noDrawersNote) }
 
-        if hingeCount > 0 { c.hardware.append(hingeHardware(half: false, count: hingeCount, s)) }
-        if halves > 0 { c.hardware.append(hingeHardware(half: true, count: halves, s)) }
+        c.hardware += hingeHardware(full: hingeCount, half: halves, s)
         let slides = c.panels.filter { $0.role == .drawerFront }.count
         if slides > 0, let slide = c.panels.first(where: { $0.role == .drawerBox }) {
             c.hardware.append(KHardware(name: "Par de correderas telescópicas de extensión total, \(slide.length.text(c.missing)) cm", count: slides, note: "12.7 mm de holgura por lado"))
         }
-        if s.handle == .bar, doorCount + slides > 0 { c.hardware.append(KHardware(name: "Jaladera de barra, 16 cm", count: doorCount + slides)) }
+        if s.handle == .bar, doorCount + slides > 0 { c.hardware.append(handleHardware(doorCount + slides)) }
         if pins > 0 { c.hardware.append(KHardware(name: "Soporte de repisa de 5 mm", count: pins)) }
         if kick > 0 { c.hardware.append(KHardware(name: "Pata niveladora de \(tallerCm(kick)) cm", count: 2 * (Int((w / 900).rounded(.up)) + 1))) }
         if it.kind == .wallCabinet { c.hardware.append(KHardware(name: "Colgador ajustable con su riel a la pared", count: 2 * bays.count)) }
@@ -894,13 +915,12 @@ extension KCabinet {
         }
         c.panels = b.panels
 
-        if full > 0 { c.hardware.append(hingeHardware(half: false, count: full, s)) }
-        if halves > 0 { c.hardware.append(hingeHardware(half: true, count: halves, s)) }
+        c.hardware += hingeHardware(full: full, half: halves, s)
         let slides = c.panels.filter { $0.role == .drawerFront }.count
         if slides > 0, let slide = c.panels.first(where: { $0.role == .drawerBox }) {
             c.hardware.append(KHardware(name: "Par de correderas telescópicas de extensión total, \(slide.length.text(c.missing)) cm", count: slides, note: "12.7 mm de holgura por lado"))
         }
-        if s.handle == .bar, doorCount + slides > 0 { c.hardware.append(KHardware(name: "Jaladera de barra, 16 cm", count: doorCount + slides)) }
+        if s.handle == .bar, doorCount + slides > 0 { c.hardware.append(handleHardware(doorCount + slides)) }
         if pins > 0 { c.hardware.append(KHardware(name: "Soporte de repisa de 5 mm", count: pins)) }
         if kick > 0 {
             let along = free.map { 2 * Int(max(1, ($0.mm / 700).rounded(.up))) }
@@ -1009,7 +1029,7 @@ extension KCabinet {
             }
             let bar = placed(at.along, reach - r)
             parts.append(KPart(shape: .tube(radius: r, length: long, axis: 1), centre: SIMD3(bar.x, low + long / 2, bar.y), skin: .chrome))
-            for y in [low + 16, low + long - 16] {
+            for y in [low + (long - KCabinetStyle.handleHoles) / 2, low + (long + KCabinetStyle.handleHoles) / 2] {
                 let c = placed(at.along, (reach - r) / 2), way = along * cos(a) + out * sin(a)
                 var stem = KPart(shape: .box(SIMD3(9, 9, reach - r), round: 2), centre: SIMD3(c.x, y, c.y), skin: .chrome)
                 stem.turn = -atan2(way.y, way.x)
@@ -1023,7 +1043,7 @@ extension KCabinet {
             parts.append(KPart(shape: .tube(radius: r, length: long, axis: p.arm == 0 ? 0 : 2), centre: SIMD3(bar.x, y, bar.y), skin: .chrome))
             let run = P2(abs(out.y), abs(out.x))
             for k in [-1.0, 1] {
-                let c = face + out * ((reach - r) / 2) + run * (k * (long / 2 - 16))
+                let c = face + out * ((reach - r) / 2) + run * (k * KCabinetStyle.handleHoles / 2)
                 let stem = SIMD3(9 * run.x + (reach - r) * abs(out.x), 9, 9 * run.y + (reach - r) * abs(out.y))
                 parts.append(KPart(shape: .box(stem, round: 2), centre: SIMD3(c.x, y, c.y), skin: .chrome))
             }
@@ -1857,15 +1877,16 @@ extension KitchenPlan {
             return mm == mm.rounded() ? "\(Int(mm)) mm" : String(format: "%.1f mm", mm)
         }
         let hinges: [String] = KCabinet.hingesFit(s) ? [
-                "Bisagras recomendadas: de clip, cazoleta de 35 mm, 110° y cierre suave. Recta (Blum CLIP top BLUMOTION 71B3550) donde la puerta cubre todo el costado, semicurva (71B3650) donde dos puertas comparten una división. El taller puede poner otra equivalente",
-                "Barrenos para esas dos, con placa de 0 mm: cazoleta de 13 mm de fondo con el centro a \(cup(false)) del canto en la recta y a \(cup(true)) en la semicurva, tornillos a 45 mm entre sí y 9.5 mm más adentro, placa a 37 mm del frente del costado. Primera y última bisagra a 10 cm de los extremos de la puerta. Con otra bisagra, los de su propia hoja"]
+                "Bisagras sugeridas, por confirmar: de clip, cazoleta de 35 mm, 110° y cierre suave. Recta (Blum CLIP top BLUMOTION 71B3550) donde la puerta cubre todo el costado, semicurva (71B3650) donde dos puertas comparten una división. El taller puede poner otra equivalente",
+                "Barrenos para esas dos, con placa de 0 mm (Blum 173H7100): cazoleta de 13 mm de fondo con el centro a \(cup(false)) del canto en la recta y a \(cup(true)) en la semicurva, tornillos a 45 mm entre sí y 9.5 mm más adentro, placa a 37 mm del frente del costado. Primera y última bisagra a 10 cm de los extremos de la puerta. Con otra bisagra, los de su propia hoja"]
             : ["Bisagras: POR ELEGIR. Las usuales de cazoleta (barreno de 13 mm de fondo) son para puertas de 1.6 a 2.4 cm, y estas son de \(tallerCm(s.front)) cm. Elegir una para este grueso y barrenar según su propia hoja"]
         let box: [String] = ["Caja: melamina de \(tallerCm(s.board)) cm (tablero MDP; en cocina conviene el resistente a la humedad). Repisas de más de 80 cm de claro: 2.5 cm",
                 "Puertas y frentes: MDF de \(tallerCm(s.front)) cm, lisos, sobrepuestos a la caja, con \(tallerCm(s.gap)) cm entre puertas",
                 "Respaldo: MDF de \(tallerCm(s.back)) cm sobrepuesto por atrás",
                 "Zoclo de \(tallerCm(s.kickHeight)) cm de alto, remetido \(tallerCm(s.kickRecess)) cm, sobre patas niveladoras",
                 "Cubierta de \(tallerCm(s.worktop)) cm de grueso que vuela \(tallerCm(s.overhang)) cm; material por definir"]
-        let rest: [String] = [s.handle == .bar ? "Jaladeras de barra de 16 cm entre extremos: paradas, a 4.5 cm del canto que abre y a 6 cm de la orilla de arriba de la puerta (de la de abajo en muebles colgados)" : "Sin jaladeras: tirador en el canto o de empujar",
+        let past = 60 + (KCabinetStyle.handleLength - KCabinetStyle.handleHoles) / 2
+        let rest: [String] = [s.handle == .bar ? "Jaladeras sugeridas, por confirmar: de barra, \(tallerCm(KCabinetStyle.handleHoles)) cm entre barrenos y \(tallerCm(KCabinetStyle.handleLength)) cm de largo. En puertas, paradas, a 4.5 cm del canto que abre, con los barrenos a \(tallerCm(past)) y \(tallerCm(past + KCabinetStyle.handleHoles)) cm de la orilla de arriba (de la de abajo en muebles colgados). En cajones, acostadas y al centro. Medir la jaladera antes de barrenar" : "Sin jaladeras: tirador en el canto o de empujar",
                 "Las medidas de la lista de corte son de la pieza terminada, con su cubrecanto: descontar el grueso del canto al cortar"]
         return box + hinges + rest
     }
