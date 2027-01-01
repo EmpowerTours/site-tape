@@ -111,7 +111,7 @@ enum Shots {
             save(Room3DView.stageShot(plan: room, open: open), "room-\(name).png")
             for it in room.items {
                 guard let parts = room.cabinetParts(it, open: open ? 0.94 : 0) else { continue }
-                save(PiecePreview.picture(parts, size: SIMD3(it.width, it.height, it.depth), pixels: CGSize(width: 1100, height: 1100)), "\(it.kind.rawValue)-\(name).png")
+                save(PiecePreview.picture(parts, size: SIMD3(it.width, it.height, it.depth * (open ? 1.8 : 1)), pixels: CGSize(width: 1100, height: 1100)), "\(it.kind.rawValue)-\(name).png")
             }
         }
         for it in room.items {
