@@ -1199,6 +1199,7 @@ extension KitchenPlan {
         own.offset = offset(of: it)
         own.corner = nil
         own.unmeasured = corner.missing.filter { [.along, .depth, .height].contains($0) }
+        own.given = it.given?.filter { [.along, .depth, .height].contains($0) }
         guard let side = cornerSide(it), let span = stretch(of: it, on: side.wall) else { return [own] }
         var other = own
         other.id = UUID()
@@ -1206,7 +1207,8 @@ extension KitchenPlan {
         other.offset = span.a
         other.width = corner.length
         other.depth = corner.depth
-        other.unmeasured = corner.missing.compactMap { size -> KCornerSize? in
+        // What was measured, and what was not, goes with the part it was measured on.
+        func onSide(_ size: KCornerSize) -> KCornerSize? {
             switch size {
             case .sideAlong: return .along
             case .sideDepth: return .depth
@@ -1214,6 +1216,8 @@ extension KitchenPlan {
             default: return nil
             }
         }
+        other.unmeasured = corner.missing.compactMap(onSide)
+        other.given = it.given?.compactMap(onSide)
         return [own, other]
     }
 
@@ -1338,11 +1342,11 @@ extension KitchenPlan {
         // Across a narrow gap too, when the item is part of the worktop itself.
         let reach = it.kind.hasCounter ? KitchenPlan.widestFiller : 5
         if let s = spans.first(where: { abs($0.b - it.offset) <= reach }) {
-            left = s.length
+            left = s.length + max(0, it.offset - s.b)
             if s.a <= 650, let nb = neighbour(of: w, atLeft: true) { left += cornerRun(nb.wall, atItsLeft: nb.atItsLeft) }
         }
         if let s = spans.first(where: { abs($0.a - (it.offset + it.width)) <= reach }) {
-            right = s.length
+            right = s.length + max(0, s.a - it.offset - it.width)
             if s.b >= len - 650, let nb = neighbour(of: w, atLeft: false) { right += cornerRun(nb.wall, atItsLeft: nb.atItsLeft) }
         }
         return (left, right)
@@ -1768,21 +1772,24 @@ extension KitchenPlan {
         // Made-to-measure cabinets: doors that cannot open, fronts that do not line up, and gaps.
         for it in items {
             guard let cabinet = cabinet(it) else { continue }
-            var least = 90.0, what: String?
+            var least = 90.0, what: String?, curved = false
             for door in cabinet.doors {
                 let got = swing(door, of: cabinet, it)
-                if got.degrees < least { least = got.degrees; what = got.hits ?? "the wall" }
+                if got.degrees < least { least = got.degrees; what = got.hits ?? "the wall"; curved = !door.outline.isEmpty }
             }
             if least < 80, let what {
-                add(.warning, "A door of \(it.title) opens only \(Int(least))° before it meets \(what). Hang it on the other side, or put drawers there.", [it.id])
+                add(.warning, "A door of \(it.title) opens only \(Int(least))° before it meets \(what). \(curved ? "Leave more room there, or make the curve smaller." : "Hang it on the other side, or put drawers there.")", [it.id])
+            }
+            if let front = it.build?.front, front == .drawers || front == .drawerDoor, !cabinet.panels.contains(where: { $0.role == .drawerFront }) {
+                add(.note, "There is no room for drawers in \(it.title), so it is drawn with doors.", [it.id])
             }
             if let own = it.own, it.kind == .sink, let clash = it.sinkClash(cabinetStyle.safe) {
-                add(.warning, "\([own.brand, own.model].filter { !$0.isEmpty }.joined(separator: " ")): \(clash)", [it.id])
+                add(.warning, "\([own.brand, own.model].filter { !$0.isEmpty }.joined(separator: " ")): \(clash.en)", [it.id])
             }
         }
         for gap in gaps {
             guard let a = items.first(where: { $0.id == gap.left }), let b = items.first(where: { $0.id == gap.right }) else { continue }
-            add(.note, "\(cmText(gap.span.length)) between \(a.title) and \(b.title). The worktop runs over it and a filler strip closes it, cut once wall \(gap.wall + 1) is measured.", [a.id, b.id])
+            add(.note, "\(cmText(gap.span.length)) between \(a.title) and \(b.title). \(gap.worktop ? "The worktop runs over it and a" : "A") filler strip closes it, cut once wall \(gap.wall + 1) is measured.", [a.id, b.id])
         }
         for w in 0..<wallCount {
             let row = items.compactMap { it -> (it: KItem, span: KSpan, depth: Double)? in
