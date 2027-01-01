@@ -160,8 +160,11 @@ enum WorkshopSheet {
 
         for w in 0..<plan.wallCount {
             let f = plan.frame(w)
-            let outside = pt(f.point(f.length / 2, 0) - f.normal * (14 / Double(scale)))
-            write("Pared \(w + 1) · \(cm(f.length))", at: outside, size: 8, colour: .darkGray, centred: true)
+            // Far enough out that the words clear the wall, however it lies.
+            let text = "Pared \(w + 1) · \(cm(f.length))", took = (text as NSString).size(withAttributes: [.font: UIFont.systemFont(ofSize: 8)])
+            let clear = abs(f.normal.x) * Double(took.width) / 2 + abs(f.normal.y) * Double(took.height) / 2 + 6
+            let outside = pt(f.point(f.length / 2, 0) - f.normal * (clear / Double(scale)))
+            write(text, at: outside, size: 8, colour: .darkGray, centred: true)
         }
     }
 
@@ -205,15 +208,25 @@ enum WorkshopSheet {
             g.setLineWidth(0.8)
             g.fill(r)
             g.stroke(r)
-            if made != nil, it.corner == nil, it.width > 600 {
-                // Two doors.
-                g.setLineWidth(0.4)
-                g.beginPath()
-                g.move(to: CGPoint(x: r.midX, y: r.minY))
-                g.addLine(to: CGPoint(x: r.midX, y: r.maxY))
-                g.strokePath()
+            if made != nil, let cabinet = plan.cabinet(it) {
+                // Its doors, each pointing at its hinges.
+                for shape in cabinet.frontDrawing(it.wall == w ? 0 : 1).shapes where shape.look != .hidden || !shape.closed {
+                    g.setLineWidth(0.4)
+                    g.setLineDash(phase: 0, lengths: shape.look == .hidden ? [2, 2] : [])
+                    g.beginPath()
+                    for (i, p) in shape.points.enumerated() {
+                        let at = CGPoint(x: r.minX + CGFloat(p.x) * scale, y: r.maxY - CGFloat(p.y) * scale)
+                        if i == 0 { g.move(to: at) } else { g.addLine(to: at) }
+                    }
+                    if shape.closed { g.closePath() }
+                    g.strokePath()
+                }
+                g.setLineDash(phase: 0, lengths: [])
             }
             if let made {
+                // On its own colour, so the lines of the doors don't run through it.
+                g.setFillColor(madeFill.cgColor)
+                g.fill(CGRect(x: r.midX - min(r.width / 2 - 1, 30), y: r.midY - 13, width: min(r.width - 2, 60), height: 25))
                 write("\(made)", at: CGPoint(x: r.midX, y: r.midY - 6), size: 11, bold: true, centred: true)
                 if r.width > 30 {
                     write("\(lengthKnown ? cm(span.length) : "por medir") × \(missing.contains(.height) ? "alto por medir" : cm(it.height))",
@@ -346,6 +359,259 @@ enum WorkshopSheet {
         write("Alto: " + (tall ? tallerText(it.height) : "POR MEDIR"), at: CGPoint(x: 40, y: 70), size: 10, bold: true, colour: tall ? .black : .red)
     }
 
+    // MARK: drawings of one cabinet
+
+    /// Text over as many lines as it needs. Returns how high it came out.
+    @discardableResult
+    private static func paragraph(_ text: String, at p: CGPoint, width: CGFloat, size: CGFloat = 9, bold: Bool = false, colour: UIColor = .black) -> CGFloat {
+        let font = bold ? UIFont.boldSystemFont(ofSize: size) : UIFont.systemFont(ofSize: size)
+        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: colour]
+        let string = text as NSString, room = CGSize(width: width, height: 1000)
+        let took = string.boundingRect(with: room, options: [.usesLineFragmentOrigin], attributes: attributes, context: nil)
+        string.draw(with: CGRect(x: p.x, y: p.y, width: width, height: took.height + 2), options: [.usesLineFragmentOrigin], attributes: attributes, context: nil)
+        return took.height
+    }
+
+    /// How high a paragraph will be, to start a new page before it and not through it.
+    private static func high(_ text: String, width: CGFloat, size: CGFloat) -> CGFloat {
+        (text as NSString).boundingRect(with: CGSize(width: width, height: 1000), options: [.usesLineFragmentOrigin], attributes: [.font: UIFont.systemFont(ofSize: size)], context: nil).height
+    }
+
+    /// A small label on white, along a line that may stand upright.
+    private static func label(_ text: String, at p: CGPoint, upright: Bool, size: CGFloat, colour: UIColor, _ g: CGContext) {
+        let attributes: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: size, weight: colour == .red ? .semibold : .regular), .foregroundColor: colour]
+        let string = text as NSString, took = string.size(withAttributes: attributes)
+        g.saveGState()
+        g.translateBy(x: p.x, y: p.y)
+        if upright { g.rotate(by: -.pi / 2) }
+        g.setFillColor(UIColor.white.cgColor)
+        g.fill(CGRect(x: -took.width / 2 - 1, y: -took.height / 2 + 1, width: took.width + 2, height: took.height - 2))
+        string.draw(at: CGPoint(x: -took.width / 2, y: -took.height / 2), withAttributes: attributes)
+        g.restoreGState()
+    }
+
+    /// One drawing with its lengths, as large as it fits in `area`.
+    private static func draw(_ d: KDrawing, in area: CGRect, size: CGFloat = 7, _ g: CGContext) {
+        write(d.title, at: CGPoint(x: area.minX, y: area.minY), size: 9, bold: true)
+        let line: CGFloat = size + 7
+        // Room for the lengths written at each side.
+        var left: CGFloat = 6, right: CGFloat = 6, above: CGFloat = 16, below: CGFloat = 6
+        for m in d.dims where m.off != 0 {
+            let run = m.b - m.a, page = d.fromAbove ? P2(run.x, run.y) : P2(run.x, -run.y)
+            let away = P2(-page.y, page.x) * (m.off > 0 ? 1 : -1), need = CGFloat(abs(m.off)) * line + 9
+            if abs(away.x) > abs(away.y) {
+                if away.x < 0 { left = max(left, need) } else { right = max(right, need) }
+            } else if away.y < 0 { above = max(above, need + 12) } else { below = max(below, need) }
+        }
+        let inside = CGRect(x: area.minX + left, y: area.minY + above, width: max(20, area.width - left - right), height: max(20, area.height - above - below))
+        let (lo, hi) = d.box
+        let scale = min(inside.width / CGFloat(max(hi.x - lo.x, 1)), inside.height / CGFloat(max(hi.y - lo.y, 1)))
+        let x0 = inside.midX - CGFloat(hi.x - lo.x) * scale / 2, y0 = inside.midY - CGFloat(hi.y - lo.y) * scale / 2
+        func pt(_ p: P2) -> CGPoint {
+            CGPoint(x: x0 + CGFloat(p.x - lo.x) * scale, y: y0 + CGFloat(d.fromAbove ? p.y - lo.y : hi.y - p.y) * scale)
+        }
+        for shape in d.shapes {
+            guard let first = shape.points.first else { continue }
+            var fill: UIColor?, stroke = UIColor.darkGray, width: CGFloat = 0.6, dash: [CGFloat] = []
+            switch shape.look {
+            case .cut: fill = UIColor(red: 0.93, green: 0.82, blue: 0.60, alpha: 1); stroke = .black; width = 0.7
+            case .seen: fill = UIColor(red: 1.0, green: 0.97, blue: 0.90, alpha: 1)
+            case .front: fill = madeFill; stroke = .black
+            case .worktop: fill = UIColor(white: 0.88, alpha: 1)
+            case .sink: stroke = .systemBlue; width = 1
+            case .hidden: stroke = .gray; width = 0.5; dash = [3, 2]
+            case .swing: stroke = .systemBlue; width = 0.5; dash = [2, 2]
+            case .wall: stroke = .black; width = 2.4
+            }
+            g.saveGState()
+            g.beginPath()
+            g.move(to: pt(first))
+            for p in shape.points.dropFirst() { g.addLine(to: pt(p)) }
+            if shape.closed { g.closePath() }
+            g.setStrokeColor(stroke.cgColor)
+            g.setLineWidth(width)
+            g.setLineDash(phase: 0, lengths: dash)
+            if let fill, shape.closed {
+                g.setFillColor(fill.cgColor)
+                g.drawPath(using: .fillStroke)
+            } else {
+                g.strokePath()
+            }
+            g.restoreGState()
+        }
+        for m in d.dims {
+            let a = pt(m.a), b = pt(m.b), dx = b.x - a.x, dy = b.y - a.y, long = hypot(dx, dy)
+            guard long > 0.5 else { continue }
+            let n = CGPoint(x: -dy / long, y: dx / long), off = CGFloat(m.off) * line
+            let p = CGPoint(x: a.x + n.x * off, y: a.y + n.y * off), q = CGPoint(x: b.x + n.x * off, y: b.y + n.y * off)
+            let colour = m.known ? UIColor.black : UIColor.red
+            g.saveGState()
+            g.setStrokeColor(UIColor.gray.cgColor)
+            g.setLineWidth(0.4)
+            g.beginPath()
+            if m.off != 0 {
+                let s: CGFloat = m.off > 0 ? 1 : -1
+                for (from, to) in [(a, p), (b, q)] {
+                    g.move(to: CGPoint(x: from.x + n.x * 3 * s, y: from.y + n.y * 3 * s))
+                    g.addLine(to: CGPoint(x: to.x + n.x * 3 * s, y: to.y + n.y * 3 * s))
+                }
+            }
+            g.move(to: p)
+            g.addLine(to: q)
+            g.strokePath()
+            g.restoreGState()
+            let upright = abs(dy) > abs(dx)
+            let took = (m.text as NSString).size(withAttributes: [.font: UIFont.systemFont(ofSize: size)]).width
+            // A length too short for its number has it beside the line, further out.
+            let aside: CGFloat = took + 4 > long ? (m.off < 0 ? -1 : 1) * (size + 1) : 0
+            label(m.text, at: CGPoint(x: (p.x + q.x) / 2 + n.x * aside, y: (p.y + q.y) / 2 + n.y * aside), upright: upright, size: size, colour: colour, g)
+        }
+        for note in d.notes { label(note.text, at: pt(note.at), upright: false, size: size, colour: note.known ? .darkGray : .red, g) }
+    }
+
+    static func material(_ row: KCutRow) -> String {
+        switch row.board {
+        case .carcass, .thick: return "Melamina \(cm(row.thick))"
+        case .front, .back: return "MDF \(cm(row.thick))"
+        }
+    }
+
+    /// The boards to cut, the hardware and the notes of one cabinet.
+    private static func cutPages(_ piece: WorkshopPiece, _ cabinet: KCabinet, plan: KitchenPlan, _ ctx: UIGraphicsPDFRendererContext) {
+        let columns: [(String, CGFloat)] = [("", 40), ("Pieza", 58), ("Cant.", 212), ("Largo", 250), ("Ancho", 336), ("Material", 422), ("Cubrecanto", 510), ("Notas", 580)]
+        var y: CGFloat = 0, inTable = true
+        func start(_ more: Bool) {
+            ctx.beginPage()
+            heading("Pieza \(piece.number): lista de corte" + (more ? " (sigue)" : ""), "\(piece.what) · medidas de la pieza terminada", plan: plan)
+            if inTable { for (name, x) in columns { write(name, at: CGPoint(x: x, y: 72), size: 8, bold: true) } }
+            y = inTable ? 86 : 74
+        }
+        start(false)
+        func need(_ h: CGFloat) { if y + h > page.height - 40 { start(true) } }
+        for row in cabinet.cutList {
+            let noteHigh = row.note.isEmpty ? 0 : (row.note as NSString).boundingRect(with: CGSize(width: page.width - 40 - 580, height: 500), options: [.usesLineFragmentOrigin],
+                                                                                       attributes: [.font: UIFont.systemFont(ofSize: 7)], context: nil).height
+            let tall = max(13, noteHigh + 4)
+            need(tall)
+            let red = UIColor.red
+            write(row.mark, at: CGPoint(x: 40, y: y), size: 9, bold: true)
+            write(row.name, at: CGPoint(x: 58, y: y), size: 9)
+            write("\(row.count)", at: CGPoint(x: 212, y: y), size: 9, bold: true)
+            for (text, x) in [(row.length, CGFloat(250)), (row.width, CGFloat(336))] {
+                let formula = text.contains { $0.isLetter }
+                write(text, at: CGPoint(x: x, y: y), size: formula ? 8 : 9, bold: !formula, colour: formula ? red : .black)
+            }
+            write(material(row), at: CGPoint(x: 422, y: y), size: 9)
+            write(row.edges.isEmpty ? "–" : row.edges, at: CGPoint(x: 510, y: y), size: 9)
+            if !row.note.isEmpty { paragraph(row.note, at: CGPoint(x: 580, y: y + 1), width: page.width - 40 - 580, size: 7, colour: .darkGray) }
+            y += tall
+            ctx.cgContext.setStrokeColor(UIColor(white: 0.85, alpha: 1).cgColor)
+            ctx.cgContext.setLineWidth(0.4)
+            ctx.cgContext.beginPath()
+            ctx.cgContext.move(to: CGPoint(x: 40, y: y - 1))
+            ctx.cgContext.addLine(to: CGPoint(x: page.width - 40, y: y - 1))
+            ctx.cgContext.strokePath()
+        }
+        inTable = false
+        if cabinet.cutList.contains(where: { !$0.known }) {
+            need(38)
+            y += 3
+            let letters = cabinet.isCorner ? "A y B son los largos desde la esquina, FA y FB sus fondos, R el radio de la curva y H el alto con cubierta" : "A es el ancho, FA el fondo y H el alto con cubierta"
+            y += paragraph("En rojo: depende de una medida que falta. Con ella, la cuenta da la pieza en centímetros. No cortar antes. \(letters).", at: CGPoint(x: 40, y: y), width: page.width - 80, size: 8, bold: true, colour: .red) + 4
+        }
+        let areas = cabinet.boardAreas
+        if !areas.isEmpty {
+            need(16)
+            y += paragraph("Tablero sin desperdicio: " + areas.map { "\(String(format: "%.2f", $0.m2)) m² de \($0.board == .front || $0.board == .back ? "MDF" : "melamina") \(cm($0.thick))" }.joined(separator: " · "),
+                           at: CGPoint(x: 40, y: y + 2), width: page.width - 80, size: 8, colour: .darkGray) + 6
+        }
+        if !cabinet.hardware.isEmpty {
+            need(28)
+            write("Herrajes", at: CGPoint(x: 40, y: y + 4), size: 10, bold: true)
+            y += 18
+            for h in cabinet.hardware {
+                need(12)
+                write("\(h.count) × \(h.name)" + (h.note.isEmpty ? "" : " (\(h.note))"), at: CGPoint(x: 40, y: y), size: 9)
+                y += 12
+            }
+        }
+        // A corner cabinet's own sizes are on its drawings and in the list at the end.
+        let said = (cabinet.isCorner ? [] : piece.notes) + cabinet.notes
+        if !said.isEmpty {
+            need(18 + high("• " + (said.first ?? ""), width: page.width - 80, size: 8.5))
+            write("Notas", at: CGPoint(x: 40, y: y + 4), size: 10, bold: true)
+            y += 18
+            for note in said {
+                need(high("• " + note, width: page.width - 80, size: 8.5))
+                y += paragraph("• " + note, at: CGPoint(x: 40, y: y), width: page.width - 80, size: 8.5) + 2
+            }
+        }
+    }
+
+    /// The drawings of one cabinet, then its cut list.
+    private static func cabinetPages(_ piece: WorkshopPiece, _ cabinet: KCabinet, plan: KitchenPlan, _ ctx: UIGraphicsPDFRendererContext) {
+        let g = ctx.cgContext
+        let half = CGSize(width: (page.width - 100) / 2, height: (page.height - 120) / 2)
+        func cell(_ k: Int) -> CGRect { CGRect(x: 40 + CGFloat(k % 2) * (half.width + 20), y: 74 + CGFloat(k / 2) * (half.height + 6), width: half.width, height: half.height) }
+        let title = "Pieza \(piece.number): \(piece.what)"
+        if cabinet.isCorner {
+            ctx.beginPage()
+            heading(title, "Visto desde arriba, cortado sobre el piso · paredes en negro · largos desde la esquina · en azul, cómo abre cada puerta", plan: plan)
+            draw(cabinet.topDrawing(title: "Planta"), in: CGRect(x: 60, y: 74, width: page.width - 120, height: page.height - 120), size: 9, g)
+            ctx.beginPage()
+            heading(title, "Cada frente visto desde dentro del cuarto · la línea punteada apunta a las bisagras", plan: plan)
+            // The part with the doors first.
+            let arms = cabinet.doors.contains { $0.arm == 1 } && !cabinet.doors.contains { $0.arm == 0 } ? [1, 0] : [0, 1]
+            let walls = [(piece.item.wall ?? 0) + 1, (plan.cornerSide(piece.item)?.wall ?? 0) + 1]
+            draw(cabinet.frontDrawing(arms[0], title: "Frente sobre la pared \(walls[arms[0]])"), in: cell(0), g)
+            draw(cabinet.insideDrawing(arms[0], title: "Por dentro, pared \(walls[arms[0]])"), in: cell(1), g)
+            draw(cabinet.frontDrawing(arms[1], title: "Frente sobre la pared \(walls[arms[1]])"), in: cell(2), g)
+            draw(cabinet.sideDrawing(arms[0], title: "Corte de lado, pared \(walls[arms[0]])"), in: cell(3), g)
+            let shaped = cabinet.shapedDrawings
+            if !shaped.isEmpty {
+                ctx.beginPage()
+                heading("Pieza \(piece.number): tableros con forma", "Extendidos, vistos desde arriba · las letras son las de la lista de corte", plan: plan)
+                for (k, d) in shaped.prefix(4).enumerated() { draw(d, in: cell(k), g) }
+            }
+        } else {
+            ctx.beginPage()
+            heading(title, "Ancho × fondo × alto: \(piece.size) · la línea punteada apunta a las bisagras", plan: plan)
+            draw(cabinet.frontDrawing(), in: cell(0), g)
+            draw(cabinet.insideDrawing(), in: cell(1), g)
+            draw(cabinet.topDrawing(), in: cell(2), g)
+            draw(cabinet.sideDrawing(), in: cell(3), g)
+        }
+        cutPages(piece, cabinet, plan: plan, ctx)
+    }
+
+    /// What has to be settled before cutting, and the usual values the sheet is drawn with.
+    private static func beforePage(_ plan: KitchenPlan, _ ctx: UIGraphicsPDFRendererContext) {
+        ctx.beginPage()
+        heading("Antes de cortar", "Lo que falta medir o confirmar en obra, y los valores usuales con que está dibujado este plano", plan: plan)
+        var y: CGFloat = 78
+        func row(_ text: String) {
+            if y + high(text, width: page.width - 80, size: 9.5) > page.height - 40 {
+                ctx.beginPage()
+                heading("Antes de cortar (sigue)", "", plan: plan)
+                y = 78
+            }
+            y += paragraph(text, at: CGPoint(x: 40, y: y), width: page.width - 80, size: 9.5) + 5
+        }
+        write("Medir o confirmar", at: CGPoint(x: 40, y: y), size: 11, bold: true, colour: .red)
+        y += 18
+        for (i, m) in plan.beforeCutting.enumerated() { row("\(i + 1). \(m.es)") }
+        // The heading goes to the next page with its first line, never alone at the foot of this one.
+        y += 8
+        if y + 18 + high("• " + (plan.cabinetDefaults.first ?? ""), width: page.width - 80, size: 9.5) > page.height - 40 {
+            ctx.beginPage()
+            heading("Antes de cortar (sigue)", "", plan: plan)
+            y = 78
+        }
+        write("Valores usuales: el cliente o el taller los puede cambiar", at: CGPoint(x: 40, y: y), size: 11, bold: true)
+        y += 18
+        for text in plan.cabinetDefaults { row("• " + text) }
+    }
+
     /// Writes the sheet to the temp folder and returns the file.
     static func pdf(for plan: KitchenPlan) throws -> URL {
         let pieces = plan.workshopPieces
@@ -368,6 +634,8 @@ enum WorkshopSheet {
                     plan: plan)
             drawPlan(plan, numbers: numbers, in: CGRect(x: 70, y: 90, width: page.width - 140, height: page.height - 160), g)
 
+            if pieces.contains(where: { plan.cabinet($0.item) != nil }) { beforePage(plan, ctx) }
+
             for w in walls {
                 let f = plan.frame(w)
                 ctx.beginPage()
@@ -377,10 +645,21 @@ enum WorkshopSheet {
                 drawWall(w, plan, numbers: numbers, in: CGRect(x: 80, y: 110, width: page.width - 160, height: page.height - 200), g)
             }
 
-            for piece in pieces where piece.item.corner != nil {
+            for piece in pieces {
+                if let cabinet = plan.cabinet(piece.item) {
+                    cabinetPages(piece, cabinet, plan: plan, ctx)
+                    continue
+                }
+                guard piece.item.corner != nil else { continue }
                 ctx.beginPage()
                 heading("Pieza \(piece.number): \(piece.what)", "Vista desde arriba · las dos paredes en negro · largos medidos desde la esquina", plan: plan)
                 drawCorner(piece.item, plan, in: CGRect(x: 230, y: 120, width: page.width - 460, height: page.height - 220), g)
+            }
+
+            if let worktop = plan.worktopDrawing {
+                ctx.beginPage()
+                heading("Cubierta", "Vista desde arriba · grueso \(cm(plan.cabinetStyle.safe.worktop)) cm · en azul, el contorno de la pieza que se empotra: el hueco se corta con su plantilla", plan: plan)
+                draw(worktop, in: CGRect(x: 60, y: 74, width: page.width - 120, height: page.height - 130), size: 8, g)
             }
 
             // The list, on as many pages as it needs.
@@ -426,12 +705,14 @@ private struct WorkshopSharedFile: Identifiable {
 
 /// The cabinets a workshop would build, the sheet to send them, and a way to find workshops nearby.
 struct WorkshopScreen: View {
-    let plan: KitchenPlan
+    @Binding var plan: KitchenPlan
     @Environment(\.dismiss) private var dismiss
     @State private var sharedFile: WorkshopSharedFile?
     @State private var problem: String?
     @State private var town = 0
     @State private var copied = false
+    @State private var floorHeight = 0.0
+    @State private var floorDepth = 0.0
 
     private static let towns = ["Near me", "Chilpancingo", "Acapulco", "Tierra Colorada"]
     private static let searches = [("Cocinas integrales", "cocinas integrales"),
@@ -451,6 +732,53 @@ struct WorkshopScreen: View {
         return "Hola, buenas tardes. Busco cotización para fabricar e instalar los muebles de \(room): \(count) piezas a la medida. Le envío el plano en PDF con las medidas de cada pieza. ¿Lo pueden fabricar? ¿Qué materiales manejan, cuánto costaría y en cuánto tiempo lo entregan? Gracias."
     }
 
+    private func style(_ field: WritableKeyPath<KCabinetStyle, Double>) -> Binding<Double> {
+        Binding(get: { plan.cabinetStyle[keyPath: field] }, set: { new in
+            var s = plan.cabinetStyle
+            s[keyPath: field] = new
+            plan.cabinets = s == KCabinetStyle() ? nil : s
+        })
+    }
+
+    /// The usual values every cabinet is drawn with. Changing one works every part out again.
+    @ViewBuilder private var standards: some View {
+        Section {
+            NumberField(label: "Height with the worktop", value: $floorHeight)
+            NumberField(label: "Depth", value: $floorDepth)
+            Button("Use these for every floor cabinet") { plan.setFloorCabinets(height: floorHeight, depth: floorDepth) }
+                .disabled(!plan.hasFloorCabinets || floorHeight < 500 || floorHeight > 1300 || floorDepth < 300 || floorDepth > 1000)
+        } header: {
+            Text("One height and depth for the floor cabinets")
+        } footer: {
+            Text("So their fronts and the worktop line up. It counts as your measurement, also on a corner cabinet. An island takes the height and keeps its own depth.")
+        }
+        .onAppear {
+            guard floorHeight == 0, let one = plan.items.first(where: { $0.kind.hasCounter && $0.standsOnFloor && $0.product == nil }) else { return }
+            floorHeight = one.height
+            floorDepth = one.depth
+        }
+        Section {
+            NumberField(label: "Box board", value: style(\.board))
+            NumberField(label: "Door board", value: style(\.front))
+            NumberField(label: "Back board", value: style(\.back))
+            NumberField(label: "Toe kick height", value: style(\.kickHeight))
+            NumberField(label: "Toe kick set back", value: style(\.kickRecess))
+            NumberField(label: "Worktop thickness", value: style(\.worktop))
+            NumberField(label: "Worktop past the doors", value: style(\.overhang))
+            ForEach(plan.cabinetStyle.limited, id: \.self) { Text($0).font(.footnote).foregroundStyle(.red) }
+            Picker("Handles", selection: Binding(get: { plan.cabinetStyle.handle }, set: { new in
+                var s = plan.cabinetStyle
+                s.handle = new
+                plan.cabinets = s == KCabinetStyle() ? nil : s
+            })) { ForEach(KHandleStyle.allCases) { Text($0.label).tag($0) } }
+            if plan.cabinets != nil { Button("Back to the usual values") { plan.cabinets = nil } }
+        } header: {
+            Text("How the cabinets are built")
+        } footer: {
+            Text("These are usual values, not measurements. Your workshop may work with others: ask, change them here, and the cut list follows. Doors, drawers and shelves are chosen on each cabinet.")
+        }
+    }
+
     var body: some View {
         let pieces = plan.workshopPieces
         NavigationStack {
@@ -467,6 +795,7 @@ struct WorkshopScreen: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             ForEach(piece.notes, id: \.self) { Text($0).font(.caption).foregroundStyle(.secondary) }
+                            if let cabinet = plan.cabinet(piece.item) { CutListView(cabinet: cabinet) }
                         }
                     }
                 } header: {
@@ -474,6 +803,19 @@ struct WorkshopScreen: View {
                 } footer: {
                     Text("Cabinets only, width × depth × height. Store products are bought, so they are not listed. The sheet is written in Spanish.")
                 }
+                let before = plan.beforeCutting
+                if !before.isEmpty {
+                    Section {
+                        ForEach(Array(before.enumerated()), id: \.offset) { i, m in
+                            Label { Text(m.en).font(.footnote) } icon: { Text("\(i + 1)").font(.footnote.weight(.semibold)).foregroundStyle(.orange) }
+                        }
+                    } header: {
+                        Text("Measure or decide before anybody cuts")
+                    } footer: {
+                        Text("Type each one in the app and every part is worked out again. What is missing reads POR MEDIR on the sheet.")
+                    }
+                }
+                if plan.hasMadeToMeasure || plan.cabinets != nil { standards }
                 Section {
                     Button {
                         do {
@@ -491,7 +833,7 @@ struct WorkshopScreen: View {
                         Text(problem).foregroundStyle(.red)
                     }
                 } footer: {
-                    Text("The plan from above, each wall from the front with every length, each corner cabinet by itself, and the numbered list. Send it by WhatsApp or email.")
+                    Text("The plan from above, what to measure first, each wall from the front, and for each cabinet its drawings, every board to cut and its hardware, then the worktop. Send it by WhatsApp or email.")
                 }
                 Section {
                     Picker("Where", selection: $town) {
@@ -526,5 +868,31 @@ struct WorkshopScreen: View {
             }
             .sheet(item: $sharedFile) { file in ShareSheet(items: [file.url]) }
         }
+    }
+}
+
+/// A cabinet's boards and hardware, folded until asked for. In Spanish, as the sheet has them.
+private struct CutListView: View {
+    let cabinet: KCabinet
+
+    var body: some View {
+        let rows = cabinet.cutList
+        DisclosureGroup("\(rows.map(\.count).reduce(0, +)) boards to cut") {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(rows, id: \.mark) { row in
+                    VStack(alignment: .leading, spacing: 0) {
+                        HStack(alignment: .firstTextBaseline) {
+                            Text("\(row.mark). \(row.count) × \(row.name)")
+                            Spacer(minLength: 6)
+                            Text("\(row.length) × \(row.width)").monospacedDigit().foregroundStyle(row.known ? Color.primary : Color.red)
+                        }
+                        Text(WorkshopSheet.material(row)).foregroundStyle(.secondary)
+                    }
+                    .font(.caption)
+                }
+                ForEach(cabinet.hardware, id: \.name) { Text("\($0.count) × \($0.name)").font(.caption).foregroundStyle(.secondary) }
+            }
+        }
+        .font(.caption.weight(.semibold))
     }
 }

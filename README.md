@@ -56,6 +56,16 @@ More stores: `tools/liverpool_catalog.py` (appliances, national price, no per-st
 `Sources/Catalog/liverpool-guerrero.json` and `interceramic-tiles.json`. Interceramic's fixtures are not read:
 their sizes are published only inside PDF sheets.
 
+Made-to-measure cabinets (`Sources/Cabinets.swift`): each one is worked out board by board from its own sizes: sides,
+floor, rails or top, back, shelves, dividers, doors or drawers with their hinges, handles, toe kick and worktop. The 3D
+view (with "Open doors"), the wall view, the workshop sheet's drawings and its cut list all come from those same boards.
+A cabinet that turns a corner is one box in L with a fixed curved panel; its doors hang where they open without meeting
+the fridge or the wall. A size nobody has measured stays a letter, so the cut list reads "H − 14" and never a guess.
+"How the cabinets are built" in Workshop sheet holds the usual values (16 mm board, 18 mm doors, 10 cm toe kick and so
+on), and each cabinet's own sheet its doors, drawers and shelves. A sink's or hob's cabinet narrower than its maker asks
+is widened out of the made-to-measure cabinet beside it (`KitchenPlan.widening`), never out of an appliance or a width
+that was typed, and always says what changed.
+
 Something already bought ("Something I own" in Add, or in an item's own sheet): photograph the label, the box
 or the product, or type its model. The phone reads the words and bar codes itself (`LabelScanner`, Apple's Vision,
 nothing is sent), and `LabelReader` matches them against `Sources/Catalog/known-products.json` (products whose

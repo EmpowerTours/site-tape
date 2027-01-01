@@ -102,6 +102,8 @@ extension KitchenPlan {
 struct Room3DView: UIViewRepresentable {
     let plan: KitchenPlan
     let selected: UUID?
+    /// Every cabinet's doors and drawers open, to see inside.
+    var opened = false
     /// Called with the item that was tapped.
     var onTap: ((UUID) -> Void)? = nil
 
@@ -111,6 +113,7 @@ struct Room3DView: UIViewRepresentable {
         var world = SCNNode()
         /// Drawn as a finished room: solid walls, a ceiling and the chosen tiles.
         var finished = false
+        var opened = false
         var onTap: ((UUID) -> Void)?
 
         @objc func tapped(_ gesture: UITapGestureRecognizer) {
@@ -144,7 +147,7 @@ struct Room3DView: UIViewRepresentable {
                 fetching.remove(address)
                 guard let image else { return }
                 photos[address] = image
-                if let plan = c.shown { rebuild(c, plan, c.picked, finished: c.finished) }
+                if let plan = c.shown { rebuild(c, plan, c.picked, finished: c.finished, opened: c.opened) }
             }
         }.resume()
     }
@@ -555,8 +558,8 @@ struct Room3DView: UIViewRepresentable {
 
     func updateUIView(_ view: SCNView, context: Context) {
         context.coordinator.onTap = onTap
-        if context.coordinator.shown != plan || context.coordinator.picked != selected {
-            Self.rebuild(context.coordinator, plan, selected)
+        if context.coordinator.shown != plan || context.coordinator.picked != selected || context.coordinator.opened != opened {
+            Self.rebuild(context.coordinator, plan, selected, opened: opened)
         }
     }
 
@@ -651,8 +654,9 @@ struct Room3DView: UIViewRepresentable {
         return renderer.snapshot(atTime: 0, with: size, antialiasingMode: .multisampling4X)
     }
 
-    fileprivate static func rebuild(_ c: Coordinator, _ plan: KitchenPlan, _ selected: UUID?, solid: Bool = false, finished: Bool = false) {
+    fileprivate static func rebuild(_ c: Coordinator, _ plan: KitchenPlan, _ selected: UUID?, solid: Bool = false, finished: Bool = false, opened: Bool = false) {
         c.shown = plan
+        c.opened = opened
         c.picked = selected
         c.finished = finished
         for child in c.world.childNodes { child.removeFromParentNode() }
@@ -770,6 +774,16 @@ struct Room3DView: UIViewRepresentable {
             // Local z runs out from the wall only when "out" is a quarter turn clockwise from "along".
             let side: Float = simd_dot(normal, P2(-axis.y, axis.x)) >= 0 ? 1 : -1
 
+            // A made-to-measure cabinet, board by board. The to-scale guide keeps plain boxes.
+            if !solid, let parts = plan.cabinetParts(it, open: opened ? 0.94 : 0) {
+                let group = frame()
+                for node in ProductShapes.nodes(parts, finish: it.look?.finish ?? .steel, side: side, picked: isPicked) {
+                    group.addChildNode(node)
+                }
+                c.world.addChildNode(group)
+                continue
+            }
+
             if let shape = plan.cornerShape(it) {
                 // One piece round the corner: its outline from above, raised to its height.
                 let body = raised(shape.outline, bottom: it.mount, up: bodyHeight, mat)
@@ -788,7 +802,7 @@ struct Room3DView: UIViewRepresentable {
                 ProductModels.shared.watch(c) { [weak c] arrived in
                     guard let c else { return false }
                     if let plan = c.shown, plan.items.contains(where: { ProductModels.sku(of: $0) == arrived }) {
-                        rebuild(c, plan, c.picked, finished: c.finished)
+                        rebuild(c, plan, c.picked, finished: c.finished, opened: c.opened)
                     }
                     return true
                 }
@@ -862,6 +876,19 @@ struct Room3DView: UIViewRepresentable {
                                    up: 40, out: 0, bottom: it.mount + bodyHeight, isPicked ? mat : top)
                 counter.name = it.id.uuidString
                 c.world.addChildNode(counter)
+            }
+        }
+        // A narrow gap between two cabinets: the worktop runs over it, and a strip closes it.
+        if !solid {
+            let s = plan.cabinetStyle.safe, wood = material(UIColor(red: 0.83, green: 0.70, blue: 0.50, alpha: 1))
+            for gap in plan.gaps {
+                let f = plan.frame(gap.wall), start = f.point(gap.span.a, 0), under = gap.bottom + gap.height - (gap.worktop ? s.worktop : 0)
+                if gap.worktop, s.worktop > 0 {
+                    c.world.addChildNode(slab(start: start, axis: f.axis, normal: f.normal, along: gap.span.length, thick: gap.depth + s.overhang,
+                                              up: s.worktop, out: gap.out, bottom: under, top))
+                }
+                c.world.addChildNode(slab(start: start, axis: f.axis, normal: f.normal, along: gap.span.length, thick: s.front,
+                                          up: max(1, under - gap.bottom - s.kickHeight - 3), out: gap.out + gap.depth - s.front, bottom: gap.bottom + s.kickHeight, wood))
             }
         }
         if modern {

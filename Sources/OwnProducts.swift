@@ -662,6 +662,14 @@ extension KItem {
         case .depth: depth = mm
         case .height: height = mm
         }
+        if kind.isCabinetry, product == nil { settle(side == .width ? .along : side == .depth ? .depth : .height) }
+    }
+
+    /// Somebody gave this size: it is no longer a usual one, nor one to be measured.
+    mutating func settle(_ size: KCornerSize) {
+        corner?.toMeasure.removeAll { $0 == size }
+        unmeasured?.removeAll { $0 == size }
+        if given?.contains(size) != true { given = (given ?? []) + [size] }
     }
 }
 
@@ -718,7 +726,7 @@ struct KPart: Equatable {
     enum Skin: String, Equatable {
         /// The product's own finish, on its front and on its sides.
         case finish, side
-        case steel, chrome, black, glossBlack, window, screen, seam, clearGlass, cabinet, worktop, inside
+        case steel, chrome, black, glossBlack, window, screen, seam, clearGlass, cabinet, door, board, worktop, inside
     }
     var shape: Shape
     /// A plate's outline is already in place, so only the height of its middle counts, and for a bow only
@@ -797,8 +805,8 @@ extension KItem {
         switch kind {
         case .fridge: return fridgeParts(look)
         case .stove: return stoveParts(look)
-        case .sink: return sinkParts(look)
-        case .cooktop: return cooktopParts(look)
+        case .sink: return carrierParts() + sinkParts(look, KCabinetStyle())
+        case .cooktop: return carrierParts() + cooktopParts(look, KCabinetStyle())
         case .hood: return hoodParts()
         case .washer: return washerParts(look)
         case .dishwasher: return dishwasherParts()
@@ -1058,38 +1066,55 @@ extension KItem {
 
     // MARK: set into a cabinet
 
-    /// The cabinet that carries a sink or a cooktop: open on top, with its doors.
+    /// The cabinet that carries a sink or a cooktop: open on top, with its doors. A plain box while a size is still being typed.
     private func carrierParts() -> [KPart] {
-        let w = width, d = depth, body = height - 40, kick = 100.0, board = 18.0
-        var parts = [box(20...(w - 20), 0...kick, 30...(d - 60), .black),
-                     box(0...board, kick...body, 0...(d - 20), .cabinet),
-                     box((w - board)...w, kick...body, 0...(d - 20), .cabinet),
-                     box(board...(w - board), kick...body, 0...board, .cabinet),
-                     box(board...(w - board), kick...(kick + board), board...(d - 20), .cabinet),
-                     box(board...(w - board), kick...body, (d - 24)...(d - 20), .seam)]
-        let doors = w > 620 ? 2 : 1
-        for k in 0..<doors {
-            let a = w * Double(k) / Double(doors) + 2, b = w * Double(k + 1) / Double(doors) - 2
-            parts.append(box(a...b, (kick + 2)...(body - 3), (d - 20)...d, .cabinet, round: 2))
-            let hold = doors == 1 ? b - 40 : (k == 0 ? b - 40 : a + 40)
-            parts.append(KPart(shape: .tube(radius: 6, length: 140, axis: 1), centre: SIMD3(hold, body - 130, d + 18), skin: .chrome))
-            for end in [body - 180, body - 80] {
-                parts.append(KPart(shape: .tube(radius: 4, length: 18, axis: 2), centre: SIMD3(hold, end, d + 9), skin: .chrome))
+        if let cabinet = KCabinet.plain(self, style: KCabinetStyle()) { return cabinet.parts() }
+        return [box(0...width, 0...max(height - 40, 1), 0...depth, .cabinet)]
+    }
+
+    /// The worktop and the sink or hob in it, without the cabinet. nil for sizes no such thing has.
+    func setIntoParts(_ style: KCabinetStyle) -> [KPart]? {
+        guard kind.isSetIntoCabinet, corner == nil, isRealSize else { return nil }
+        // One that nobody has chosen yet is drawn as a usual one.
+        let look = own?.look ?? KLook.guess(kind, from: name)
+        return kind == .sink ? sinkParts(look, style) : cooktopParts(look, style)
+    }
+
+    /// What of a sink meets its cabinet or leaves too little worktop, or nil when it fits.
+    func sinkClash(_ style: KCabinetStyle) -> KitchenPlan.BeforeCutting? {
+        guard kind == .sink, let own, own.widthMM > 0, own.depthMM > 0, own.widthFrom != .estimated, own.depthFrom != .estimated else { return nil }
+        let top = depth + style.overhang, (a, b) = insetCorners(style), t = style.board
+        let left = min(a.y, top - b.y)
+        func clash(_ es: String, _ en: String) -> KitchenPlan.BeforeCutting { .init(es: es, en: en) }
+        if left < 20 {
+            return clash("la pieza mide \(tallerCm(own.depthMM)) cm de fondo y la cubierta \(tallerCm(top)) cm: solo quedan \(tallerCm(max(0, left))) cm de cubierta delante o detrás de ella",
+                         "it is \(cmText(own.depthMM)) deep and the worktop \(cmText(top)), so only \(cmText(max(0, left))) of worktop is left in front of or behind it.")
+        }
+        let dividers = KCabinet.plain(self, style: style)?.panels.filter { $0.role == .divider } ?? []
+        for bowl in own.look?.bowls ?? [] {
+            let x = a.x + bowl.x, z = b.y - bowl.front
+            if x < t || x + bowl.width > width - t { return clash("una tina choca con el costado del mueble", "a bowl meets the side of its cabinet.") }
+            if z > depth - style.front - KCabinetStyle.bumper - t { return clash("una tina choca con el travesaño del frente", "a bowl meets the front rail of its cabinet.") }
+            if z - bowl.depth < t { return clash("una tina choca con el travesaño trasero", "a bowl meets the back rail of its cabinet.") }
+            let low = height - max(bowl.deep, 60)
+            if dividers.contains(where: { x < $0.hi.x - 0.5 && x + bowl.width > $0.lo.x + 0.5 && low < $0.hi.y - 0.5 && z > $0.lo.z && z - bowl.depth < $0.hi.z }) {
+                return clash("una tina choca con la división entre las puertas: no cortar así. Hacer el mueble con dos puertas, sin división, o cambiar su ancho",
+                             "a bowl meets the upright board between the doors. Give the cabinet two doors, so it has no such board, or another width.")
             }
         }
-        return parts
+        return nil
     }
 
     /// Where the piece sits on the worktop: in the middle, or as near as it fits. Back-left and front-right corners.
-    private var insetCorners: (a: P2, b: P2) {
-        let w = own?.widthMM ?? 0, d = own?.depthMM ?? 0, top = depth + 20
+    func insetCorners(_ style: KCabinetStyle) -> (a: P2, b: P2) {
+        let w = own?.widthMM ?? 0, d = own?.depthMM ?? 0, top = depth + style.overhang
         let wide = w > 0 ? w : width - 60, deep = d > 0 ? d : depth - 60
         let a = P2((width - wide) / 2, max(0, (top - deep) / 2))
         return (a, a + P2(wide, deep))
     }
 
-    private func sinkParts(_ look: KLook) -> [KPart] {
-        let top = height, (a, b) = insetCorners
+    private func sinkParts(_ look: KLook, _ style: KCabinetStyle) -> [KPart] {
+        let top = height, (a, b) = insetCorners(style), front = depth + style.overhang, thick = max(style.worktop, 1)
         let deepest = own?.heightMM ?? 0
         let bowls = look.bowls.isEmpty ? KLook.evenBowls(1, width: b.x - a.x, depth: b.y - a.y, deep: deepest) : look.bowls
         func outline(_ bowl: KBowl, grow: Double = 0) -> [P2] {
@@ -1098,10 +1123,10 @@ extension KItem {
             return roundedOutline(P2(a.x + bowl.x - grow, right - bowl.depth - grow), P2(a.x + bowl.x + bowl.width + grow, right + grow),
                                   back: bowl.backRound + grow, front: bowl.frontRound + grow)
         }
-        var parts = carrierParts()
-        let slab = [P2(0, 0), P2(width, 0), P2(width, depth + 20), P2(0, depth + 20)]
+        var parts: [KPart] = []
+        let slab = [P2(0, 0), P2(width, 0), P2(width, front), P2(0, front)]
         let cut = roundedOutline(a + P2(12, 12), b - P2(12, 12), back: 20, front: 20)
-        parts.append(KPart(shape: .plate(slab, holes: [cut], thick: 40), centre: SIMD3(0, top - 20, 0), skin: .worktop))
+        parts.append(KPart(shape: .plate(slab, holes: [cut], thick: thick), centre: SIMD3(0, top - thick / 2, 0), skin: .worktop))
         // The steel rim with the bowls cut out of it, lying on the worktop.
         parts.append(KPart(shape: .plate(roundedOutline(a, b, back: 22, front: 22), holes: bowls.map { outline($0) }, thick: 3),
                            centre: SIMD3(0, top + 1.5, 0), skin: .steel))
@@ -1133,11 +1158,11 @@ extension KItem {
         return parts
     }
 
-    private func cooktopParts(_ look: KLook) -> [KPart] {
-        let top = height, (a, b) = insetCorners
-        var parts = carrierParts()
-        let slab = [P2(0, 0), P2(width, 0), P2(width, depth + 20), P2(0, depth + 20)]
-        parts.append(KPart(shape: .plate(slab, holes: [], thick: 40), centre: SIMD3(0, top - 20, 0), skin: .worktop))
+    private func cooktopParts(_ look: KLook, _ style: KCabinetStyle) -> [KPart] {
+        let top = height, (a, b) = insetCorners(style), front = depth + style.overhang, thick = max(style.worktop, 1)
+        var parts: [KPart] = []
+        let slab = [P2(0, 0), P2(width, 0), P2(width, front), P2(0, front)]
+        parts.append(KPart(shape: .plate(slab, holes: [], thick: thick), centre: SIMD3(0, top - thick / 2, 0), skin: .worktop))
         let dark = look.finish == .black || look.finish == .blackSteel
         parts.append(KPart(shape: .plate(roundedOutline(a, b, back: 12, front: 12), holes: [], thick: 8), centre: SIMD3(0, top + 4, 0),
                            skin: dark ? .glossBlack : .steel))

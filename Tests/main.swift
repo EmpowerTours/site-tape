@@ -2,7 +2,7 @@ import Foundation
 import simd
 
 // Geometry check, run by CI:
-//   swiftc Sources/Geometry.swift Sources/PointCloud.swift Sources/Terrain.swift Sources/Kitchen.swift Sources/OwnProducts.swift Tests/main.swift -o geocheck && ./geocheck
+//   swiftc Sources/Geometry.swift Sources/PointCloud.swift Sources/Terrain.swift Sources/Kitchen.swift Sources/OwnProducts.swift Sources/Cabinets.swift Tests/main.swift -o geocheck && ./geocheck
 // Exits non-zero on the first wrong number.
 
 var failures = 0
@@ -1671,6 +1671,454 @@ for (label, w, l, openings) in windowRooms {
     }
 }
 
+
+
+// MARK: cabinets built board by board
+
+/// Whether two boards take up the same place, looked at every few millimetres.
+func boardsMeet(_ a: KPanel, _ b: KPanel) -> Bool {
+    let lo = simd_max(a.lo, b.lo) + SIMD3(repeating: 0.3), hi = simd_min(a.hi, b.hi) - SIMD3(repeating: 0.3)
+    guard lo.x < hi.x, lo.y < hi.y, lo.z < hi.z else { return false }
+    if a.outline.isEmpty && b.outline.isEmpty { return true }
+    let nx = max(2, Int((hi.x - lo.x) / 8)), nz = max(2, Int((hi.z - lo.z) / 8))
+    for i in 0...nx {
+        for j in 0...nz {
+            let at = P2(lo.x + (hi.x - lo.x) * Double(i) / Double(nx), lo.z + (hi.z - lo.z) * Double(j) / Double(nz))
+            if pointInside(at, a.plan) && pointInside(at, b.plan) { return true }
+        }
+    }
+    return false
+}
+
+/// What is wrong with a cabinet's boards: two in one place, a cut size that is not the board's own, or one past the cabinet's edge.
+func boardFaults(_ c: KCabinet) -> [String] {
+    var out: [String] = []
+    let deep = max(c.size.z, c.side?.x ?? 0)
+    for (i, p) in c.panels.enumerated() {
+        for q in c.panels[(i + 1)...] where boardsMeet(p, q) { out.append("\(p.name) and \(q.name) meet") }
+        let size = p.hi - p.lo
+        if p.outline.isEmpty {
+            let real = [size.x, size.y, size.z].sorted(), cut = [p.length.mm, p.width.mm, p.thick].sorted()
+            if zip(real, cut).contains(where: { abs($0 - $1) > 0.01 }) { out.append("\(p.name) is cut \(cut) and drawn \(real)") }
+        } else if !p.role.isFront {
+            let real = [size.x, size.z].sorted(), cut = [p.length.mm, p.width.mm].sorted()
+            if zip(real, cut).contains(where: { abs($0 - $1) > 0.01 }) || abs(size.y - p.thick) > 0.01 { out.append("\(p.name) is cut \(cut) and drawn \(real)") }
+        }
+        if p.lo.x < -0.01 || p.lo.z < -0.01 || p.lo.y < -0.01 || p.hi.x > c.size.x + 0.01 || p.hi.z > deep + 0.01 || p.hi.y > c.top + 0.01 { out.append("\(p.name) is past the cabinet's edge") }
+        if min(size.x, size.y, size.z) <= 0 { out.append("\(p.name) has no size") }
+    }
+    return out
+}
+/// What is wrong with a cabinet's drawings: a number that is not the length it stands beside, a whole size that is not there, or a board past the edges.
+func drawingFaults(_ c: KCabinet, _ it: KItem) -> [String] {
+    var out: [String] = [], drawings = [(c.topDrawing(), "top")]
+    for arm in 0..<(c.isCorner ? 2 : 1) {
+        drawings += [(c.frontDrawing(arm), "front \(arm)"), (c.insideDrawing(arm), "inside \(arm)"), (c.sideDrawing(arm), "side \(arm)")]
+        let whole = tallerCm(it.height), deep = tallerCm(arm == 0 ? it.depth : it.corner?.depth ?? 0), long = tallerCm(arm == 0 ? it.width : it.corner?.length ?? 0)
+        let front = c.frontDrawing(arm).dims.filter { $0.known }.map(\.text)
+        if !c.missing.contains(.height), !front.contains(whole) { out.append("front \(arm) has no height \(whole)") }
+        if !c.missing.contains(arm == 0 ? .along : .sideAlong), !front.contains(long) { out.append("front \(arm) has no width \(long)") }
+        if !c.missing.contains(arm == 0 ? .depth : .sideDepth), !c.sideDrawing(arm).dims.contains(where: { $0.text == deep }) { out.append("side \(arm) has no depth \(deep)") }
+    }
+    for (d, name) in drawings + c.shapedDrawings.map({ ($0, $0.title) }) {
+        for m in d.dims where m.known {
+            guard let said = m.text.split(separator: " ").compactMap({ Double($0) }).first else { out.append("\(name): \(m.text) is no number"); continue }
+            if abs(said * 10 - simd_distance(m.a, m.b)) > 0.51 { out.append("\(name): \(m.text) stands beside \(simd_distance(m.a, m.b))") }
+        }
+        if !name.hasPrefix("top"), d.shapes.contains(where: { $0.look != .wall && $0.look != .hidden && $0.points.contains { $0.y > max(it.height, it.width, it.corner?.length ?? 0) + 0.01 } }) { out.append("\(name): something is past the cabinet") }
+    }
+    return out
+}
+func boards(_ c: KCabinet?, _ role: KPanel.Role) -> [KPanel] { c?.panels.filter { $0.role == role } ?? [] }
+
+// A size and the sum behind it.
+let bHigh = KSize(.height, 900), bRun = (KSize(.sideAlong, 1600) - KSize(.depth, 600) - KSize(.curve, 90)) * 0.5 - 3
+expect("sizes: a known one is a number", (bHigh - 140).text([]) == "76", true)
+expect("sizes: a missing one is a sum to finish on site", (bHigh - 140).text([.height]) == "H − 14", true)
+expect("sizes: only what is missing stays a letter", bRun.text([.curve]) == "49.7 − R/2" && bRun.text([.sideAlong, .depth, .curve]) == "B/2 − FA/2 − R/2 − 0.3", true)
+expect("sizes: a size that does not hang on it is known", bRun.isKnown([.height]) && !bRun.isKnown([.curve]), true)
+expect("sizes: what cancels out is not missing", (bHigh - bHigh + 20).isKnown([.height]), true)
+
+// One plain base cabinet, every board by hand: 600 x 600 x 900.
+let bPlain = KCabinet.plain(KItem(kind: .base, wall: 0), style: KCabinetStyle())
+expect("cabinet: nothing wrong with its boards \(bPlain.map(boardFaults) ?? ["none"])", bPlain.map { boardFaults($0).isEmpty } ?? false, true)
+func bCut(_ c: KCabinet?, _ name: String) -> String { c?.cutList.filter { $0.name == name }.map { "\($0.count) of \($0.length) x \($0.width)" }.joined(separator: "; ") ?? "" }
+// 900 less a 40 worktop and a 100 toe kick; 600 less a 20 door and a 6 back.
+expect("cabinet: its sides \(bCut(bPlain, "Costado"))", bCut(bPlain, "Costado") == "2 of 76 x 57.4", true)
+expect("cabinet: its floor fits between them", bCut(bPlain, "Piso") == "1 of 56.8 x 57.4", true)
+expect("cabinet: two rails on top", bCut(bPlain, "Travesaño superior") == "2 of 56.8 x 10", true)
+expect("cabinet: its back covers it", bCut(bPlain, "Respaldo") == "1 of 60 x 76", true)
+expect("cabinet: one shelf that slides in", bCut(bPlain, "Repisa") == "1 of 56.6 x 55.4", true)
+expect("cabinet: one door", bCut(bPlain, "Puerta") == "1 of 75.7 x 59.7", true)
+expect("cabinet: a toe kick", bCut(bPlain, "Zoclo") == "1 of 60 x 10", true)
+expect("cabinet: three hinges on a door of over 6 kg", bPlain?.hardware.first?.count == 3 && bPlain?.hardware.first?.name.contains("cubierta total") == true, true)
+expect("cabinet: the cup goes where the hinge maker's sheet puts it for 16 mm board", KCabinet.cupCentre(half: false, style: KCabinetStyle()) == 21 && KCabinet.cupCentre(half: true, style: KCabinetStyle()) == 22.5, true)
+var bThick = KCabinetStyle(); bThick.board = 30
+expect("cabinet: and with a board those hinges don't fit it gives no number", KCabinet.cupCentre(half: false, style: bThick) == nil, true)
+expect("cabinet: two on a lighter one, more on a tall one", KCabinet.hinges(width: 450, height: 757, thick: 18) == 2 && KCabinet.hinges(width: 600, height: 1950, thick: 18) == 4, true)
+
+// Every kind, front and size: boards that add up, never two in one place.
+var bFaults: [String] = [], bBuilt = 0
+for kind in KItemKind.allCases where kind.isCabinetry {
+    for width in [90.0, 150, 300, 431.8, 600, 700, 914.4, 1200, 1500, 2400, 3300] {
+        for front in KFront.allCases {
+            for (depth, height) in [(600.0, kind.defaults.height), (350, 700)] {
+                for doors in [nil, 1, 3] as [Int?] {
+                    var it = KItem(kind: kind, wall: 0)
+                    it.width = width; it.depth = depth; it.height = height
+                    it.build = KCabinetBuild(front: front, doors: doors, shelves: doors == 3 ? 3 : nil)
+                    guard let c = KCabinet.plain(it, style: KCabinetStyle(), hinge: .right) else { continue }
+                    bBuilt += 1
+                    for f in boardFaults(c) + (depth == 350 ? drawingFaults(c, it) : []) where bFaults.count < 12 && !bFaults.contains(where: { $0.hasSuffix(f) }) { bFaults.append("\(kind.rawValue) \(front.rawValue) \(width) x \(depth) x \(height): \(f)") }
+                    // Doors and the gaps between them fill the front.
+                    let wide = c.doors.map { $0.width.mm + 3 }.reduce(0, +)
+                    if !c.doors.isEmpty, abs(wide - width) > 0.01, bFaults.count < 12 { bFaults.append("\(kind.rawValue) \(width): doors add up to \(wide)") }
+                }
+            }
+        }
+    }
+}
+expect("cabinet: \(bBuilt) cabinets with no board out of place \(bFaults)", bFaults.isEmpty && bBuilt > 500, true)
+
+// Round a corner, at either end, with small and large curves and none.
+func bCorner(_ a: Double, _ fa: Double, _ b: Double, _ fb: Double, radius: Double?, curved: Bool = true, left: Bool = true, missing: [KCornerSize] = [], front: KFront? = nil) -> KItem {
+    var it = KItem(kind: .base, wall: 0)
+    it.width = a; it.depth = fa; it.height = 900
+    it.corner = KCorner(atLeft: left, length: b, depth: fb, curved: curved, radius: radius, toMeasure: missing)
+    if let front { it.build = KCabinetBuild(front: front) }
+    return it
+}
+bFaults = []; bBuilt = 0
+for left in [true, false] {
+    for (a, fa, b, fb) in [(1600.2, 609.6, 698.5, 609.6), (698.5, 609.6, 1600.2, 609.6), (900, 600, 900, 600), (1200, 600, 1200, 600), (1500, 600, 900, 500), (2400, 600, 2000, 650), (1000, 600, 640, 600), (1050, 600, 1050, 600)] {
+        for (radius, curved) in [(nil, true), (89, true), (30, true), (250, true), (440, true), (nil, false)] as [(Double?, Bool)] {
+            for front in [nil, .drawers, .open] as [KFront?] {
+                for hang in [[true, true], [false, false]] {
+                    let it = bCorner(a, fa, b, fb, radius: radius, curved: curved, left: left, front: front)
+                    guard let c = KCabinet.cornered(it, style: KCabinetStyle(), hangAtEnd: hang) else { continue }
+                    bBuilt += 1
+                    for f in boardFaults(c) + drawingFaults(c, it) where bFaults.count < 12 && !bFaults.contains(where: { $0.hasSuffix(f) }) { bFaults.append("\(a) x \(b), radius \(radius ?? -1) \(curved), left \(left), \(front?.rawValue ?? "usual"): \(f)") }
+                }
+            }
+        }
+    }
+}
+expect("corner cabinet: \(bBuilt) with no board out of place \(bFaults)", bFaults.isEmpty && bBuilt > 300, true)
+expect("corner cabinet: a front with no room for a straight door gets a curved one",
+       KCabinet.cornered(bCorner(900, 600, 900, 600, radius: 300), style: KCabinetStyle())?.doors.map(\.name) == ["Puerta curva"], true)
+expect("corner cabinet: with a small curve and no straight front it says so",
+       KCabinet.cornered(bCorner(700, 600, 700, 600, radius: 90), style: KCabinetStyle())?.notes.contains { $0.contains("falta decidir cómo se abre") } ?? false, true)
+
+// Sizes still being typed must not stop the app.
+var bTyped = 0
+for kind in KItemKind.allCases where kind.isCabinetry {
+    for mm in [0.0, 1, 9, 45, 95, 150, 201, 260, 401, 560, 900, 3000, 9000] {
+        for side in 0..<3 {
+            var it = KItem(kind: kind, wall: 0)
+            it.measure(side == 0 ? .width : side == 1 ? .depth : .height, mm)
+            bTyped += KCabinet.plain(it, style: KCabinetStyle())?.parts(open: 1).count ?? 0
+            var turn = bCorner(1600, 600, 900, 600, radius: mm > 0 ? mm : nil)
+            if side == 0 { turn.width = mm } else if side == 1 { turn.depth = mm } else { turn.corner?.length = mm }
+            bTyped += KCabinet.cornered(turn, style: KCabinetStyle())?.parts(open: 1).count ?? 0
+        }
+    }
+}
+var bOdd = KCabinetStyle()
+for mm in [0.0, 1, 15, 160, 900] {
+    bOdd.board = mm; bOdd.front = mm; bOdd.back = mm; bOdd.kickHeight = mm; bOdd.kickRecess = mm; bOdd.worktop = mm; bOdd.overhang = mm; bOdd.gap = mm
+    bTyped += KCabinet.plain(KItem(kind: .base, wall: 0), style: bOdd)?.parts().count ?? 0
+    bTyped += KCabinet.cornered(bCorner(1600, 600, 900, 600, radius: 90), style: bOdd)?.parts().count ?? 0
+}
+expect("cabinet: any size at all can be typed", bTyped > 0, true)
+
+// G's own kitchen as the app saved it: the cabinet by the stove 21 in, the sink's 32 in, and the stove, sink and fridge already bought.
+func bKitchen() -> KitchenPlan? {
+    guard let drawing = KitchenPlan.fromSketch(kOneReading, name: "K") else { return nil }
+    let room = kTurnRoom(38.6)
+    var plan = room.taking(itemsOf: drawing, turns: room.turnsByFit(for: drawing)[0])
+    for (kind, model) in [(KItemKind.stove, "LRGL5841S"), (.sink, "DM 33.22"), (.fridge, "GM28LIP")] {
+        guard let place = plan.places(for: kind).first else { return nil }
+        plan.replace(place.id, with: own(model))
+    }
+    return plan
+}
+if let saved = bKitchen(), let bSink = saved.items.first(where: { $0.kind == .sink }), let bSpace = saved.items.first(where: { $0.name == "Space" }) {
+    expect("room: the saved kitchen has the fault", saved.issues().contains { $0.level == .error && $0.text.contains("needs a cabinet at least 90 cm wide, and this one is 81.3 cm") }, true)
+    expectD("room: the worktop goes on into the corner on the sink's right", min(saved.landing(for: bSink).right, 698), 698)
+    expect("room: and nothing says it does not", saved.issues().contains { $0.text.contains("0 cm on its right") }, false)
+    let change = saved.widening(bSink.id)
+    print("     \(change?.offer ?? "none")\n     \(change?.said ?? "none")")
+    expectD("room: the sink's cabinet becomes 36 in", change?.cabinet.to ?? 0, 914.4)
+    expect("room: 4 in come from the cabinet by the stove, 17 in are left", change?.others.map(\.id) == [bSpace.id] && abs((change?.others.first?.to ?? 0) - 431.6) < 0.01, true)
+    expect("room: the plan itself is untouched until somebody says so", saved == bKitchen().map { p in var q = p; q.id = saved.id; q.createdAt = saved.createdAt; for i in q.items.indices { q.items[i].id = saved.items[i].id }; return q }, true)
+    if var plan = change?.plan {
+        expect("room: nothing overlaps and nothing is an error any more", plan.issues().contains { $0.level == .error }, false)
+        let sink = plan.items.first { $0.kind == .sink }, space = plan.items.first { $0.id == bSpace.id }
+        expectD("room: the sink's cabinet keeps its right edge", (sink?.offset ?? 0) + (sink?.width ?? 0), bSink.offset + bSink.width)
+        expectD("room: the other one ends where it starts", (space?.offset ?? 0) + (space?.width ?? 0), sink?.offset ?? -1)
+        expectD("room: and still starts at the stove", space?.offset ?? -1, bSpace.offset)
+        expect("room: everything else is where it was", plan.items.filter { $0.id != bSink.id && $0.id != bSpace.id } == saved.items.filter { $0.id != bSink.id && $0.id != bSpace.id }, true)
+        expect("room: once is enough", plan.widening(bSink.id) == nil, true)
+
+        // Nothing has a size on the sheet that nobody gave.
+        guard let corner = plan.items.first(where: { $0.corner != nil }), let whole = plan.cabinet(corner) else { print("FAIL room: no corner cabinet"); exit(1) }
+        expect("room: the corner cabinet's height is a sum until it is measured", bCut(whole, "Costado").contains("H − 14 x"), true)
+        expect("room: its curve too", whole.cutList.contains { $0.name == "Panel curvo fijo" && !$0.known && $0.width.contains("R") }, true)
+        expect("room: what has to be measured is listed", plan.beforeCutting.contains { $0.es.contains("radio de la curva") } && plan.beforeCutting.contains { $0.es.contains("Pared 2") && $0.es.contains("escaneo") }
+               && plan.beforeCutting.contains { $0.es.contains("valor usual sin confirmar") } && plan.beforeCutting.contains { $0.es.contains("plantilla") } && plan.beforeCutting.contains { $0.es.contains("Hueco de 3.3 cm en la pared 2") }, true)
+
+        // G's sizes: 24 in deep, 90 cm high, and a radius. Every board gets its number.
+        plan.setFloorCabinets(height: 900, depth: 24 * kInch)
+        if let i = plan.items.firstIndex(where: { $0.corner != nil }) { plan.items[i].corner?.radius = 80; plan.items[i].settle(.curve) }
+        for it in plan.items where it.kind.isCabinetry && it.product == nil {
+            guard let c = plan.cabinet(it) else { expect("room: \(it.title) is built", false, true); continue }
+            expect("room: \(it.title), no board out of place \(boardFaults(c))", boardFaults(c).isEmpty, true)
+            expect("room: \(it.title), every number on its drawings is the length beside it \(drawingFaults(c, it))", drawingFaults(c, it).isEmpty, true)
+            expect("room: \(it.title), every size is a number", c.cutList.allSatisfy(\.known), true)
+            expect("room: \(it.title) has doors", c.doors.isEmpty, false)
+            for door in c.doors { expectD("room: a door of \(it.title) opens all the way", plan.opens(door, of: c, it), 90) }
+        }
+        expect("room: no usual size is left to confirm", plan.items.allSatisfy { plan.usualSizes($0).isEmpty }, true)
+        if let it = plan.items.first(where: { $0.corner != nil }), let c = plan.cabinet(it) {
+            expect("room: the corner cabinet has two doors, both hung on the board between them, away from the fridge and the corner",
+                   c.doors.count == 2 && Set(c.doors.compactMap { d -> Int? in if case .swing(let h, _, _)? = d.move { return Int((h.x / 10).rounded()) } else { return nil } }).count == 1, true)
+            expect("room: and the sheet says to set them at two heights", c.notes.contains { $0.contains("3.2 cm más arriba") }, true)
+            expect("room: its hinges are the ones that share a board", c.hardware.first?.name.contains("semicurva") == true && c.hardware.first?.count == 4, true)
+            // Fronts along the long wall: the other part's depth, the curve, the doors with their gaps.
+            expectD("room: its front adds up to its length", 609.6 + 80 + c.doors.map { $0.width.mm + 3 }.reduce(0, +), it.width)
+        }
+        if let it = plan.items.first(where: { $0.kind == .sink }), let c = plan.cabinet(it) {
+            expect("room: the sink's cabinet has two doors and is open at the back", c.doors.count == 2 && !c.sharesDivision && boards(c, .back).isEmpty && boards(c, .shelf).isEmpty, true)
+            expect("room: its bowls clear every board", it.sinkClash(KCabinetStyle()) == nil, true)
+            let bowls = (it.setIntoParts(KCabinetStyle()) ?? []).filter { $0.skin == .inside }.map(\.reach)
+            expect("room: looked at one by one", bowls.count == 4 && !bowls.contains { r in c.panels.contains { p in simd_reduce_min(simd_min(r.hi, p.hi) - simd_max(r.lo, p.lo)) > 0.5 } }, true)
+        }
+        if let it = plan.items.first(where: { $0.id == bSpace.id }), let c = plan.cabinet(it), let door = c.doors.first, case .swing(let hinge, _, _)? = door.move {
+            expect("room: the narrow cabinet's door hangs away from the stove", hinge.x > it.width / 2, true)
+        }
+        expect("room: the worktop is drawn with the sink on it", plan.worktopDrawing.map { d in d.shapes.contains { $0.look == .sink } && d.dims.contains { $0.text == "84" } } ?? false, true)
+        expect("room: it survives saving", (try? JSONDecoder().decode(KitchenPlan.self, from: (try? JSONEncoder().encode(plan)) ?? Data()))?.items == plan.items, true)
+        // The scan's wall is not to be trusted for the odd centimetres; once it is typed they are used first.
+        var typedWall = saved
+        typedWall.typed = [nil, 2839, nil]
+        let near = typedWall.widening(bSink.id)
+        expect("room: on a measured wall the free 3 cm go first", abs((near?.others.first?.to ?? 0) - (431.6 + 33)) < 0.5, true)
+        expect("room: still nothing overlaps", near?.plan?.issues().contains { $0.level == .error } ?? true, false)
+        // A width somebody typed is not touched.
+        var kept = saved
+        if let i = kept.items.firstIndex(where: { $0.id == bSpace.id }) { kept.items[i].settle(.along) }
+        expect("room: a width that was typed is left alone, and it says so",
+               kept.widening(bSink.id).map { $0.plan == nil && $0.offer.contains("there is no room on wall 2") && $0.offer.contains("you gave Space its width") } ?? false, true)
+        var appliance = saved
+        if let i = appliance.items.firstIndex(where: { $0.id == bSpace.id }) { appliance.items[i].kind = .dishwasher }
+        expect("room: nor is an appliance", appliance.widening(bSink.id).map { $0.plan == nil && $0.offer.contains("not made to measure") } ?? false, true)
+    } else {
+        expect("room: there is room", false, true)
+    }
+} else {
+    expect("room: the saved kitchen is there", false, true)
+}
+// Against a wall's end and between two neighbours, in centimetres: 5 cm are free, the rest comes from the wider one.
+do {
+    var plan = KitchenPlan(name: "R", corners: [kp(0, 0), kp(3000, 0), kp(3000, 2400), kp(0, 2400)], closed: true)
+    plan.typed = [3000, 2400, 3000, 2400]
+    var sink = kitem(.sink, wall: 0, at: 650, width: 800)
+    sink.own = KOwnPiece(brand: "T", model: "Z", widthMM: 840, depthMM: 500, heightMM: 200, minBaseMM: 900)
+    plan.items = [kitem(.base, wall: 0, at: 0, width: 600), sink, kitem(.base, wall: 0, at: 1450, width: 800)]
+    let made = plan.widening(sink.id)
+    expect("room: 5 cm free and 5 from the wider neighbour", made?.cabinet.to == 900 && made?.others.map(\.to) == [750] && made?.plan?.issues().contains { $0.level == .error } == false, true)
+    plan.items[0].width = 310; plan.items[1].offset = 310; plan.items[2] = kitem(.fridge, wall: 0, at: 1110, width: 900)
+    let none = plan.widening(sink.id)
+    expect("room: between a narrow cabinet and a fridge there is none", none?.plan == nil && none?.offer.contains("Beside it there are 1 cm to give") == true, true)
+    print("     \(none?.offer ?? "")")
+}
+
+// What can go wrong around a cabinet that grows, opens or is asked for something that does not fit.
+func bRoom(_ items: [KItem], _ openings: [KOpening] = []) -> KitchenPlan {
+    var plan = KitchenPlan(name: "R", corners: [kp(0, 0), kp(3000, 0), kp(3000, 2400), kp(0, 2400)], closed: true)
+    plan.typed = [3000, 2400, 3000, 2400]
+    plan.items = items
+    plan.openings = openings
+    return plan
+}
+func bWideSink(_ offset: Double, _ width: Double = 800, need: Double = 900) -> KItem {
+    var sink = kitem(.sink, wall: 0, at: offset, width: width)
+    sink.own = KOwnPiece(brand: "T", model: "Z", widthMM: 840, depthMM: 500, heightMM: 200, minBaseMM: need)
+    return sink
+}
+do {
+    // A cabinet, a doorway, the sink, a fridge: the cabinet past the doorway cannot give the sink its room.
+    let sink = bWideSink(1200), donor = kitem(.base, wall: 0, at: 100, width: 500), fridge = kitem(.fridge, wall: 0, at: 2000, width: 1000)
+    let door = KOpening(kind: .door, wall: 0, offset: 600, width: 600, sill: 0, height: 2000)
+    let past = bRoom([donor, sink, fridge], [door]).widening(sink.id)
+    expect("grow: never over a doorway: \(past?.offer ?? "none")", past != nil && past?.plan == nil && past?.offer.contains("is beside it") == true, true)
+    // With 6 cm of wall before the doorway only those are free, which is not enough.
+    var near = door; near.width = 540
+    expect("grow: nor part of the way over one", bRoom([donor, sink, fridge], [near]).widening(sink.id)?.plan == nil, true)
+    // A window over the worktop is no obstacle.
+    let window = KOpening(kind: .window, wall: 0, offset: 600, width: 600, sill: 1000, height: 900)
+    var beside = donor; beside.offset = 600; beside.width = 600
+    expect("grow: a window above the worktop does not matter", bRoom([beside, sink, fridge], [window]).widening(sink.id)?.cabinet.to == 900, true)
+
+    // A fridge on the next wall stands 65 cm out from it, over the end of this one.
+    let atEnd = bWideSink(1500)
+    var tall = kitem(.fridge, wall: 1, at: 0, width: 900); tall.depth = 650
+    let left = kitem(.fridge, wall: 0, at: 700, width: 800)
+    let round = bRoom([left, atEnd, tall]).widening(atEnd.id)
+    expect("grow: not into a fridge on the next wall: \(round?.offer ?? "none")", round != nil && round?.plan == nil, true)
+    // With room at its left it goes there, and nothing overlaps.
+    let other = bRoom([atEnd, tall]).widening(atEnd.id)
+    expect("grow: it goes the other way when it can", other?.cabinet.to == 900 && other?.plan.map { p in !p.overlap(p.items[0], p.items[1]) && p.items[0].offset + p.items[0].width <= 2350.01 } == true, true)
+    // An island in front of the free wall.
+    var island = KItem(kind: .island, wall: nil)
+    island.width = 600; island.depth = 600; island.centre = kp(2700, 500)
+    let blocked = bRoom([left, atEnd, island]).widening(atEnd.id)
+    expect("grow: nor into an island", blocked?.plan.map { p in !p.overlap(p.items[1], p.items[2]) } ?? true, true)
+}
+do {
+    // Three doors leave an upright board one bowl of 1 m would meet.
+    var sink = kitem(.sink, wall: 0, at: 0, width: 1200)
+    var piece = KOwnPiece(brand: "T", model: "Z", widthMM: 1100, depthMM: 500, heightMM: 200, minBaseMM: 0)
+    var look = KLook(); look.bowls = [KBowl(x: 40, front: 60, width: 1020, depth: 360, deep: 200)]
+    piece.look = look
+    sink.own = piece
+    sink.build = KCabinetBuild(front: nil, doors: 3, shelves: nil)
+    let clash = sink.sinkClash(KCabinetStyle())
+    expect("sink: a bowl that meets the board between the doors is said: \(clash?.en ?? "none")", clash?.en.contains("upright board") == true, true)
+    expect("sink: on the sheet too", bRoom([sink]).beforeCutting.contains { $0.es.contains("división entre las puertas") }, true)
+    sink.build = nil
+    expect("sink: with two doors there is no such board \(sink.sinkClash(KCabinetStyle())?.en ?? "")", sink.sinkClash(KCabinetStyle()) == nil, true)
+    // A worktop of no thickness does not take the sink away.
+    var plan = bRoom([sink]); var flat = KCabinetStyle(); flat.worktop = 0; plan.cabinets = flat
+    expect("sink: it is drawn with a worktop of no thickness", plan.cabinetParts(sink)?.contains { $0.skin == .steel } ?? false, true)
+}
+do {
+    // Too shallow for any slide: doors, and a word about it. Never a front with nothing behind it.
+    for front in [KFront.drawers, .drawerDoor] {
+        var it = KItem(kind: .base, wall: 0)
+        it.width = 600; it.depth = 270
+        it.build = KCabinetBuild(front: front)
+        let c = KCabinet.plain(it, style: KCabinetStyle())
+        expect("drawers: \(front.rawValue) too shallow for a slide becomes doors", c.map { boards($0, .drawerFront).isEmpty && !$0.doors.isEmpty && boards($0, .shelf).count == 1 && boardFaults($0).isEmpty && $0.notes.contains { $0.contains("Sin cajones") } } ?? false, true)
+        expect("drawers: and Checks says so", bRoom([it]).issues().contains { $0.text.contains("no room for drawers") }, true)
+        it.depth = 600
+        expect("drawers: \(front.rawValue) with room keeps them", bRoom([it]).cabinet(it).map { !boards($0, .drawerBox).isEmpty && !$0.notes.contains { $0.contains("Sin cajones") } } ?? false, true)
+    }
+    // Open means open, also round a corner.
+    let open = KCabinet.cornered(bCorner(1200, 600, 1200, 600, radius: nil, curved: false, front: .open), style: KCabinetStyle())
+    expect("corner cabinet: open has no front at all", open.map { c in !c.panels.contains { $0.role.isFront } && boards(c, .shelf).count == 1 } ?? false, true)
+    let bent = KCabinet.cornered(bCorner(1200, 600, 1200, 600, radius: 200, front: .open), style: KCabinetStyle())
+    expect("corner cabinet: nor with a curve", bent.map { c in !c.panels.contains { $0.role.isFront } && !c.notes.contains { $0.contains("panel curvo") } } ?? false, true)
+    let shut = KCabinet.cornered(bCorner(700, 600, 700, 600, radius: nil, curved: false), style: KCabinetStyle())
+    expect("corner cabinet: one too narrow for a door is still closed", shut.map { boards($0, .strip).count == 2 } ?? false, true)
+}
+do {
+    // A curved door turns out into the room: past a fridge that stands far out it cannot.
+    var corner = bCorner(900, 600, 900, 600, radius: 300)
+    corner.offset = 0
+    let alone = bRoom([corner])
+    guard let c = alone.cabinet(corner), let door = c.doors.first else { print("FAIL curved door: none"); exit(1) }
+    expectD("curved door: opens all the way with nothing beside it", alone.opens(door, of: c, corner), 90)
+    var fridge = kitem(.fridge, wall: 3, at: 700, width: 800); fridge.depth = 1000
+    let tight = bRoom([corner, fridge])
+    let got = tight.opens(door, of: c, corner)
+    expect("curved door: stops at a fridge beside it, at \(got)°", got < 80, true)
+    expect("curved door: and Checks says what to do", tight.issues().contains { $0.text.contains("make the curve smaller") }, true)
+}
+do {
+    // Split in two, each part keeps the sizes that were measured on it and no others.
+    var it = bCorner(1600, 600, 900, 600, radius: nil)
+    it.given = [.sideAlong, .height]
+    let two = bRoom([it]).splitCorner(it)
+    expect("split: a measured length stays with its own part", two.count == 2 && Set(two[0].given ?? []) == [.height] && Set(two[1].given ?? []) == [.along, .height], true)
+
+    // Three centimetres between two cabinets that stand 10 cm off the wall.
+    var a = kitem(.base, wall: 0, at: 0, width: 600), b = kitem(.base, wall: 0, at: 630, width: 600)
+    a.gap = 100; b.gap = 100
+    let gap = bRoom([a, b]).gaps.first
+    expect("gap: its strip stands where the cabinets' fronts are", gap?.out == 100 && gap?.depth == a.depth && gap?.worktop == true, true)
+    let high = [kitem(.tall, wall: 0, at: 0, width: 600), kitem(.tall, wall: 0, at: 630, width: 600)]
+    expect("gap: between two tall ones there is no worktop", bRoom(high).gaps.first.map { !$0.worktop && $0.height == high[0].height } ?? false, true)
+    expect("gap: and nothing says there is", bRoom(high).issues().contains { $0.text.contains("The worktop runs over it") }, false)
+    expect("gap: the strip there is the whole height", bRoom(high).beforeCutting.contains { $0.es.contains("de \(tallerCm(high[0].height - 103)) cm de alto") }, true)
+
+    // The worktop beside a sink reaches the sink, over the strip too.
+    let sink = kitem(.sink, wall: 0, at: 630, width: 800)
+    expectD("landing: counted to the sink's own edge", bRoom([kitem(.base, wall: 0, at: 0, width: 600), sink]).landing(for: sink).left, 630)
+    expectD("landing: not over an open gap", bRoom([kitem(.base, wall: 0, at: 0, width: 500), sink]).landing(for: sink).left, 0)
+
+    // One height for all, one depth for those on a wall.
+    var island = KItem(kind: .island, wall: nil); island.depth = 900
+    var all = bRoom([a, island])
+    all.setFloorCabinets(height: 870, depth: 580)
+    expect("floor cabinets: an island takes the height and keeps its depth", all.items.map(\.height) == [870, 870] && all.items.map(\.depth) == [580, 900], true)
+    expect("floor cabinets: a room without any says so", bRoom(high).hasFloorCabinets, false)
+    var past = KCabinetStyle(); past.kickHeight = 300
+    expect("style: what is past the limit is said: \(past.limited)", past.limited == ["Toe kick height: the sheet uses 25 cm, not 30 cm. That is the most it can be."] && KCabinetStyle().limited.isEmpty, true)
+}
+
+// Too low, too thin, off the floor, at the edge of the room.
+do {
+    var low = KItem(kind: .base, wall: 0); low.height = 400
+    for front in [KFront.drawers, .drawerDoor] {
+        low.build = KCabinetBuild(front: front)
+        let c = KCabinet.plain(low, style: KCabinetStyle())
+        expect("drawers: \(front.rawValue) too low for the stack becomes doors", c.map { boards($0, .drawerFront).isEmpty && !$0.doors.isEmpty && $0.notes.contains { $0.contains("Sin cajones") } } ?? false, true)
+    }
+    var turn = bCorner(2400, 600, 2000, 600, radius: 90, front: .drawers); turn.height = 400
+    expect("corner cabinet: the same there", KCabinet.cornered(turn, style: KCabinetStyle()).map { boards($0, .drawerFront).isEmpty && !$0.doors.isEmpty && $0.notes.contains { $0.contains("Sin cajones") } } ?? false, true)
+    for left in [true, false] {
+        let it = bCorner(1200, 600, 1200, 600, radius: nil, curved: false, left: left, front: .open)
+        guard let c = KCabinet.cornered(it, style: KCabinetStyle()) else { expect("corner cabinet: open is built", false, true); continue }
+        for arm in 0..<2 {
+            let reach = Set(c.sideDrawing(arm).shapes.filter { $0.look == .cut }.compactMap { $0.points.map(\.x).max() })
+            expect("corner cabinet: open, its section goes as deep as its boards \(reach.sorted())", reach.contains(600) && reach.contains(580) && !reach.contains(518), true)
+        }
+    }
+
+    var thin = KCabinetStyle(); thin.front = 12
+    let door = KCabinet.plain(KItem(kind: .base, wall: 0), style: thin)
+    expect("hinges: none is named for a door their cup would go through", door?.hardware.contains { $0.name.contains("Blum") } == false && door?.hardware.first?.name.contains("POR ELEGIR") == true && door?.hardware.first?.count == 2, true)
+    var room = bRoom([kitem(.base, wall: 0, at: 0, width: 600)]); room.cabinets = thin
+    expect("hinges: nor a hole", room.cabinetDefaults.contains { $0.contains("Barrenos") } == false && room.cabinetDefaults.contains { $0.contains("barrenar según su propia hoja") }, true)
+    room.cabinets = nil
+    expect("hinges: on a usual door both are", room.cabinetDefaults.contains { $0.contains("71B3550") } && room.cabinetDefaults.contains { $0.contains("21 mm") && $0.contains("22.5 mm") }, true)
+
+    var a = kitem(.base, wall: 0, at: 0, width: 600), b = kitem(.base, wall: 0, at: 630, width: 600)
+    a.mount = 100; b.mount = 100
+    let gap = bRoom([a, b]).gaps.first
+    expect("gap: off the floor as its neighbours are", gap?.bottom == 100 && gap?.height == a.height, true)
+
+    var free = bWideSink(0, 800, need: 1200); free.wall = nil; free.centre = kp(2500, 1200)
+    let out = bRoom([free]).widening(free.id)
+    expect("grow: one that stands free stays in the room: \(out?.offer ?? "none")", out != nil && out?.plan == nil, true)
+    free.centre = kp(1500, 1200)
+    expect("grow: and grows where there is room", bRoom([free]).widening(free.id)?.plan?.items.first?.width == 1200, true)
+
+    var long = kitem(.base, wall: 0, at: 0, width: 1600), short = kitem(.base, wall: 3, at: 1500, width: 900)
+    long.settle(.depth); short.settle(.along)
+    var joined = bRoom([long, short])
+    let did = joined.joinCorner(long.id)
+    let whole = joined.items.first
+    expect("join: what was given on either part stays given \(whole?.given ?? [])", did && whole?.given.map(Set.init) == [.depth, .sideAlong], true)
+    expect("join: and goes back with it", whole.map { joined.splitCorner($0).map { Set($0.given ?? []) } } == [[.depth], [.along]], true)
+
+    var gone = bRoom([low]); gone.items[0].height = 300
+    expect("style: its settings stay while nothing can be built", gone.cabinet(gone.items[0]) == nil && gone.hasMadeToMeasure, true)
+}
+
+// Every hinge has its plate and its screws, and a handle both its lengths.
+if let plan = bKitchen().flatMap({ p in p.items.first { $0.kind == .sink }.flatMap { p.widening($0.id)?.plan } }) {
+    let all = plan.items.compactMap { plan.cabinet($0) }.flatMap(\.hardware)
+    func count(_ part: String) -> Int { all.filter { $0.name.contains(part) }.map(\.count).reduce(0, +) }
+    let counted: [Int] = [count("71B3550"), count("71B3650"), count("173H7100"), count("3.5 × 15"), count("Jaladera")]
+    expect("hardware: 6 and 4 hinges, 10 plates, 40 screws, 5 handles \(counted)", counted == [6, 4, 10, 40, 5], true)
+    expect("hardware: the handle's holes and its length", all.contains { $0.name.contains("12.8 cm entre barrenos, 19 cm de largo") } && plan.cabinetDefaults.contains { $0.contains("barrenos a 9.1 y 21.9 cm") }, true)
+    var wide = plan; var style = KCabinetStyle(); style.board = 18; wide.cabinets = style
+    let other: [KHardware] = wide.items.compactMap { wide.cabinet($0) }.flatMap(\.hardware)
+    let plates: Int = other.filter { $0.name.hasPrefix("Placa") }.map(\.count).reduce(0, +), hinges: Int = other.filter { $0.name.hasPrefix("Bisagra") }.map(\.count).reduce(0, +)
+    expect("hardware: every hinge has a plate, or says one is to be chosen", plates == hinges && hinges == 10, true)
+}
 
 if failures > 0 {
     print("\(failures) geometry check(s) failed")

@@ -45,6 +45,8 @@ enum ProductShapes {
         case .clearGlass: return paint(UIColor(red: 0.80, green: 0.88, blue: 0.92, alpha: 1), shine: 0.9, hard: 0.8, alpha: 0.22)
         // As the plain cabinets and worktops of the 3D view are drawn.
         case .cabinet: return paint(UIColor(red: 0.80, green: 0.66, blue: 0.45, alpha: 1), shine: 0)
+        case .door: return paint(UIColor(red: 0.83, green: 0.70, blue: 0.50, alpha: 1), shine: 0.08)
+        case .board: return paint(UIColor(white: 0.90, alpha: 1), shine: 0)
         case .worktop: return paint(UIColor(white: 0.93, alpha: 1), shine: 0)
         case .inside: return paint(UIColor(red: 0.62, green: 0.63, blue: 0.65, alpha: 1), shine: 0.5, hard: 0.4)
         }
