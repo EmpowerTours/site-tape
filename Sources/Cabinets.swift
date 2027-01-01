@@ -463,6 +463,26 @@ extension KCabinet {
         return n
     }
 
+    // The hinges recommended: clip-on, 110°, soft close, a cup of 35 mm. Any maker's equivalent does, drilled as its own sheet says.
+    static let fullHinge = "Bisagra de cazoleta 35 mm, recta (cubierta total), 110°, cierre suave: Blum 71B3550 o equivalente"
+    static let halfHinge = "Bisagra de cazoleta 35 mm, semicurva (media cubierta), 110°, cierre suave: Blum 71B3650 o equivalente"
+
+    private static let sharedNote = "Dos puertas cuelgan de la misma división: poner las bisagras de una 3.2 cm más arriba, para que los tornillos de sus placas no se encuentren dentro del tablero"
+
+    /// Whether two doors hang back to back on one upright.
+    var sharesDivision: Bool {
+        let at = doors.compactMap { d -> P2? in if case .swing(let hinge, _, _)? = d.move { return hinge } else { return nil } }
+        return at.indices.contains { i in at[(i + 1)...].contains { simd_distance($0, at[i]) < 2 * KCabinetStyle().board } }
+    }
+
+    /// From the door's edge to the middle of the hinge's cup, for those two on a 0 mm plate. Their sheets give how far the door
+    /// covers the side as a fixed 11 mm, or 1.5 mm for the half one, plus what is left between the cup and the edge, which may
+    /// be 3 to 7 mm. nil when this board needs another plate.
+    static func cupCentre(half: Bool, style s: KCabinetStyle) -> Double? {
+        let covers = (half ? s.board / 2 : s.board) - s.gap / 2, edge = covers - (half ? 1.5 : 11)
+        return edge >= 3 && edge <= 7 ? edge + 17.5 : nil
+    }
+
     private static let banded = "4 cantos"
 
     // MARK: along one wall
@@ -612,8 +632,8 @@ extension KCabinet {
         }
         c.panels = b.panels
 
-        if hingeCount > 0 { c.hardware.append(KHardware(name: "Bisagra de cazoleta 35 mm, recta (cubierta total), cierre suave", count: hingeCount)) }
-        if halves > 0 { c.hardware.append(KHardware(name: "Bisagra de cazoleta 35 mm, semicurva (media cubierta), cierre suave", count: halves)) }
+        if hingeCount > 0 { c.hardware.append(KHardware(name: fullHinge, count: hingeCount)) }
+        if halves > 0 { c.hardware.append(KHardware(name: halfHinge, count: halves)) }
         let slides = c.panels.filter { $0.role == .drawerFront }.count
         if slides > 0, let slide = c.panels.first(where: { $0.role == .drawerBox }) {
             c.hardware.append(KHardware(name: "Par de correderas telescópicas de extensión total, \(slide.length.text(c.missing)) cm", count: slides, note: "12.7 mm de holgura por lado"))
@@ -622,6 +642,7 @@ extension KCabinet {
         if pins > 0 { c.hardware.append(KHardware(name: "Soporte de repisa de 5 mm", count: pins)) }
         if kick > 0 { c.hardware.append(KHardware(name: "Pata niveladora de \(tallerCm(kick)) cm", count: 2 * (Int((w / 900).rounded(.up)) + 1))) }
         if it.kind == .wallCabinet { c.hardware.append(KHardware(name: "Colgador ajustable con su riel a la pared", count: 2 * bays.count)) }
+        if c.sharesDivision { c.notes.append(sharedNote) }
         if sinks { c.notes.append("Sin respaldo ni repisa: queda libre para las tinas, el céspol y las llaves de agua") }
         if blocked { c.notes.append("Sin puerta: su frente queda tapado por el mueble de la otra pared") }
         return c
@@ -830,8 +851,8 @@ extension KCabinet {
         }
         c.panels = b.panels
 
-        if full > 0 { c.hardware.append(KHardware(name: "Bisagra de cazoleta 35 mm, recta (cubierta total), cierre suave", count: full)) }
-        if halves > 0 { c.hardware.append(KHardware(name: "Bisagra de cazoleta 35 mm, semicurva (media cubierta), cierre suave", count: halves)) }
+        if full > 0 { c.hardware.append(KHardware(name: fullHinge, count: full)) }
+        if halves > 0 { c.hardware.append(KHardware(name: halfHinge, count: halves)) }
         let slides = c.panels.filter { $0.role == .drawerFront }.count
         if slides > 0, let slide = c.panels.first(where: { $0.role == .drawerBox }) {
             c.hardware.append(KHardware(name: "Par de correderas telescópicas de extensión total, \(slide.length.text(c.missing)) cm", count: slides, note: "12.7 mm de holgura por lado"))
@@ -848,6 +869,7 @@ extension KCabinet {
             c.notes.append("El panel curvo va fijo" + (r < 150 ? ". Es una curva cerrada: el taller decide cómo hacerla (triplay o MDF flexible en capas sobre molde, o pieza maciza)" : ""))
         }
         if !anyDoor, !curveOpens, it.build?.front != .open { c.notes.append("No queda frente recto para una puerta: falta decidir cómo se abre") }
+        if c.sharesDivision { c.notes.append(sharedNote) }
         c.notes.append("Armado en una pieza: comprobar que pasa por la puerta de la casa o armarlo en obra")
         return c
     }
@@ -1685,12 +1707,17 @@ extension KitchenPlan {
     /// The usual values the sheet is drawn with, for the workshop to check or change.
     var cabinetDefaults: [String] {
         let s = cabinetStyle.safe
+        func cup(_ half: Bool) -> String {
+            guard let mm = KCabinet.cupCentre(half: half, style: s) else { return "lo que pida su hoja con este tablero" }
+            return mm == mm.rounded() ? "\(Int(mm)) mm" : String(format: "%.1f mm", mm)
+        }
         return ["Caja: melamina de \(tallerCm(s.board)) cm (tablero MDP; en cocina conviene el resistente a la humedad). Repisas de más de 80 cm de claro: 2.5 cm",
                 "Puertas y frentes: MDF de \(tallerCm(s.front)) cm, lisos, sobrepuestos a la caja, con \(tallerCm(s.gap)) cm entre puertas",
                 "Respaldo: MDF de \(tallerCm(s.back)) cm sobrepuesto por atrás",
                 "Zoclo de \(tallerCm(s.kickHeight)) cm de alto, remetido \(tallerCm(s.kickRecess)) cm, sobre patas niveladoras",
                 "Cubierta de \(tallerCm(s.worktop)) cm de grueso que vuela \(tallerCm(s.overhang)) cm; material por definir",
-                "Bisagras de cazoleta de 35 mm: centro a 2.2 cm del canto y a 10 cm de los extremos de la puerta, o como pida la bisagra que se compre",
+                "Bisagras recomendadas: de clip, cazoleta de 35 mm, 110° y cierre suave. Recta (Blum CLIP top BLUMOTION 71B3550) donde la puerta cubre todo el costado, semicurva (71B3650) donde dos puertas comparten una división. El taller puede poner otra equivalente",
+                "Barrenos para esas dos, con placa de 0 mm: cazoleta de 13 mm de fondo con el centro a \(cup(false)) del canto en la recta y a \(cup(true)) en la semicurva, tornillos a 45 mm entre sí y 9.5 mm más adentro, placa a 37 mm del frente del costado. Primera y última bisagra a 10 cm de los extremos de la puerta. Con otra bisagra, los de su propia hoja",
                 s.handle == .bar ? "Jaladeras de barra de 16 cm entre extremos: paradas, a 4.5 cm del canto que abre y a 6 cm de la orilla de arriba de la puerta (de la de abajo en muebles colgados)" : "Sin jaladeras: tirador en el canto o de empujar",
                 "Las medidas de la lista de corte son de la pieza terminada, con su cubrecanto: descontar el grueso del canto al cortar"]
     }
