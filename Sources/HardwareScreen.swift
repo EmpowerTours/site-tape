@@ -178,7 +178,7 @@ extension KitchenPlan {
         for it in pieces {
             guard let c = cabinet(it) else { continue }
             let s = c.style
-            for d in c.doors where d.outline.isEmpty {
+            for d in c.doors where d.outline.isEmpty && KCabinet.hingesFit(s) {
                 let g = KGuide.hinge(s.finish.hingePart(half: d.note.contains("media")), board: s.board, door: d.thick, gap: s.gap)
                 if !out.contains(where: { $0.name == g.name }) { out.append(g) }
             }

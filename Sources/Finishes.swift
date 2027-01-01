@@ -403,14 +403,14 @@ enum KHinge: String, Codable, CaseIterable, Identifiable {
     var edge: ClosedRange<Double> { self == .wide ? 3...8 : 3...7 }
 
     /// The line for the hardware list.
-    func name(half: Bool) -> String {
+    func name(half: Bool, chosen: Bool = false) -> String {
         let how: String
         switch self {
         case .soft, .wide: how = "cierre suave"
         case .plain: how = "con resorte"
         case .push: how = "sin resorte, para abrir al empujar"
         }
-        return "Bisagra de cazoleta 35 mm, \(half ? "semicurva (media cubierta)" : "recta (cubierta total)"), \(opens)°, \(how): Blum \(model(half: half)) o equivalente"
+        return "Bisagra de cazoleta 35 mm, \(half ? "semicurva (media cubierta)" : "recta (cubierta total)"), \(opens)°, \(how). \(chosen ? "Elegida" : "Sugerida"): Blum \(model(half: half)) o equivalente"
     }
 
     /// The fronts it can be screwed to. Under 16 mm less than 3 mm of door is left behind the cup; over 24 mm a door

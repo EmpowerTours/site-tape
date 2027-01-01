@@ -347,3 +347,40 @@ extension KitchenPlan {
         return p
     }
 }
+
+// MARK: where to look from
+
+extension KitchenPlan {
+    /// A place to see the made pieces from with nothing tall in front of them: the one given when it is clear, otherwise
+    /// the nearest to it on a circle around what is looked at.
+    func clearView(of middle: P2, from straight: P2) -> P2 {
+        let made = madePieces, ids = Set(made.map(\.id))
+        let tall = items.filter { !ids.contains($0.id) && $0.mount < 1500 && $0.top > 1250 }
+        let rings = tall.flatMap { parts(of: $0) }
+        guard !rings.isEmpty else { return straight }
+        let marks = made.flatMap { outline(of: $0) }, arm = straight - middle
+        func hidden(_ eye: P2) -> Double {
+            var n = 0
+            for m in marks {
+                let blocked = (1..<30).contains { k in
+                    let p = eye + (m - eye) * (Double(k) / 30)
+                    return rings.contains { pointInside(p, $0) }
+                }
+                if blocked { n += 1 }
+            }
+            // Right behind something tall, or inside it, there is nothing to see.
+            let close = rings.contains { ring in pointInside(eye, ring) || ring.contains { simd_distance($0, eye) < 700 } }
+            return Double(n) / Double(max(marks.count, 1)) + (close ? 1 : 0)
+        }
+        var best = straight, least = hidden(straight)
+        for step in 1...7 {
+            for way in [1.0, -1.0] {
+                let a = way * Double(step) * 9 * Double.pi / 180
+                let eye = middle + P2(arm.x * cos(a) - arm.y * sin(a), arm.x * sin(a) + arm.y * cos(a))
+                let now = hidden(eye) + Double(step) * 0.02
+                if now < least - 0.001 { least = now; best = eye }
+            }
+        }
+        return best
+    }
+}

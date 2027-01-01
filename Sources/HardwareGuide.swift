@@ -50,7 +50,10 @@ struct KArt: Codable, Equatable {
         guard r > 0 else { return put([P2(x0, y0), P2(x1, y0), P2(x1, y1), P2(x0, y1)], ink) }
         var p: [P2] = []
         for (c, from) in [(P2(x1 - r, y0 + r), -90.0), (P2(x1 - r, y1 - r), 0), (P2(x0 + r, y1 - r), 90), (P2(x0 + r, y0 + r), 180)] {
-            p += (0...6).map { c + P2(cos((from + Double($0) * 15) * .pi / 180), sin((from + Double($0) * 15) * .pi / 180)) * r }
+            for k in 0...6 {
+                let a: Double = (from + Double(k) * 15) * Double.pi / 180
+                p.append(c + P2(cos(a), sin(a)) * r)
+            }
         }
         put(p, ink)
     }

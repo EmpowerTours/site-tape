@@ -29,7 +29,8 @@ struct NumberField: View {
         .onChange(of: text) { _, new in
             // Showing a size rounds it: only what somebody types may change it, or count as measured.
             guard focused || new != Self.show(value / factor) else { return }
-            if let v = Self.parse(new), abs(v * factor - value) > 0.01 { value = v * factor }
+            // Typing the number that was already there counts too: somebody has just said it is right.
+            if let v = Self.parse(new), focused || abs(v * factor - value) > 0.01 { value = v * factor }
         }
         .onChange(of: value) { _, new in
             if !focused { text = Self.show(new / factor) }
@@ -1267,6 +1268,8 @@ private struct ItemSheet: View {
     @State private var roomNote: String?
     @State private var before: KitchenPlan?
     @State private var showLook = false
+    /// Waiting for the product screen to close. Cancelled with this sheet, which has to be there to say what moved and to undo it.
+    @State private var growing: Task<Void, Never>?
 
     /// The own-product screen, on nothing yet or on what was found before.
     private struct Owning: Identifiable {
@@ -1287,13 +1290,17 @@ private struct ItemSheet: View {
             OwnProductScreen(plan: plan, target: id, starting: sheet.starting) { found, place in
                 if let place {
                     plan.replace(place, with: found)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { makeRoom() }
+                    growing = Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 700_000_000)
+                        if !Task.isCancelled { makeRoom(for: place) }
+                    }
                 } else {
                     _ = plan.add(found, wall: plan.items.first { $0.id == id }?.wall)
                 }
             }
         }
         .sheet(isPresented: $showLook) { LookScreen(plan: $plan, target: id) }
+        .onDisappear { growing?.cancel() }
         .alert("Its cabinet", isPresented: Binding(get: { roomNote != nil }, set: { if !$0 { roomNote = nil } })) {
             if let old = before {
                 Button("Undo") { plan = old; before = nil }
@@ -1305,8 +1312,8 @@ private struct ItemSheet: View {
     }
 
     /// Gives a sink's cabinet the width its maker asks for, and says what changed.
-    private func makeRoom() {
-        guard let change = plan.widening(id) else { return }
+    private func makeRoom(for item: UUID) {
+        guard let change = plan.widening(item) else { return }
         if let changed = change.plan {
             before = plan
             plan = changed
@@ -1437,7 +1444,7 @@ private struct ItemSheet: View {
             if let change = plan.widening(id) {
                 Section {
                     if change.plan != nil {
-                        Button { makeRoom() } label: { Label(change.offer, systemImage: "arrow.left.and.right") }
+                        Button { makeRoom(for: id) } label: { Label(change.offer, systemImage: "arrow.left.and.right") }
                     } else {
                         Text(change.offer).foregroundStyle(.orange)
                     }
