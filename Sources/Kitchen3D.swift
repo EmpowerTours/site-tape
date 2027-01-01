@@ -584,17 +584,19 @@ struct Room3DView: UIViewRepresentable {
         let tall = plan.madePieces.map(\.top).max() ?? 900
         let far = max((b - a) * 0.72, tall * 1.15, 1700)
         let shift: Double = (a + b) / 2 - (b - a) * 0.12
-        let from: P2 = side * shift + to * (near + far)
+        let straight: P2 = side * shift + to * (near + far)
+        let from = plan.clearView(of: middle, from: straight)
         let target = SCNVector3(Float(middle.x / 1000), Float(min(tall * 0.52, 1150) / 1000), Float(middle.y / 1000))
         eye.position = SCNVector3(Float(from.x / 1000), 1.62, Float(from.y / 1000))
-        eye.look(at: target)
+        // With the floor level, whatever way the eye looked before.
+        eye.look(at: target, up: SCNVector3(0, 1, 0), localFront: SCNVector3(0, 0, -1))
         eye.camera?.fieldOfView = 52
-        eye.camera?.screenSpaceAmbientOcclusionIntensity = 1.1
-        eye.camera?.screenSpaceAmbientOcclusionRadius = 0.25
+        // Its dark halos hide the colours this view is for. Two lamps give the depth.
+        eye.camera?.screenSpaceAmbientOcclusionIntensity = 0
 
         let all = SCNLight()
         all.type = .ambient
-        all.intensity = 560
+        all.intensity = 470
         let allNode = SCNNode()
         allNode.light = all
         scene.rootNode.addChildNode(allNode)
@@ -614,6 +616,14 @@ struct Room3DView: UIViewRepresentable {
         lampNode.position = SCNVector3(Float(high.x / 1000), 3.6, Float(high.y / 1000))
         lampNode.look(at: target)
         scene.rootNode.addChildNode(lampNode)
+        let soft = SCNLight()
+        soft.type = .directional
+        soft.intensity = 210
+        let softNode = SCNNode(), other = from - side * 2200
+        softNode.light = soft
+        softNode.position = SCNVector3(Float(other.x / 1000), 2.0, Float(other.y / 1000))
+        softNode.look(at: target)
+        scene.rootNode.addChildNode(softNode)
         return (from, target)
     }
 
@@ -947,11 +957,13 @@ struct Room3DView: UIViewRepresentable {
         if !solid {
             let s = plan.cabinetStyle.safe, wood = plan.roomFinishing.frontTint.map(ProductShapes.surface) ?? material(UIColor(red: 0.83, green: 0.70, blue: 0.50, alpha: 1))
             for gap in plan.gaps {
-                let f = plan.frame(gap.wall), start = f.point(gap.span.a, 0), under = gap.height - s.worktop
-                c.world.addChildNode(slab(start: start, axis: f.axis, normal: f.normal, along: gap.span.length, thick: gap.depth + s.overhang,
-                                          up: s.worktop, out: 0, bottom: under, top))
+                let f = plan.frame(gap.wall), start = f.point(gap.span.a, 0), under = gap.bottom + gap.height - (gap.worktop ? s.worktop : 0)
+                if gap.worktop, s.worktop > 0 {
+                    c.world.addChildNode(slab(start: start, axis: f.axis, normal: f.normal, along: gap.span.length, thick: gap.depth + s.overhang,
+                                              up: s.worktop, out: gap.out, bottom: under, top))
+                }
                 c.world.addChildNode(slab(start: start, axis: f.axis, normal: f.normal, along: gap.span.length, thick: s.front,
-                                          up: max(1, under - s.kickHeight - 3), out: gap.depth - s.front, bottom: s.kickHeight, wood))
+                                          up: max(1, under - gap.bottom - s.kickHeight - 3), out: gap.out + gap.depth - s.front, bottom: gap.bottom + s.kickHeight, wood))
             }
         }
         if modern {
