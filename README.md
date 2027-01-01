@@ -90,6 +90,14 @@ typed from the part, or listed on the sheet to be measured before any hole.
 Closets, bookcases, TV units and desks (`Sources/Furniture.swift`) are worked out with the same boards, drawings and
 sheet. The sheet asks for a professional where a piece hangs from a wall with its load or has to be tied back to one.
 
+Measuring what is missing (`Sources/Measuring.swift`, `Sources/MeasureGuide.swift`, the "Measure" button): the guide lists
+every number the cabinets and the workshop sheet rest on, shows on the wall where each is taken, and goes from one to the
+next. Each wall is taken at the floor and at worktop height (and high up where something tall stands) and the cabinets go by
+the shortest; the 60-80-100 cm diagonal says whether the corner is square. "Read wall with the camera" takes the wall's two
+bottom corners and then each pipe, outlet and window where the line of sight meets the wall, so glass and pipes read too. A
+camera or scan value is good to a few cm: it places things on the plan and never replaces a taped one, and the sheet's "De
+dónde sale cada medida" page marks it in red until a tape or laser confirms it.
+
 Something already bought ("Something I own" in Add, or in an item's own sheet): photograph the label, the box
 or the product, or type its model. The phone reads the words and bar codes itself (`LabelScanner`, Apple's Vision,
 nothing is sent), and `LabelReader` matches them against `Sources/Catalog/known-products.json` (products whose
