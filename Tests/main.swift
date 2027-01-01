@@ -2036,6 +2036,8 @@ if let saved = bKitchen(), let sinkID = saved.items.first(where: { $0.kind == .s
     expect("guide: a length typed the old way counts", old.isMeasured(wall: 1), true)
 } else {
     expect("guide: the saved kitchen is there", false, true)
+}
+
 // What can go wrong around a cabinet that grows, opens or is asked for something that does not fit.
 func bRoom(_ items: [KItem], _ openings: [KOpening] = []) -> KitchenPlan {
     var plan = KitchenPlan(name: "R", corners: [kp(0, 0), kp(3000, 0), kp(3000, 2400), kp(0, 2400)], closed: true)
