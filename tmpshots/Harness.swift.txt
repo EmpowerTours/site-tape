@@ -139,6 +139,8 @@ struct ShotRoot: View {
             case "look": LookScreen(plan: $plan, target: Shots.env["KIND"].flatMap { k in Shots.plan.items.first { $0.kind.rawValue == k }?.id })
             case "guide": GuideScreen(guides: Shots.env["BAR"] != nil ? plan.barGuides(plan.madePieces) : plan.hingeGuides(plan.madePieces))
             case "search": PartSearchScreen(kind: KPartKind(rawValue: Shots.env["KIND"] ?? "") ?? .handle) { _ in }
+            case "standards": Form { WorkshopScreen(plan: $plan).standards }
+            case "measure": MeasureScreen(plan: $plan)
             case "workshop": WorkshopScreen(plan: $plan)
             default:
                 NavigationStack {
