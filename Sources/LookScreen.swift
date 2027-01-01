@@ -31,25 +31,29 @@ struct LookScreen: View {
             VStack(spacing: 0) {
                 preview
                 if let effect { EffectLine(lines: effect) }
-                Form {
-                    scope
-                    if target == nil {
-                        current
-                        suggestions
-                    }
-                    problems
-                    fronts
-                    handles
-                    boxes
-                    tops
-                    reset
-                }
+                choices
             }
             .navigationTitle("Look and hardware")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .onAppear { if ideas.isEmpty { ideas = plan.proposals() } }
             .sheet(isPresented: $showGuides) { GuideScreen(guides: guides) }
+        }
+    }
+
+    private var choices: some View {
+        Form {
+            scope
+            if target == nil {
+                current
+                suggestions
+            }
+            problems
+            fronts
+            handles
+            tops
+            boxes
+            reset
         }
     }
 
@@ -60,7 +64,7 @@ struct LookScreen: View {
             if let piece, let parts = plan.cabinetParts(piece, open: opened ? 0.94 : 0) {
                 PiecePreview(parts: parts, size: SIMD3(piece.width, piece.height, max(piece.depth, piece.corner?.length ?? 0)), opened: opened)
             } else {
-                Room3DView(plan: plan, selected: nil, opened: opened, onTap: { id in
+                Room3DView(plan: plan, selected: nil, opened: opened, showcase: true, onTap: { id in
                     if plan.madePieces.contains(where: { $0.id == id }) { target = id }
                 })
             }
@@ -540,11 +544,11 @@ struct PiecePreview: UIViewRepresentable {
 
     func makeUIView(context: Context) -> SCNView {
         let view = SCNView()
-        view.backgroundColor = UIColor.secondarySystemBackground
+        view.backgroundColor = UIColor(white: 0.94, alpha: 1)
         view.allowsCameraControl = true
-        view.autoenablesDefaultLighting = true
         view.antialiasingMode = .multisampling4X
         let scene = SCNScene()
+        Self.light(scene)
         scene.rootNode.addChildNode(context.coordinator.world)
         context.coordinator.eye.camera = Self.camera()
         scene.rootNode.addChildNode(context.coordinator.eye)
@@ -564,6 +568,19 @@ struct PiecePreview: UIViewRepresentable {
         camera.zFar = 60
         camera.fieldOfView = 34
         return camera
+    }
+
+    /// Light from all round and a lamp up in front, so tops and insides do not turn black.
+    private static func light(_ scene: SCNScene) {
+        for (kind, strength, turn) in [(SCNLight.LightType.ambient, 560.0, SCNVector3(0, 0, 0)), (.directional, 480, SCNVector3(-0.75, -0.35, 0)), (.directional, 120, SCNVector3(-0.2, 0.9, 0))] {
+            let light = SCNLight()
+            light.type = kind
+            light.intensity = CGFloat(strength)
+            let node = SCNNode()
+            node.light = light
+            node.eulerAngles = turn
+            scene.rootNode.addChildNode(node)
+        }
     }
 
     /// Stands where the whole piece is in view, a little to the left and above.
@@ -598,7 +615,7 @@ struct PiecePreview: UIViewRepresentable {
         let renderer = SCNRenderer(device: device, options: nil)
         renderer.scene = scene
         renderer.pointOfView = eye
-        renderer.autoenablesDefaultLighting = true
+        light(scene)
         return renderer.snapshot(atTime: 0, with: pixels, antialiasingMode: .multisampling4X)
     }
 }
