@@ -292,8 +292,8 @@ extension KitchenPlan {
         }
         // One height and depth for every floor cabinet, so the worktop is level and the fronts line up.
         let floor = made.filter { $0.standsOnFloor && $0.kind.hasCounter && $0.wall != nil }
-        if let first = floor.first(where: { !$0.missingSizes.contains(.height) && !usualSizes($0).contains(.height) }) ?? floor.first {
-            func open(_ sizes: [KCornerSize]) -> Bool { floor.contains { it in sizes.contains { it.missingSizes.contains($0) || usualSizes(it).contains($0) } } }
+        if let first = floor.first(where: { !$0.missingSizes.contains(.height) && !openSizes($0).contains(.height) }) ?? floor.first {
+            func open(_ sizes: [KCornerSize]) -> Bool { floor.contains { it in sizes.contains { it.missingSizes.contains($0) || openSizes(it).contains($0) } } }
             let stove = items.first { $0.kind == .stove }.map { " \($0.title) is \(cmText($0.height)) high: matching it leaves no step beside it." } ?? ""
             out.append(KMeasureTask(id: "counter", title: "Height and depth of the floor cabinets",
                                     how: "You decide these, for every floor cabinet. The height is to the top of the worktop.\(stove) The depth is from the wall to the front of the doors.",
@@ -305,7 +305,7 @@ extension KitchenPlan {
             let inFloor = floor.contains { $0.id == it.id }
             // A usual size nobody confirmed is asked for too. Once given it stays in the list, ticked.
             func own(_ sizes: [KCornerSize]) -> [KCornerSize] { sizes.filter { !inFloor || ![.height, .depth, .sideDepth].contains($0) } }
-            let sizes = own(it.missingSizes + usualSizes(it)), given = inFloor && it.corner == nil ? [] : own(it.given ?? [])
+            let sizes = own(it.missingSizes + openSizes(it)), given = inFloor && it.corner == nil ? [] : own(it.given ?? [])
             let all = KCornerSize.allCases.filter { which in
                 if it.corner == nil, [.sideAlong, .sideDepth, .curve].contains(which) { return false }
                 return sizes.contains(which) || given.contains(which) || (which == .curve && it.corner?.curved == true)

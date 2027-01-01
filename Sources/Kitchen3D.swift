@@ -108,8 +108,21 @@ struct Room3DView: UIViewRepresentable {
     var showcase = false
     /// Called with the item that was tapped.
     var onTap: ((UUID) -> Void)? = nil
+    /// Set while an item is moved and stretched with the fingers: the view stands still in front of its wall and the
+    /// fingers work on the item.
+    var hold: RoomHold? = nil
 
     final class Coordinator: NSObject {
+        var holding = false
+        /// One item was drawn again by itself, so what depends on it, as a neighbour's hinges, is behind.
+        var partly = false
+        var pad: StretchPad?
+        /// The eye the person had before, to go back to.
+        var ownEye: SCNNode?
+        /// The eye in front of the wall, and which wall and room it was put there for.
+        var frontEye: SCNNode?
+        var facing: Int?
+        var fittedTo = CGSize.zero
         /// Where a showcase is seen from, in plan millimetres. Walls between it and the room are left out.
         var seenFrom: P2?
         var shown: KitchenPlan?
@@ -121,17 +134,20 @@ struct Room3DView: UIViewRepresentable {
         var onTap: ((UUID) -> Void)?
 
         @objc func tapped(_ gesture: UITapGestureRecognizer) {
-            guard let view = gesture.view as? SCNView else { return }
-            for hit in view.hitTest(gesture.location(in: view), options: [.searchMode: SCNHitTestSearchMode.all.rawValue]) {
+            guard !holding, let view = gesture.view as? SCNView, let id = item(at: gesture.location(in: view), in: view) else { return }
+            onTap?(id)
+        }
+
+        /// The item drawn at a point of the view.
+        func item(at point: CGPoint, in view: SCNView) -> UUID? {
+            for hit in view.hitTest(point, options: [.searchMode: SCNHitTestSearchMode.all.rawValue]) {
                 var node: SCNNode? = hit.node
                 while let n = node {
-                    if let name = n.name, let id = UUID(uuidString: name) {
-                        onTap?(id)
-                        return
-                    }
+                    if let name = n.name, let id = UUID(uuidString: name) { return id }
                     node = n.parent
                 }
             }
+            return nil
         }
     }
 
@@ -563,6 +579,13 @@ struct Room3DView: UIViewRepresentable {
         context.coordinator.onTap = onTap
         view.addGestureRecognizer(UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped(_:))))
         Self.rebuild(context.coordinator, plan, selected, opened: opened)
+        let pad = StretchPad(frame: view.bounds)
+        pad.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        pad.isHidden = true
+        pad.room = view
+        view.addSubview(pad)
+        context.coordinator.pad = pad
+        update(view, context.coordinator)
         return view
     }
 
@@ -627,11 +650,83 @@ struct Room3DView: UIViewRepresentable {
         return (from, target)
     }
 
-    func updateUIView(_ view: SCNView, context: Context) {
-        context.coordinator.onTap = onTap
-        if context.coordinator.shown != plan || context.coordinator.picked != selected || context.coordinator.opened != opened {
-            Self.rebuild(context.coordinator, plan, selected, opened: opened)
+    func updateUIView(_ view: SCNView, context: Context) { update(view, context.coordinator) }
+
+    private func update(_ view: SCNView, _ c: Coordinator) {
+        c.onTap = onTap
+        let item = hold.flatMap { h in plan.items.first { $0.id == h.item } }
+        let was = c.holding
+        c.holding = item != nil
+        if c.holding != was || (c.holding && item?.wall != c.facing) { face(item, view, c) }
+        // What is held shows its own colours: the lines round it say that it is picked.
+        let picked = c.holding ? nil : selected
+        let same = c.holding == was && c.picked == picked && c.opened == opened
+        if same, let hold, hold.live, let before = c.shown, Self.onlyDiffers(hold.item, before, plan) {
+            Self.replace(hold.item, in: c, plan)
+        } else if !same || c.shown != plan || (c.partly && hold?.live != true) {
+            Self.rebuild(c, plan, picked, opened: opened)
         }
+        c.pad?.isHidden = !c.holding
+        if let pad = c.pad, let hold, c.holding {
+            pad.onPhase = hold.onPhase
+            pad.onLayout = { [weak view, weak c] in
+                // Its size is only known once it is on the screen.
+                guard let view, let c, c.holding, !hold.live, c.fittedTo != view.bounds.size else { return }
+                face(item, view, c)
+            }
+            pad.onTap = { [weak view, weak c] at in
+                guard let view, let c else { return }
+                hold.onTap(c.item(at: at, in: view))
+            }
+            pad.show(plan, hold)
+        }
+    }
+
+    /// Whether two plans are the same but for this item.
+    private static func onlyDiffers(_ id: UUID, _ a: KitchenPlan, _ b: KitchenPlan) -> Bool {
+        guard a.items.count == b.items.count, let i = a.items.firstIndex(where: { $0.id == id }), b.items[i].id == id else { return false }
+        var c = a
+        c.items[i] = b.items[i]
+        return c == b
+    }
+
+    /// Goes to stand in front of the item's wall, a little to one side so its depth shows, or back to where the person was.
+    private func face(_ item: KItem?, _ view: SCNView, _ c: Coordinator) {
+        view.allowsCameraControl = item == nil
+        guard let item, let w = item.wall, w >= 0, w < plan.wallCount, let scene = view.scene else {
+            c.facing = nil
+            c.seenFrom = nil
+            if let eye = c.ownEye { view.pointOfView = eye }
+            c.ownEye = nil
+            return
+        }
+        if c.ownEye == nil { c.ownEye = view.pointOfView }
+        c.facing = w
+        c.fittedTo = view.bounds.size
+        let f = plan.frame(w), middle = min(max(item.offset + item.width / 2, 0), f.length)
+        let size = view.bounds.size, shape = size.height > 1 ? Double(size.width / size.height) : 0.9
+        // All of the wall's height, and about 2.2 m of its length, or more for something wider.
+        let tall = max(plan.ceiling, item.top) + 250, wide = max(2200, item.width + 900)
+        let half = tan(24 * Double.pi / 180)
+        let far = max(tall / 2 / half, wide / 2 / (half * max(shape, 0.3))) + item.gap + item.depth
+        // From the side with more room.
+        let aside = (middle > f.length / 2 ? -1.0 : 1.0) * far * 0.34
+        let from = f.point(middle + aside, far)
+        let eye = c.frontEye ?? SCNNode()
+        if c.frontEye == nil {
+            let camera = SCNCamera()
+            camera.zNear = 0.05
+            camera.zFar = 100
+            camera.fieldOfView = 48
+            eye.camera = camera
+            scene.rootNode.addChildNode(eye)
+            c.frontEye = eye
+        }
+        let target = f.point(middle, 0), up = Float((tall - 250) / 2000)
+        eye.position = SCNVector3(Float(from.x / 1000), up + 0.35, Float(from.y / 1000))
+        eye.look(at: SCNVector3(Float(target.x / 1000), up, Float(target.y / 1000)), up: SCNVector3(0, 1, 0), localFront: SCNVector3(0, 0, -1))
+        view.pointOfView = eye
+        c.seenFrom = from
     }
 
     /// Middle and size of the room on the floor, in metres.
@@ -725,8 +820,165 @@ struct Room3DView: UIViewRepresentable {
         return renderer.snapshot(atTime: 0, with: size, antialiasingMode: .multisampling4X)
     }
 
+    /// One item at its real size and place, its nodes named after it so it can be taken out again.
+    private static func add(_ it: KItem, to c: Coordinator, _ plan: KitchenPlan, _ selected: UUID?, solid: Bool, opened: Bool, top: SCNMaterial) {
+        let modern = plan.modernBath == true && !solid, counterUp = solid ? 40 : plan.cabinetStyle.safe.worktop
+        let isPicked = it.id == selected
+        let mat = material(isPicked ? UIColor.systemTeal : colour(it.kind), alpha: it.kind == .shower ? 0.35 : 1)
+        let fp = plan.footprint(it)
+        let across = fp[1] - fp[0], outward = fp[3] - fp[0]
+        let wLen = simd_length(across), dLen = simd_length(outward)
+        if wLen < 1 || dLen < 1 || it.height < 1 { return }
+        let axis = across / wLen, normal = outward / dLen
+        let carries = it.kind.hasCounter && it.standsOnFloor && it.height > 60
+        let bodyHeight = carries ? it.height - counterUp : it.height
+
+        // An item's own frame: x along its width, y up, z out from the wall.
+        func frame() -> SCNNode {
+            let group = SCNNode()
+            group.name = it.id.uuidString
+            group.position = SCNVector3(Float(fp[0].x / 1000), Float(it.mount / 1000), Float(fp[0].y / 1000))
+            group.eulerAngles = SCNVector3(0, Float(-atan2(axis.y, axis.x)), 0)
+            return group
+        }
+        // Local z runs out from the wall only when "out" is a quarter turn clockwise from "along".
+        let side: Float = simd_dot(normal, P2(-axis.y, axis.x)) >= 0 ? 1 : -1
+
+        // A made-to-measure cabinet, board by board. The to-scale guide keeps plain boxes.
+        if !solid, let parts = plan.cabinetParts(it, open: opened ? 0.94 : 0) {
+            let group = frame()
+            for node in ProductShapes.nodes(parts, finish: it.look?.finish ?? .steel, side: side, picked: isPicked) {
+                group.addChildNode(node)
+            }
+            c.world.addChildNode(group)
+            return
+        }
+
+        if let shape = plan.cornerShape(it) {
+            // One piece round the corner: its outline from above, raised to its height.
+            let body = raised(shape.outline, bottom: it.mount, up: bodyHeight, mat)
+            body.name = it.id.uuidString
+            c.world.addChildNode(body)
+            if carries, let over = plan.cornerShape(it, overhang: 20) {
+                let counter = raised(over.outline, bottom: it.mount + bodyHeight, up: counterUp, isPicked ? mat : top)
+                counter.name = it.id.uuidString
+                c.world.addChildNode(counter)
+            }
+            return
+        }
+
+        // A store product whose 3D model has been made is shown as that model, at its published size.
+        if !solid, let sku = ProductModels.sku(of: it) {
+            ProductModels.shared.watch(c) { [weak c] arrived in
+                guard let c else { return false }
+                if let plan = c.shown, plan.items.contains(where: { ProductModels.sku(of: $0) == arrived }) {
+                    rebuild(c, plan, c.picked, finished: c.finished, opened: c.opened)
+                }
+                return true
+            }
+            if let model = ProductModels.shared.placed(sku, width: wLen / 1000, depth: dLen / 1000,
+                                                       height: it.height / 1000, outward: side) {
+                let group = frame()
+                group.addChildNode(model)
+                if isPicked {
+                    let halo = SCNBox(width: CGFloat(wLen / 1000), height: CGFloat(it.height / 1000),
+                                      length: CGFloat(dLen / 1000), chamferRadius: 0)
+                    halo.materials = [material(UIColor.systemTeal, alpha: 0.3)]
+                    let haloNode = SCNNode(geometry: halo)
+                    haloNode.position = SCNVector3(Float(wLen / 2000), Float(it.height / 2000), side * Float(dLen / 2000))
+                    group.addChildNode(haloNode)
+                }
+                c.world.addChildNode(group)
+                return
+            }
+        }
+
+        // A known product in its own shape. The to-scale guide keeps plain boxes: its picture copies the real photo.
+        if !solid, let parts = it.productParts {
+            let group = frame()
+            for node in ProductShapes.nodes(parts, finish: it.look?.finish ?? .steel, side: side, picked: isPicked) {
+                group.addChildNode(node)
+            }
+            c.world.addChildNode(group)
+            return
+        }
+
+        if !modern, it.kind == .niche {
+            let group = frame()
+            for part in nicheShape(w: wLen / 1000, h: it.height / 1000, shelves: it.nicheShelfCount) {
+                part.position.z *= side
+                group.addChildNode(part)
+            }
+            c.world.addChildNode(group)
+            return
+        }
+
+        // The modern bathroom's own look: floating vanity with shelf and mirror, wall-hung
+        // toilet without a tank, black-framed glass screen, glass cabinet.
+        if modern, let parts = modernShape(it, w: wLen / 1000, d: dLen / 1000, mirrorOverWindow: mirrorOverWindow(it, in: plan)) {
+            let group = frame()
+            for part in parts {
+                part.position.z *= side
+                group.addChildNode(part)
+            }
+            c.world.addChildNode(group)
+            return
+        }
+
+        // Toilets, tubs and showers in their own shape. The to-scale guide keeps plain boxes.
+        let fixture = material(isPicked ? UIColor.systemTeal : UIColor(white: 0.96, alpha: 1))
+        if !solid, let parts = shape(it.kind, w: wLen / 1000, d: dLen / 1000, h: it.height / 1000, mat: fixture) {
+            let group = frame()
+            for part in parts {
+                part.position.z *= side
+                group.addChildNode(part)
+            }
+            c.world.addChildNode(group)
+            return
+        }
+
+        let body = slab(start: fp[0], axis: axis, normal: normal, along: wLen, thick: dLen,
+                        up: bodyHeight, out: 0, bottom: it.mount, mat)
+        body.name = it.id.uuidString
+        c.world.addChildNode(body)
+        if carries {
+            let counter = slab(start: fp[0], axis: axis, normal: normal, along: wLen, thick: dLen + 20,
+                               up: counterUp, out: 0, bottom: it.mount + bodyHeight, isPicked ? mat : top)
+            counter.name = it.id.uuidString
+            c.world.addChildNode(counter)
+        }
+    }
+
+    /// The same room with one item changed, as while a finger moves it: only that item is drawn again.
+    fileprivate static func replace(_ id: UUID, in c: Coordinator, _ plan: KitchenPlan) {
+        guard let it = plan.items.first(where: { $0.id == id }) else { return }
+        for node in c.world.childNodes where node.name == id.uuidString { node.removeFromParentNode() }
+        let top = plan.roomFinishing.topTint.map(ProductShapes.surface) ?? material(UIColor(white: 0.93, alpha: 1))
+        add(it, to: c, plan, c.picked, solid: false, opened: c.opened, top: top)
+        c.shown = plan
+        c.partly = true
+    }
+
+    /// The air a fridge needs over it and beside it, as a pale blue space.
+    private static func addAir(to c: Coordinator, _ plan: KitchenPlan) {
+        let blue = material(UIColor(red: 0.35, green: 0.70, blue: 1, alpha: 1), alpha: 0.28)
+        for it in plan.items {
+            guard let air = it.air, let w = it.wall, w >= 0, w < plan.wallCount else { continue }
+            let f = plan.frame(w), deep = it.gap + it.depth
+            if let up = air.above {
+                c.world.addChildNode(slab(start: f.point(it.offset, 0), axis: f.axis, normal: f.normal, along: it.width, thick: deep, up: up, out: 0, bottom: it.top, blue))
+            }
+            if let side = air.beside {
+                for a in [it.offset - side, it.offset + it.width] {
+                    c.world.addChildNode(slab(start: f.point(a, 0), axis: f.axis, normal: f.normal, along: side, thick: deep, up: it.height, out: 0, bottom: it.mount, blue))
+                }
+            }
+        }
+    }
+
     fileprivate static func rebuild(_ c: Coordinator, _ plan: KitchenPlan, _ selected: UUID?, solid: Bool = false, finished: Bool = false, opened: Bool = false) {
         c.shown = plan
+        c.partly = false
         c.opened = opened
         c.picked = selected
         c.finished = finished
@@ -825,134 +1077,13 @@ struct Room3DView: UIViewRepresentable {
         }
 
         // Items: one box each, a worktop slab on what carries one.
-        let counterUp = solid ? 40 : plan.cabinetStyle.safe.worktop
         let top = (solid ? nil : plan.roomFinishing.topTint).map(ProductShapes.surface) ?? material(UIColor(white: 0.93, alpha: 1))
         for it in plan.items {
-            let isPicked = it.id == selected
-            let mat = material(isPicked ? UIColor.systemTeal : colour(it.kind), alpha: it.kind == .shower ? 0.35 : 1)
-            let fp = plan.footprint(it)
-            let across = fp[1] - fp[0], outward = fp[3] - fp[0]
-            let wLen = simd_length(across), dLen = simd_length(outward)
-            if wLen < 1 || dLen < 1 || it.height < 1 { continue }
-            let axis = across / wLen, normal = outward / dLen
-            let carries = it.kind.hasCounter && it.standsOnFloor && it.height > 60
-            let bodyHeight = carries ? it.height - counterUp : it.height
-
-            // An item's own frame: x along its width, y up, z out from the wall.
-            func frame() -> SCNNode {
-                let group = SCNNode()
-                group.name = it.id.uuidString
-                group.position = SCNVector3(Float(fp[0].x / 1000), Float(it.mount / 1000), Float(fp[0].y / 1000))
-                group.eulerAngles = SCNVector3(0, Float(-atan2(axis.y, axis.x)), 0)
-                return group
-            }
-            // Local z runs out from the wall only when "out" is a quarter turn clockwise from "along".
-            let side: Float = simd_dot(normal, P2(-axis.y, axis.x)) >= 0 ? 1 : -1
-
-            // A made-to-measure cabinet, board by board. The to-scale guide keeps plain boxes.
-            if !solid, let parts = plan.cabinetParts(it, open: opened ? 0.94 : 0) {
-                let group = frame()
-                for node in ProductShapes.nodes(parts, finish: it.look?.finish ?? .steel, side: side, picked: isPicked) {
-                    group.addChildNode(node)
-                }
-                c.world.addChildNode(group)
-                continue
-            }
-
-            if let shape = plan.cornerShape(it) {
-                // One piece round the corner: its outline from above, raised to its height.
-                let body = raised(shape.outline, bottom: it.mount, up: bodyHeight, mat)
-                body.name = it.id.uuidString
-                c.world.addChildNode(body)
-                if carries, let over = plan.cornerShape(it, overhang: 20) {
-                    let counter = raised(over.outline, bottom: it.mount + bodyHeight, up: counterUp, isPicked ? mat : top)
-                    counter.name = it.id.uuidString
-                    c.world.addChildNode(counter)
-                }
-                continue
-            }
-
-            // A store product whose 3D model has been made is shown as that model, at its published size.
-            if !solid, let sku = ProductModels.sku(of: it) {
-                ProductModels.shared.watch(c) { [weak c] arrived in
-                    guard let c else { return false }
-                    if let plan = c.shown, plan.items.contains(where: { ProductModels.sku(of: $0) == arrived }) {
-                        rebuild(c, plan, c.picked, finished: c.finished, opened: c.opened)
-                    }
-                    return true
-                }
-                if let model = ProductModels.shared.placed(sku, width: wLen / 1000, depth: dLen / 1000,
-                                                           height: it.height / 1000, outward: side) {
-                    let group = frame()
-                    group.addChildNode(model)
-                    if isPicked {
-                        let halo = SCNBox(width: CGFloat(wLen / 1000), height: CGFloat(it.height / 1000),
-                                          length: CGFloat(dLen / 1000), chamferRadius: 0)
-                        halo.materials = [material(UIColor.systemTeal, alpha: 0.3)]
-                        let haloNode = SCNNode(geometry: halo)
-                        haloNode.position = SCNVector3(Float(wLen / 2000), Float(it.height / 2000), side * Float(dLen / 2000))
-                        group.addChildNode(haloNode)
-                    }
-                    c.world.addChildNode(group)
-                    continue
-                }
-            }
-
-            // A known product in its own shape. The to-scale guide keeps plain boxes: its picture copies the real photo.
-            if !solid, let parts = it.productParts {
-                let group = frame()
-                for node in ProductShapes.nodes(parts, finish: it.look?.finish ?? .steel, side: side, picked: isPicked) {
-                    group.addChildNode(node)
-                }
-                c.world.addChildNode(group)
-                continue
-            }
-
-            if !modern, it.kind == .niche {
-                let group = frame()
-                for part in nicheShape(w: wLen / 1000, h: it.height / 1000, shelves: it.nicheShelfCount) {
-                    part.position.z *= side
-                    group.addChildNode(part)
-                }
-                c.world.addChildNode(group)
-                continue
-            }
-
-            // The modern bathroom's own look: floating vanity with shelf and mirror, wall-hung
-            // toilet without a tank, black-framed glass screen, glass cabinet.
-            if modern, let parts = modernShape(it, w: wLen / 1000, d: dLen / 1000, mirrorOverWindow: mirrorOverWindow(it, in: plan)) {
-                let group = frame()
-                for part in parts {
-                    part.position.z *= side
-                    group.addChildNode(part)
-                }
-                c.world.addChildNode(group)
-                continue
-            }
-
-            // Toilets, tubs and showers in their own shape. The to-scale guide keeps plain boxes.
-            let fixture = material(isPicked ? UIColor.systemTeal : UIColor(white: 0.96, alpha: 1))
-            if !solid, let parts = shape(it.kind, w: wLen / 1000, d: dLen / 1000, h: it.height / 1000, mat: fixture) {
-                let group = frame()
-                for part in parts {
-                    part.position.z *= side
-                    group.addChildNode(part)
-                }
-                c.world.addChildNode(group)
-                continue
-            }
-
-            let body = slab(start: fp[0], axis: axis, normal: normal, along: wLen, thick: dLen,
-                            up: bodyHeight, out: 0, bottom: it.mount, mat)
-            body.name = it.id.uuidString
-            c.world.addChildNode(body)
-            if carries {
-                let counter = slab(start: fp[0], axis: axis, normal: normal, along: wLen, thick: dLen + 20,
-                                   up: counterUp, out: 0, bottom: it.mount + bodyHeight, isPicked ? mat : top)
-                counter.name = it.id.uuidString
-                c.world.addChildNode(counter)
-            }
+            // What stands on a wall behind the eye would hide the one it looks at.
+            if c.holding, let eye = c.seenFrom, let w = it.wall, w >= 0, w < plan.wallCount, plan.frame(w).out(eye) < 50 { continue }
+            add(it, to: c, plan, selected, solid: solid, opened: opened, top: top)
         }
+        if c.holding { addAir(to: c, plan) }
         // A narrow gap between two cabinets: the worktop runs over it, and a strip closes it.
         if !solid {
             let s = plan.cabinetStyle.safe, wood = plan.roomFinishing.frontTint.map(ProductShapes.surface) ?? material(UIColor(red: 0.83, green: 0.70, blue: 0.50, alpha: 1))

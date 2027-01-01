@@ -264,13 +264,16 @@ struct ElevationFit {
     let floorY: Double
     let ceiling: Double
 
-    init(length: Double, ceiling: Double, size: CGSize) {
+    init(length: Double, ceiling: Double, size: CGSize, zoom: Double = 1, pan: CGSize = .zero) {
         let side = 24.0, top = 16.0, bottom = 52.0
         let w = max(Double(size.width) - 2 * side, 50), h = max(Double(size.height) - top - bottom, 50)
         let height = max(ceiling, 500)
-        scale = min(w / max(length, 200), h / height)
-        left = (Double(size.width) - max(length, 200) * scale) / 2
-        floorY = top + height * scale
+        let whole = min(w / max(length, 200), h / height)
+        scale = whole * zoom
+        // Zoomed about the middle of the view, then moved.
+        let midX = Double(size.width) / 2, midY = Double(size.height) / 2
+        left = ((Double(size.width) - max(length, 200) * whole) / 2 - midX) * zoom + midX + Double(pan.width)
+        floorY = (top + height * whole - midY) * zoom + midY + Double(pan.height)
         self.ceiling = height
     }
 
@@ -293,12 +296,14 @@ struct WallElevationCanvas: View {
     let wall: Int
     let selected: KSelection?
     let flagged: Set<UUID>
+    var zoom = 1.0
+    var pan = CGSize.zero
 
     var body: some View {
         Canvas { ctx, size in
             guard wall >= 0, wall < plan.wallCount else { return }
             let length = plan.wallLength(wall)
-            let fit = ElevationFit(length: length, ceiling: plan.ceiling, size: size)
+            let fit = ElevationFit(length: length, ceiling: plan.ceiling, size: size, zoom: zoom, pan: pan)
             let ink = Color.white
 
             let face = Path(fit.rect(0, 0, length, fit.ceiling))
@@ -349,6 +354,13 @@ struct WallElevationCanvas: View {
                     ctx.draw(Text(KitchenPaint.short(it)).font(.system(size: 9, weight: .semibold)).foregroundStyle(Color.black),
                              at: fit.pt((span.a + span.b) / 2, it.mount + it.height / 2))
                 }
+            }
+
+            // The air a fridge needs, dashed round it.
+            for it in plan.items where it.wall == wall {
+                guard let air = it.air, let up = air.above, let side = air.beside else { continue }
+                ctx.stroke(Path(fit.rect(it.offset - side, it.mount, it.width + 2 * side, it.height + up)), with: .color(.cyan),
+                           style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
             }
 
             for s in plan.services where s.wall == wall {

@@ -340,6 +340,21 @@ private struct KitchenEditorBody: View {
     @State private var dragged: KItem?
     @State private var dragOrigin: KItem?
     @State private var dragMode = 0          // 0 undecided, 1 pan, 2 item
+    // Moving and stretching on a wall with the fingers.
+    @State private var stretching = false
+    @State private var depthMode = false
+    @State private var magnet = true
+    @State private var catches: [KCatch] = []
+    @State private var hand = Hand()
+    @State private var wallZoom = 1.0
+    @State private var wallPan = CGSize.zero
+    @AppStorage("lengthUnit") private var unitName = KLengthUnit.cm.rawValue
+    /// The room before each change, to go back to, and after each one taken back.
+    @State private var undone: [KitchenPlan] = []
+    @State private var history: [KitchenPlan] = []
+    /// Changes made in one sheet are one step, whatever was typed on the way.
+    @State private var sheetKept = false
+    @State private var stepping = false
     @State private var showLength = false
     @State private var lengthText = ""
     @State private var showRename = false
@@ -361,6 +376,23 @@ private struct KitchenEditorBody: View {
         var p = plan
         p.items[i] = dragged
         return p
+    }
+
+    /// What the fingers have hold of, and where they took it.
+    private struct Hand {
+        var origin: KItem?
+        var hold: KHold?
+        var from: [P2] = []
+        var points: [CGPoint] = []
+        var scale = 1.0
+        /// They move the drawing, not anything on it.
+        var view = false
+        var zoom = 1.0
+        var pan = CGSize.zero
+    }
+
+    private var unit: Binding<KLengthUnit> {
+        Binding(get: { KLengthUnit(rawValue: unitName) ?? .cm }, set: { unitName = $0.rawValue })
     }
 
     private var currentWall: Int { min(max(wall, 0), max(plan.wallCount - 1, 0)) }
@@ -408,8 +440,8 @@ private struct KitchenEditorBody: View {
 
             switch tab {
             case .plan: planTab(flagged)
-            case .wall: wallTab(flagged)
-            case .space: spaceTab
+            case .wall: wallTab(flagged, issues)
+            case .space: spaceTab(issues)
             case .checks: checksTab(issues)
             case .list: listTab
             }
@@ -417,8 +449,21 @@ private struct KitchenEditorBody: View {
         .navigationTitle(plan.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .primaryAction) { roomMenu }
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button { step(back: true) } label: { Image(systemName: "arrow.uturn.backward") }
+                    .disabled(history.isEmpty)
+                    .accessibilityLabel("Undo")
+                Button { step(back: false) } label: { Image(systemName: "arrow.uturn.forward") }
+                    .disabled(undone.isEmpty)
+                    .accessibilityLabel("Redo")
+                roomMenu
+            }
         }
+        .onChange(of: plan) { old, _ in remember(old) }
+        .onChange(of: inSheet) { _, open in if !open { sheetKept = false } }
+        // The view is only held still for something on a wall, and only where that was asked for.
+        .onChange(of: tab) { _, _ in stretching = false; letGo() }
+        .onChange(of: selection) { _, _ in if onWall(nil) == nil { stretching = false } }
         .sheet(item: $editing) { sel in
             switch sel {
             case .item(let id): ItemSheet(plan: $plan, id: id)
@@ -521,6 +566,147 @@ private struct KitchenEditorBody: View {
         } message: {
             Text(exportError ?? "")
         }
+    }
+
+    // MARK: undo
+
+    /// Keeps the room as it was before a change.
+    private func remember(_ old: KitchenPlan) {
+        if stepping { stepping = false; return }
+        undone = []
+        if inSheet, sheetKept { return }
+        sheetKept = inSheet
+        history.append(old)
+        if history.count > 60 { history.removeFirst() }
+    }
+
+    private var inSheet: Bool { editing != nil || showLook || showMeasure || showWorkshop || showTiles }
+
+    private func step(back: Bool) {
+        guard let other = back ? history.popLast() : undone.popLast() else { return }
+        if back { undone.append(plan) } else { history.append(plan) }
+        guard other != plan else { return }
+        stepping = true
+        // Pictures are files that may be gone by now: those stay as they are.
+        var next = other
+        next.pictures = plan.pictures
+        if next == plan { stepping = false }
+        plan = next
+        if let sel = selection, !plan.items.contains(where: { $0.id == sel.id }), !plan.openings.contains(where: { $0.id == sel.id }), !plan.services.contains(where: { $0.id == sel.id }) {
+            selection = nil
+            stretching = false
+        }
+    }
+
+    // MARK: fingers on a wall
+
+    /// The item that is picked, when it stands on the wall being looked at.
+    private func onWall(_ w: Int?) -> KItem? {
+        guard let id = pickedItem, let it = shown.items.first(where: { $0.id == id }), it.corner == nil, let own = it.wall, w == nil || own == w else { return nil }
+        return it
+    }
+
+    private func itemOnWall(_ p: P2) -> KItem? {
+        let hits = plan.items.filter { it in
+            guard let span = plan.stretch(of: it, on: currentWall) else { return false }
+            return p.x >= span.a && p.x <= span.b && p.y >= it.mount && p.y <= it.top
+        }
+        return hits.first { $0.id == pickedItem } ?? hits.max { $0.mount < $1.mount }
+    }
+
+    /// One finger on a handle pulls that edge, one on an item moves it, two stretch what is picked. On a wall's drawing,
+    /// fingers on nothing move and zoom the drawing.
+    private func fingers(_ phase: FingerPhase, _ lens: WallLens, drawing: Bool) {
+        switch phase {
+        case .down(let points):
+            let mm = points.map(lens.mm), held = onWall(drawing ? currentWall : nil)
+            hand = Hand(from: mm, points: points, scale: lens.scale, zoom: wallZoom, pan: wallPan)
+            if points.count == 1, let at = points.first, let p = mm.first {
+                if let it = held {
+                    func far(_ q: P2) -> Double { let c = lens.pt(q, it.gap + it.depth); return hypot(c.x - at.x, c.y - at.y) }
+                    let near = depthMode ? nil : StretchPad.handles(of: it).map { ($0.0, far($0.1)) }.min { $0.1 < $1.1 }
+                    let slack = 22 / lens.scale
+                    if let near, near.1 <= 24 {
+                        hand.origin = it
+                        hand.hold = near.0
+                    } else if p.x > it.offset - slack, p.x < it.offset + it.width + slack, p.y > it.mount - slack, p.y < it.top + slack {
+                        hand.origin = it
+                        hand.hold = .move
+                    }
+                }
+                if hand.origin == nil, drawing, let it = itemOnWall(p), it.kind == .wallCabinet, it.corner == nil, it.wall == currentWall {
+                    // What hangs comes along at once. Anything on the floor is picked first, so a swipe does not shift a kitchen.
+                    selection = .item(it.id)
+                    hand.origin = it
+                    hand.hold = .move
+                }
+            } else if points.count == 2, mm.count == 2 {
+                if let it = held, it.canStretch {
+                    hand.origin = it
+                } else if drawing, let it = itemOnWall((mm[0] + mm[1]) / 2), it.kind == .wallCabinet, it.canStretch, it.wall == currentWall {
+                    selection = .item(it.id)
+                    hand.origin = it
+                }
+            }
+            hand.view = hand.origin == nil && drawing
+        case .moved(let points):
+            guard points.count == hand.points.count else { return }
+            if hand.view {
+                moveDrawing(points)
+                return
+            }
+            guard let origin = hand.origin else { return }
+            let mm = points.map(lens.mm)
+            let feel = KFeel(step: unit.wrappedValue.step, reach: magnet ? min(30, 7 / hand.scale) : 0, still: 5 / hand.scale)
+            let got: KHandled
+            if let hold = hand.hold, let a = hand.from.first, let b = mm.first {
+                got = plan.pulled(origin, hold, by: b - a, feel: feel)
+            } else if mm.count == 2, hand.from.count == 2 {
+                let from = (hand.from[0], hand.from[1]), to = (mm[0], mm[1])
+                got = depthMode ? plan.pinchedDepth(origin, from: from, to: to, feel: feel) : plan.pinched(origin, from: from, to: to, feel: feel)
+            } else { return }
+            if !got.catches.isEmpty, got.catches != catches { UISelectionFeedbackGenerator().selectionChanged() }
+            catches = got.catches
+            dragged = got.item
+        case .up:
+            if let dragged, let i = plan.items.firstIndex(where: { $0.id == dragged.id }), plan.items[i] != dragged {
+                plan.items[i] = dragged
+            }
+            letGo()
+        case .cancelled:
+            letGo()
+        }
+    }
+
+    private func letGo() {
+        dragged = nil
+        catches = []
+        hand = Hand()
+    }
+
+    private func moveDrawing(_ points: [CGPoint]) {
+        if points.count == 1, let a = hand.points.first, let b = points.first {
+            wallPan = CGSize(width: hand.pan.width + b.x - a.x, height: hand.pan.height + b.y - a.y)
+        } else if points.count == 2 {
+            let was = hypot(hand.points[0].x - hand.points[1].x, hand.points[0].y - hand.points[1].y), now = hypot(points[0].x - points[1].x, points[0].y - points[1].y)
+            guard was > 20 else { return }
+            wallZoom = min(6, max(1, hand.zoom * Double(now / was)))
+            if wallZoom == 1 { wallPan = .zero }
+        }
+    }
+
+    /// A new wall cabinet, picked and ready for the fingers.
+    private func addHung(_ it: KItem) {
+        plan.items.append(it)
+        selection = .item(it.id)
+        if let w = it.wall { wall = w }
+        depthMode = false
+        stretching = tab == .space
+    }
+
+    /// What is wrong with an item as it is drawn now, the worst first.
+    private func problems(_ id: UUID, _ issues: [KIssue]) -> [KIssue] {
+        issues.filter { $0.level != .note && $0.items.contains(id) }
     }
 
     private func label(_ t: Tab, _ issues: [KIssue]) -> String {
@@ -793,6 +979,7 @@ private struct KitchenEditorBody: View {
     private func nudge(_ id: UUID, _ by: Double) {
         guard let i = plan.items.firstIndex(where: { $0.id == id }) else { return }
         plan.items[i].offset = ((plan.items[i].offset + by) / 10).rounded() * 10
+        plan.items[i].drawSpot([.along])
     }
 
     /// One finger: a tap picks, a drag on an item moves it, a drag on empty
@@ -875,6 +1062,7 @@ private struct KitchenEditorBody: View {
             snapped = s
         }
         it.offset = snapped
+        if abs(snapped - origin.offset) > 0.01 { it.drawSpot([.along]) }
         return it
     }
 
@@ -913,14 +1101,14 @@ private struct KitchenEditorBody: View {
 
     // MARK: wall tab
 
-    private func wallTab(_ flagged: Set<UUID>) -> some View {
+    private func wallTab(_ flagged: Set<UUID>, _ issues: [KIssue]) -> some View {
         VStack(spacing: 0) {
             if plan.wallCount == 0 {
                 Text("This room has no walls.").foregroundStyle(.secondary).padding()
                 Spacer()
             } else {
                 HStack {
-                    Button { wall = (currentWall - 1 + plan.wallCount) % plan.wallCount; selection = nil } label: {
+                    Button { wall = (currentWall - 1 + plan.wallCount) % plan.wallCount; selection = nil; wallZoom = 1; wallPan = .zero } label: {
                         Image(systemName: "chevron.left")
                     }
                     Spacer()
@@ -929,7 +1117,7 @@ private struct KitchenEditorBody: View {
                         Text(lengthLine).font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button { wall = (currentWall + 1) % plan.wallCount; selection = nil } label: {
+                    Button { wall = (currentWall + 1) % plan.wallCount; selection = nil; wallZoom = 1; wallPan = .zero } label: {
                         Image(systemName: "chevron.right")
                     }
                 }
@@ -937,19 +1125,24 @@ private struct KitchenEditorBody: View {
                 .padding(.horizontal).padding(.vertical, 6)
 
                 GeometryReader { geo in
-                    WallElevationCanvas(plan: plan, wall: currentWall, selected: selection, flagged: flagged)
-                        .contentShape(Rectangle())
-                        .gesture(
-                            SpatialTapGesture().onEnded { g in
-                                tapElevation(g.location, size: geo.size)
-                            }
-                        )
+                    WallElevationCanvas(plan: shown, wall: currentWall, selected: selection, flagged: flagged, zoom: wallZoom, pan: wallPan)
+                        .overlay {
+                            WallPad(plan: shown, wall: currentWall, item: onWall(currentWall)?.id,
+                                    fit: ElevationFit(length: plan.wallLength(currentWall), ceiling: plan.ceiling, size: geo.size, zoom: wallZoom, pan: wallPan),
+                                    depth: depthMode, unit: unit.wrappedValue, catches: catches, live: dragged != nil,
+                                    onTap: { tapElevation($0, size: geo.size) }, onPhase: { fingers($0, $1, drawing: true) })
+                        }
+                        .clipped()
                 }
-                Text("Seen from inside the room. Numbers under the floor line are cm.")
+                Text(onWall(currentWall) == nil ? "Tap a cabinet to pick it. Drag moves it, two fingers stretch it. On an empty spot they move the drawing."
+                     : "Drag it anywhere. Open two fingers to stretch it, or pull a white handle. Tap an empty spot to let go.")
                     .font(.caption2).foregroundStyle(.secondary)
-                    .padding(.top, 2)
+                    .multilineTextAlignment(.center)
+                    .padding(.top, 2).padding(.horizontal)
                 Divider().padding(.top, 4)
-                if let selection {
+                if let it = onWall(currentWall) {
+                    StretchBar(plan: $plan, item: it, problems: problems(it.id, issues), depth: $depthMode, magnet: $magnet, unit: unit) { editing = .item(it.id) }
+                } else if let selection {
                     HStack {
                         Text(title(of: selection)).font(.subheadline.weight(.semibold)).lineLimit(1)
                         Spacer()
@@ -959,6 +1152,8 @@ private struct KitchenEditorBody: View {
                 }
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
+                        WallCabinetMenu(plan: plan, wall: currentWall, onAdd: addHung)
+                        if wallZoom > 1 { Button { wallZoom = 1; wallPan = .zero } label: { Label("Whole wall", systemImage: "arrow.up.left.and.arrow.down.right") } }
                         Button {
                             lengthText = NumberField.show(plan.wallLength(currentWall) / 10)
                             showLength = true
@@ -995,7 +1190,7 @@ private struct KitchenEditorBody: View {
 
     private func tapElevation(_ at: CGPoint, size: CGSize) {
         let w = currentWall
-        let fit = ElevationFit(length: plan.wallLength(w), ceiling: plan.ceiling, size: size)
+        let fit = ElevationFit(length: plan.wallLength(w), ceiling: plan.ceiling, size: size, zoom: wallZoom, pan: wallPan)
         let p = fit.mm(at)
         let grab = 16 / fit.scale
         for s in plan.services where s.wall == w {
@@ -1050,53 +1245,87 @@ private struct KitchenEditorBody: View {
 
     // MARK: 3D tab
 
-    private var spaceTab: some View {
-        VStack(spacing: 0) {
-            Room3DView(plan: plan, selected: selection.flatMap { sel -> UUID? in
-                if case .item(let id) = sel { return id }
-                return nil
-            }, opened: opened, onTap: { id in
+    private func spaceTab(_ issues: [KIssue]) -> some View {
+        let held = stretching ? onWall(nil) : nil
+        return VStack(spacing: 0) {
+            Room3DView(plan: shown, selected: pickedItem, opened: opened, onTap: { id in
                 selection = .item(id)
+            }, hold: held.map { it in
+                RoomHold(item: it.id, live: dragged != nil, depth: depthMode, unit: unit.wrappedValue, catches: catches,
+                         onTap: { id in
+                             // Another one is picked up where it stands; a tap on nothing changes nothing.
+                             if let id, let other = plan.items.first(where: { $0.id == id }), other.wall != nil, other.corner == nil { selection = .item(id) }
+                         },
+                         onPhase: { fingers($0, $1, drawing: false) })
             })
-            VStack(spacing: 8) {
-                // What is picked has lines of its own, so no button is ever squeezed by a long name.
-                if case .item(let id) = selection, let it = plan.items.first(where: { $0.id == id }) {
-                    HStack(spacing: 8) {
-                        Text(it.title).font(.footnote.weight(.semibold)).lineLimit(1).truncationMode(.tail)
-                        Spacer(minLength: 8)
-                        Button { editing = .item(id) } label: { Text("Details").lineLimit(1).fixedSize() }
-                    }
-                    if it.corner == nil {
+            if let it = held {
+                StretchBar(plan: $plan, item: it, problems: problems(it.id, issues), depth: $depthMode, magnet: $magnet, unit: unit) { editing = .item(it.id) }
+                HStack(spacing: 8) {
+                    Button { stretching = false } label: { Label("Done", systemImage: "checkmark").lineLimit(1).fixedSize() }
+                        .buttonStyle(.borderedProminent)
+                    Button { opened.toggle() } label: { Text(opened ? "Close doors" : "Open doors").lineLimit(1).fixedSize() }
+                    WallCabinetMenu(plan: plan, wall: nil, onAdd: addHung)
+                    Spacer(minLength: 0)
+                }
+                .buttonStyle(.bordered)
+                .font(.footnote)
+                .padding(.horizontal).padding(.top, 8)
+                Text("The view stands still while you do this. Drag the cabinet anywhere on its wall, open two fingers to stretch it, or pull a white handle. Pale blue is air the fridge needs.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(8)
+            } else {
+                VStack(spacing: 8) {
+                    // What is picked has lines of its own, so no button is ever squeezed by a long name.
+                    if case .item(let id) = selection, let it = plan.items.first(where: { $0.id == id }) {
                         HStack(spacing: 8) {
-                            Button { turn(id, -90) } label: { Image(systemName: "rotate.left") }
-                            Button { turn(id, -15) } label: { Text("−15°").lineLimit(1).fixedSize() }
-                            Button { turn(id, 15) } label: { Text("+15°").lineLimit(1).fixedSize() }
-                            Button { turn(id, 90) } label: { Image(systemName: "rotate.right") }
-                            Spacer(minLength: 0)
+                            Text(it.title).font(.footnote.weight(.semibold)).lineLimit(1).truncationMode(.tail)
+                            Spacer(minLength: 8)
+                            Button { editing = .item(id) } label: { Text("Details").lineLimit(1).fixedSize() }
+                        }
+                        if it.wall != nil, it.corner == nil {
+                            HStack(spacing: 8) {
+                                Button { depthMode = false; stretching = true } label: {
+                                    Label(it.canStretch ? "Move and stretch" : "Move", systemImage: "hand.draw").lineLimit(1).fixedSize()
+                                }
+                                .tint(.teal)
+                                Spacer(minLength: 0)
+                            }
+                        }
+                        if it.corner == nil {
+                            HStack(spacing: 8) {
+                                Button { turn(id, -90) } label: { Image(systemName: "rotate.left") }
+                                Button { turn(id, -15) } label: { Text("−15°").lineLimit(1).fixedSize() }
+                                Button { turn(id, 15) } label: { Text("+15°").lineLimit(1).fixedSize() }
+                                Button { turn(id, 90) } label: { Image(systemName: "rotate.right") }
+                                Spacer(minLength: 0)
+                            }
+                        }
+                    }
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            Button { opened.toggle() } label: {
+                                Label(opened ? "Close doors" : "Open doors", systemImage: opened ? "cabinet" : "cabinet.fill").lineLimit(1).fixedSize()
+                            }
+                            if plan.wallCount > 0 { WallCabinetMenu(plan: plan, wall: nil, onAdd: addHung) }
+                            if !plan.madePieces.isEmpty {
+                                Button { showLook = true } label: { Label("Look", systemImage: "paintpalette").lineLimit(1).fixedSize() }
+                            }
+                            Button { showWalk = true } label: { Label("Walk through", systemImage: "figure.walk").lineLimit(1).fixedSize() }
                         }
                     }
                 }
-                HStack(spacing: 8) {
-                    Button { opened.toggle() } label: {
-                        Label(opened ? "Close doors" : "Open doors", systemImage: opened ? "cabinet" : "cabinet.fill").lineLimit(1).fixedSize()
-                    }
-                    Spacer(minLength: 8)
-                    if !plan.madePieces.isEmpty {
-                        Button { showLook = true } label: { Label("Look", systemImage: "paintpalette").lineLimit(1).fixedSize() }
-                        Spacer(minLength: 8)
-                    }
-                    Button { showWalk = true } label: { Label("Walk through", systemImage: "figure.walk").lineLimit(1).fixedSize() }
-                }
+                .buttonStyle(.bordered)
+                .font(.footnote)
+                .padding(.horizontal)
+                .padding(.top, 8)
+                Text("Drag to turn the view, pinch to zoom, two fingers to move. Tap an item to pick it: the arrows turn it, and Details has its store page, price and the shop's phone. Sizes are real; something you own is drawn in its own shape, a store product with a 3D model as that model, and each made-to-measure cabinet as it is built: Open doors shows its inside.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(8)
             }
-            .buttonStyle(.bordered)
-            .font(.footnote)
-            .padding(.horizontal)
-            .padding(.top, 8)
-            Text("Drag to turn the view, pinch to zoom, two fingers to move. Tap an item to pick it: the arrows turn it, and Details has its store page, price and the shop's phone. Sizes are real; something you own is drawn in its own shape, a store product with a 3D model as that model, and each made-to-measure cabinet as it is built: Open doors shows its inside.")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(8)
         }
     }
 
@@ -1367,7 +1596,7 @@ private struct ItemSheet: View {
                 EmptyView()
             } else if let w = it.wrappedValue.wall, w < plan.wallCount {
                 Section {
-                    NumberField(label: "From the left corner", value: it.offset)
+                    NumberField(label: "From the left corner", value: Binding(get: { it.wrappedValue.offset }, set: { it.wrappedValue.offset = $0; it.wrappedValue.settleSpot(.along) }))
                     LabeledContent("From the right corner", value: cmText(plan.wallLength(w) - it.wrappedValue.offset - it.wrappedValue.width))
                     NumberField(label: "Gap behind", value: it.gap)
                 } header: {
@@ -1481,12 +1710,17 @@ private struct ItemSheet: View {
                     NumberField(label: "Depth", value: Binding(get: { it.wrappedValue.depth }, set: { it.wrappedValue.measure(.depth, $0) }))
                 }
                 NumberField(label: "Height", value: Binding(get: { it.wrappedValue.height }, set: { it.wrappedValue.measure(.height, $0) }))
-                NumberField(label: "Bottom above floor", value: it.mount)
+                NumberField(label: "Bottom above floor", value: Binding(get: { it.wrappedValue.mount }, set: { it.wrappedValue.mount = $0; it.wrappedValue.settleSpot(.up) }))
+                if !it.wrappedValue.drawnSizes.isEmpty || it.wrappedValue.drawnSpot != nil {
+                    Button("Keep these sizes and this place") { it.wrappedValue.confirmDrawn() }
+                }
             } header: {
                 Text("Size")
             } footer: {
                 Text(it.wrappedValue.scanned
                      ? "This size came from the room scan and is only good to a few cm. Measure it."
+                     : !it.wrappedValue.drawnSizes.isEmpty
+                     ? "Set by eye on the screen. Measure the place, then type the sizes or keep these. Until then the workshop sheet says they are not confirmed."
                      : (it.wrappedValue.own != nil
                         ? (it.wrappedValue.kind.isSetIntoCabinet ? "This is the cabinet. The piece set into it has its own size, above." : "This is the product you own. Where each size came from is above.")
                         : it.wrappedValue.product != nil
@@ -1496,6 +1730,8 @@ private struct ItemSheet: View {
             if it.wrappedValue.corner == nil, it.wrappedValue.unmeasured != nil {
                 MeasuredSection(item: it)
             }
+            if it.wrappedValue.kind == .wallCabinet { HangingSection(plan: $plan, item: it.wrappedValue) }
+            AirSection(item: it.wrappedValue)
             Section {
                 Button("Delete", role: .destructive) {
                     plan.items.removeAll { $0.id == id }

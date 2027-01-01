@@ -311,6 +311,10 @@ struct KItem: Identifiable, Codable, Equatable {
     var unmeasured: [KCornerSize]? = nil
     /// Sizes of a made-to-measure cabinet that somebody typed or confirmed, so they are no longer just the usual ones.
     var given: [KCornerSize]? = nil
+    /// Sizes, and where along and how high, set with the fingers on the screen: chosen by eye, not yet typed or confirmed.
+    /// Optional so rooms saved before this still load.
+    var drawn: [KCornerSize]? = nil
+    var drawnSpot: [KSpotSide]? = nil
     /// How a made-to-measure cabinet is fitted out, where the person chose something else than the usual.
     var build: KCabinetBuild? = nil
     /// Materials and hardware the person chose for this piece alone. Optional so rooms saved before this still load.
@@ -591,6 +595,8 @@ struct KitchenPlan: Identifiable, Codable, Equatable {
     /// Optional so rooms saved before this still load.
     var picks: KChoices? = nil
     var look: KRoomLook? = nil
+    /// What each wall is made of, once somebody has looked. Optional so rooms saved before this still load.
+    var wallKinds: [Int: KWallKind]? = nil
     /// Numbers taken with a tape, a laser or the camera, and which. Optional so rooms saved before this still load.
     var measures: [KTaken]? = nil
 
@@ -1214,6 +1220,12 @@ extension KitchenPlan {
         for size in b.given ?? [] where size == .along || size == .depth { given.insert(size == .along ? .sideAlong : .sideDepth) }
         if lead.given?.contains(.height) == true { given.insert(.height) }
         whole.given = given.isEmpty ? nil : KCornerSize.allCases.filter { given.contains($0) && !missing.contains($0) }
+        // What was set by finger is still nobody's measurement.
+        var drawn = Set(a.drawnSizes.filter { $0 == .along || $0 == .depth })
+        for size in b.drawnSizes where size == .along || size == .depth { drawn.insert(size == .along ? .sideAlong : .sideDepth) }
+        if lead.drawnSizes.contains(.height) { drawn.insert(.height) }
+        whole.drawn = drawn.isEmpty ? nil : KCornerSize.allCases.filter { drawn.contains($0) && !missing.contains($0) }
+        whole.drawnSpot = lead.drawnSpot?.filter { $0 == .up }
         whole.corner = KCorner(atLeft: atLeft, length: b.width, depth: b.depth, toMeasure: KCornerSize.allCases.filter(missing.contains))
         whole.offset = offset(of: whole)
         items.removeAll { $0.id == b.id }
@@ -1229,6 +1241,7 @@ extension KitchenPlan {
         own.corner = nil
         own.unmeasured = corner.missing.filter { [.along, .depth, .height].contains($0) }
         own.given = it.given?.filter { [.along, .depth, .height].contains($0) }
+        own.drawn = it.drawn?.filter { [.along, .depth, .height].contains($0) }
         guard let side = cornerSide(it), let span = stretch(of: it, on: side.wall) else { return [own] }
         var other = own
         other.id = UUID()
@@ -1247,6 +1260,7 @@ extension KitchenPlan {
         }
         other.unmeasured = corner.missing.compactMap(onSide)
         other.given = it.given?.compactMap(onSide)
+        other.drawn = it.drawn?.compactMap(onSide)
         return [own, other]
     }
 
@@ -1814,7 +1828,7 @@ extension KitchenPlan {
             if cabinet.isFurniture, cabinet.notes.contains(where: { $0.hasPrefix("Sin cajones") }) {
                 add(.note, "There is no room for drawers in \(it.title), so it is drawn without them.", [it.id])
             } else if let front = it.build?.front, front == .drawers || front == .drawerDoor, !cabinet.panels.contains(where: { $0.role == .drawerFront }) {
-                add(.note, "There is no room for drawers in \(it.title), so it is drawn with doors.", [it.id])
+                add(it.kind == .wallCabinet ? .warning : .note, "There is no room for drawers in \(it.title), so it is drawn with doors.", [it.id])
             }
             if let own = it.own, it.kind == .sink, let clash = it.sinkClash(cabinetStyle.safe) {
                 add(.warning, "\([own.brand, own.model].filter { !$0.isEmpty }.joined(separator: " ")): \(clash.en)", [it.id])
@@ -1858,6 +1872,12 @@ extension KitchenPlan {
                 }
             default: break
             }
+        }
+
+        // What a fridge needs round it, and boxes too small or too large to be built.
+        for p in airProblems { add(.warning, p.text, p.items) }
+        for it in items {
+            if let why = unbuildable(it) { add(.warning, why, [it.id]) }
         }
 
         // What hangs over the cooking.
