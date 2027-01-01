@@ -1206,15 +1206,22 @@ extension KCabinet {
     func parts(open: Double = 0) -> [KPart] {
         let f = style.finish
         var out: [KPart] = []
-        // A dark line shows between two doors, just behind their faces, so it is seen from the side too.
+        // A dark line shows between two doors, just behind their faces, so it is seen from the side too. Only in the gaps: a
+        // framed door's panel lies deeper than that.
         if open <= 0 {
             for p in panels where p.role.isFront && p.outline.isEmpty && !(doorStyle(p) == .glass) {
+                let deep = p.arm == 0 ? 2 : 0, along = p.arm == 0 ? 0 : 2, half = style.gap / 2 - 0.1
                 var lo = p.lo, hi = p.hi
-                let deep = p.arm == 0 ? 2 : 0, along = p.arm == 0 ? 0 : 2
                 if p.arm == 0 || atLeft { hi[deep] -= 3; lo[deep] = hi[deep] - 1 } else { lo[deep] += 3; hi[deep] = lo[deep] + 1 }
-                lo[along] -= style.gap / 2 - 0.1; hi[along] += style.gap / 2 - 0.1
-                hi.y += 2.5
-                out.append(KPart(shape: .box(hi - lo, round: 0), centre: (lo + hi) / 2, skin: .seam))
+                func line(_ from: SIMD3<Double>, _ to: SIMD3<Double>) { out.append(KPart(shape: .box(to - from, round: 0), centre: (from + to) / 2, skin: .seam)) }
+                var a = lo, b = hi
+                a[along] = lo[along] - half; b[along] = lo[along] + 1
+                line(a, b)
+                a[along] = hi[along] - 1; b[along] = hi[along] + half
+                line(a, b)
+                a = lo; b = hi
+                a.y = hi.y - 1; b.y = hi.y + 2.5
+                line(a, b)
             }
         }
         for p in panels {
@@ -1950,6 +1957,7 @@ extension KitchenPlan {
                 out.append(BeforeCutting(es: "\(it.title): alto de \(tallerCm(it.height)) cm, valor usual sin confirmar", en: "\(it.title): \(cmText(it.height)) high, a usual size nobody has confirmed."))
             } else if usual.contains(.height) { heights.append("\(it.title) \(tallerCm(it.height)) cm") }
         }
+        out += partsToMeasure
         if !depths.isEmpty { out.append(BeforeCutting(es: "Fondo, valor usual sin confirmar: \(depths.joined(separator: ", "))", en: "Depth, a usual size nobody has confirmed: \(depths.joined(separator: ", ")).")) }
         if !heights.isEmpty { out.append(BeforeCutting(es: "Alto con cubierta, valor usual sin confirmar: \(heights.joined(separator: ", "))", en: "Height with the worktop, a usual size nobody has confirmed: \(heights.joined(separator: ", ")).")) }
         for gap in gaps {

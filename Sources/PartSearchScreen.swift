@@ -140,7 +140,7 @@ private struct PartRow: View {
                     image.resizable().scaledToFit()
                 } else {
                     Image(systemName: part.kind == .hinge ? "door.left.hand.open" : part.kind == .handle ? "capsule.portrait" : "square.3.layers.3d.top.filled")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.gray)
                 }
             }
             .frame(width: 54, height: 54)

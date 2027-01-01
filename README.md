@@ -81,6 +81,12 @@ read (Blum's 2022/2023 catalogue, Home Depot México's product pages); one that 
 be measured on the part, and is never filled in from another maker's. After every pick the app says what it changed:
 boards to cut, hinge holes, handle holes, or only the looks (`KitchenPlan.changes(since:)`).
 
+Parts from a store (`Sources/ShopParts.swift`, `Sources/PartSearchScreen.swift`): a hinge, handle or worktop is found at
+Home Depot México by SKU, model or in plain words. A few are built in and need no connection; the rest comes from the
+server's `/find-products` (asbuilt repository), asked only on a button because each new question costs money. A part is
+drawn at its own sizes and named on the sheet with its SKU, price and the day it was read. What its page leaves out is
+typed from the part, or listed on the sheet to be measured before any hole.
+
 Closets, bookcases, TV units and desks (`Sources/Furniture.swift`) are worked out with the same boards, drawings and
 sheet. The sheet asks for a professional where a piece hangs from a wall with its load or has to be tied back to one.
 
