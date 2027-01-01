@@ -568,7 +568,7 @@ struct KitchenPlan: Identifiable, Codable, Equatable {
     /// Optional so rooms saved before this still load.
     var cabinets: KCabinetStyle? = nil
     /// Numbers taken with a tape, a laser or the camera, and which. Optional so rooms saved before this still load.
-    var measures: [KMeasure]? = nil
+    var measures: [KTaken]? = nil
 
     /// How far a niche is drawn out from its wall on the plan: it is recessed, so only a thin strip.
     static let nichePlanDepth = 30.0
