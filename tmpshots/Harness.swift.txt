@@ -56,6 +56,8 @@ enum Shots {
     static let looked: KitchenPlan = {
         var p = mine
         p.put(p.proposals()[2].look)
+        p.picks = KChoices()
+        p.picks?.handle = .bar; p.picks?.barHoles = 128; p.picks?.metal = .black; p.picks?.top = .whiteMarble
         return p
     }()
     /// A bedroom with the four pieces of furniture.
@@ -79,15 +81,24 @@ enum Shots {
 
     @MainActor static func pictures() async {
         var log = ""
-        let front = start + across * 100 + down * 3300, look = start + across * 2000 + down * 300
+        let front = start + across * 100 + down * 3300, look2 = start + across * 2000 + down * 300
         for (i, idea) in mine.proposals().enumerated() {
             var p = mine
             p.put(idea.look)
             log += "== \(idea.look.name) / \(idea.look.nombre): \(idea.look.why)\n   \(idea.look.choices.summary(counters: true))\n"
             for i in p.issues() { log += "   \(i.level) \(i.text)\n" }
-            save(Room3DView.tmpShot(plan: p, open: false, eye: front, high: 1.6, target: look, low: 0.8, fov: 62), "look\(i + 1)-closed.png")
+            save(Room3DView.tmpShot(plan: p, open: false, eye: front, high: 1.6, target: look2, low: 0.8, fov: 62), "look\(i + 1)-closed.png")
             save(Room3DView.tmpShot(plan: p, open: true, eye: start + across * 900 + down * 2700, high: 1.75, target: start + across * 1900 + down * 500, low: 0.55, fov: 58), "look\(i + 1)-open.png")
         }
+        for look in KLookIdea.all {
+            var p = mine
+            var c = look.choices
+            if let ok = p.buildable(c) { c = ok }
+            p.put(KRoomLook(id: look.id, name: look.name, nombre: look.nombre, why: "", choices: c))
+            save(Room3DView.tmpShot(plan: p, open: false, eye: front, high: 1.6, target: look2, low: 0.8, fov: 62), "idea-\(look.id).png")
+        }
+        save(Room3DView.tmpShot(plan: looked, open: true, eye: start + across * 1350 + down * 1500, high: 1.15, target: start + across * 1250 + down * 300, low: 0.62, fov: 50), "hinges-near.png")
+        save(Room3DView.tmpShot(plan: looked, open: false, eye: front, high: 1.6, target: look2, low: 0.8, fov: 62), "changed-closed.png")
         for (open, name) in [(false, "closed"), (true, "open")] {
             save(Room3DView.tmpShot(plan: room, open: open, eye: P2(900, 4700), high: 1.7, target: P2(2200, 300), low: 1.0, fov: 62), "room-\(name).png")
             for it in room.items {
@@ -118,6 +129,7 @@ struct ShotRoot: View {
             switch Shots.env["SHOT"] ?? "none" {
             case "pictures": Text("Drawing").task { await Shots.pictures() }
             case "look": LookScreen(plan: $plan, target: Shots.env["KIND"].flatMap { k in Shots.plan.items.first { $0.kind.rawValue == k }?.id })
+            case "guide": GuideScreen(guides: Shots.env["BAR"] != nil ? plan.barGuides(plan.madePieces) : plan.hingeGuides(plan.madePieces))
             case "workshop": WorkshopScreen(plan: $plan)
             default:
                 NavigationStack {
