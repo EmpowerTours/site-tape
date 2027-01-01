@@ -79,11 +79,8 @@ enum Shots {
             for d in c.doors { let s = mine.swing(d, of: c, piece.item); log += "  door \(d.lo) \(d.hi) opens \(s.degrees) \(s.hits ?? "-")\n" }
         }
         let front = start + across * 100 + down * 3300, look = start + across * 2000 + down * 300
-        for (open, name) in [(Bool, String)]() {
+        for (open, name) in [(false, "doors-closed"), (true, "doors-open")] {
             save(Room3DView.tmpShot(plan: mine, open: open, eye: front, high: 1.6, target: look, low: 0.8, fov: 62), "kitchen-\(name).png")
-            save(Room3DView.tmpShot(plan: mine, open: open, eye: start + across * 900 + down * 2700, high: 1.75, target: start + across * 1900 + down * 500, low: 0.55, fov: 58), "sink-\(name).png")
-            save(Room3DView.tmpShot(plan: mine, open: open, eye: start + across * 500 + down * 1500, high: 1.5, target: start + across * 2500 + down * 1000, low: 0.45, fov: 62), "corner-\(name).png")
-            save(Room3DView.tmpShot(plan: mine, open: open, eye: start + across * 1700 + down * 1700, high: 3.6, target: start + across * 1800 + down * 900, low: 0.6, fov: 62), "above-\(name).png")
         }
         // Other fronts, to look at once: drawers, a drawer over a door, a wall cabinet, a corner with a curved door and a square one.
         var row = KitchenPlan(name: "R", corners: [P2(0, 0), P2(5000, 0), P2(5000, 2600)], closed: false)
@@ -92,7 +89,7 @@ enum Shots {
         var c = KItem(kind: .base, wall: 0); c.width = 1000; c.offset = 4000; c.corner = KCorner(atLeft: false, length: 1000, depth: 600, radius: 400)
         row.items = [a, b, w, t, c]
         for i in row.issues() { log += "ROW \(i.level) \(i.text)\n" }
-        for (open, name) in [(Bool, String)]() {
+        for (open, name) in [(false, "doors-closed"), (true, "doors-open")] {
             save(Room3DView.tmpShot(plan: row, open: open, eye: P2(1300, 3600), high: 1.7, target: P2(2300, 300), low: 0.8, fov: 70), "row-\(name).png")
         }
         if let pdf = try? WorkshopSheet.pdf(for: mine) { try? FileManager.default.copyItem(at: pdf, to: out.appendingPathComponent("sheet.pdf")) }
