@@ -128,7 +128,7 @@ struct MeasureStep: View {
             Form {
                 Section {
                     Text(t.title).font(.title3.weight(.semibold))
-                    MeasureDiagram(plan: plan, task: t).frame(height: 190).listRowInsets(EdgeInsets())
+                    MeasureDiagram(plan: plan, task: t).frame(height: 230).listRowInsets(EdgeInsets())
                     Text(t.how).font(.subheadline)
                 }
                 Section {
@@ -213,7 +213,7 @@ private struct MeasureDiagram: View {
             } else if case .hole? = task.parts.first?.what {
                 Canvas { ctx, size in hole(&ctx, size) }
             } else if let w = task.wall, w < plan.wallCount {
-                WallElevationCanvas(plan: plan, wall: w, selected: nil, flagged: [])
+                WallElevationCanvas(plan: shown(w), wall: w, selected: nil, flagged: [])
                 Canvas { ctx, size in marks(&ctx, size, w) }
             } else {
                 Canvas { ctx, size in
@@ -223,6 +223,20 @@ private struct MeasureDiagram: View {
             }
         }
         .background(Color.black)
+    }
+
+    /// Only as high as what is on the wall, so that it is drawn large, and without the pipes already placed.
+    private func shown(_ w: Int) -> KitchenPlan {
+        var p = plan
+        var top = plan.items.filter { plan.stretch(of: $0, on: w) != nil }.map(\.top).max() ?? 900
+        for o in plan.openings where o.wall == w { top = max(top, o.sill + o.height) }
+        for part in task.parts {
+            if case .wall(_, let level) = part.what { top = max(top, level.height) }
+            if case .service(_, let up) = part.what, up { top = max(top, part.now ?? 0) }
+        }
+        p.ceiling = min(plan.ceiling, top + 200)
+        p.services = []
+        return p
     }
 
     private func arrow(_ ctx: inout GraphicsContext, _ a: CGPoint, _ b: CGPoint, _ text: String, _ colour: Color = .teal) {
@@ -243,7 +257,7 @@ private struct MeasureDiagram: View {
     }
 
     private func marks(_ ctx: inout GraphicsContext, _ size: CGSize, _ w: Int) {
-        let long = plan.wallLength(w), fit = ElevationFit(length: long, ceiling: plan.ceiling, size: size)
+        let long = plan.wallLength(w), fit = ElevationFit(length: long, ceiling: shown(w).ceiling, size: size)
         var spot: (x: Double?, y: Double?) = (nil, nil)
         for p in task.parts {
             switch p.what {
@@ -271,7 +285,7 @@ private struct MeasureDiagram: View {
         if task.id.hasPrefix("service") {
             let it = plan.items.first { task.id.hasSuffix("\($0.id)") }
             let x = spot.x ?? it.map { plan.offset(of: $0) + $0.width / 2 } ?? long / 2, y = spot.y ?? 500
-            arrow(&ctx, fit.pt(0, y), fit.pt(x, y), "from the left corner")
+            arrow(&ctx, fit.pt(0, y), fit.pt(x, y), "across")
             arrow(&ctx, fit.pt(x, 0), fit.pt(x, y), "up")
             let c = fit.pt(x, y)
             ctx.fill(Path(ellipseIn: CGRect(x: c.x - 6, y: c.y - 6, width: 12, height: 12)), with: .color(.orange))
@@ -297,8 +311,8 @@ private struct MeasureDiagram: View {
         ctx.fill(Path(r.insetBy(dx: -50, dy: -26)), with: .color(Color(white: 0.3)))
         ctx.fill(Path(roundedRect: r, cornerRadius: 10), with: .color(.black))
         ctx.stroke(Path(roundedRect: r, cornerRadius: 10), with: .color(.white), style: StrokeStyle(lineWidth: 1.5, dash: [5, 3]))
-        arrow(&ctx, CGPoint(x: r.minX, y: r.midY), CGPoint(x: r.maxX, y: r.midY), "left to right")
-        arrow(&ctx, CGPoint(x: r.maxX - 34, y: r.minY), CGPoint(x: r.maxX - 34, y: r.maxY), "front to back")
+        arrow(&ctx, CGPoint(x: r.minX, y: r.minY + r.height * 0.28), CGPoint(x: r.maxX, y: r.minY + r.height * 0.28), "left to right")
+        arrow(&ctx, CGPoint(x: r.maxX - 44, y: r.minY), CGPoint(x: r.maxX - 44, y: r.maxY), "front to back")
     }
 }
 

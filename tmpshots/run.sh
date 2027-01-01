@@ -25,11 +25,11 @@ B=xyz.empowertours.sitetape
 SIMCTL_CHILD_SHOT=pictures xcrun simctl launch "$ID" $B
 D=$(xcrun simctl get_app_container "$ID" $B data)/Documents
 for i in $(seq 1 90); do [ -f "$D/done" ] && break; sleep 2; done
-cp "$D"/*.png "$D/log.txt" "$D"/sheet*.pdf "$O/"
+cp "$D/log.txt" "$D"/sheet*.pdf "$O/"
 shot() { n=$1; shift; xcrun simctl terminate "$ID" $B; env "$@" xcrun simctl launch "$ID" $B; sleep 7; xcrun simctl io "$ID" screenshot --type=jpeg "$O/screen-$n.jpg"; }
-shot 3d SIMCTL_CHILD_SHOT=e SIMCTL_CHILD_TAB=3D SIMCTL_CHILD_PICK=sink
-shot fitting SIMCTL_CHILD_SHOT=fitting
-shot standards SIMCTL_CHILD_SHOT=standards
+#shot 3d SIMCTL_CHILD_SHOT=e SIMCTL_CHILD_TAB=3D SIMCTL_CHILD_PICK=sink
+#shot fitting SIMCTL_CHILD_SHOT=fitting
+#shot standards SIMCTL_CHILD_SHOT=standards
 shot measure SIMCTL_CHILD_SHOT=measure SIMCTL_CHILD_PLAN=seen
 for k in wall square counter service-drain hole service-outlet; do shot step-$k SIMCTL_CHILD_SHOT=step SIMCTL_CHILD_STEP=$k SIMCTL_CHILD_PLAN=seen; done
 shot camera SIMCTL_CHILD_SHOT=camera
