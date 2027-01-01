@@ -689,8 +689,8 @@ private struct KitchenEditorBody: View {
             wallPan = CGSize(width: hand.pan.width + b.x - a.x, height: hand.pan.height + b.y - a.y)
         } else if points.count == 2 {
             let was = hypot(hand.points[0].x - hand.points[1].x, hand.points[0].y - hand.points[1].y), now = hypot(points[0].x - points[1].x, points[0].y - points[1].y)
-            guard was > 20 else { return }
-            wallZoom = min(6, max(1, hand.zoom * Double(now / was)))
+            // Fingers that start close together would zoom in leaps.
+            wallZoom = min(6, max(1, hand.zoom * (1 + Double((now - was) / max(was, 60)))))
             if wallZoom == 1 { wallPan = .zero }
         }
     }
