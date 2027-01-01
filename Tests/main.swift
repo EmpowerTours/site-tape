@@ -2032,7 +2032,10 @@ do {
     style.finish = KFinishing([(c, .chosen)], kind: .base); style.handle = .none
     let push = KCabinet.plain(KItem(kind: .base, wall: 0), style: style)
     expect("hinges: push to open has no spring, a latch and no handle", push?.hardware.first?.name.contains("70T3550.TL") == true && push?.hardware.contains { $0.name.contains("Pulsador") } == true && push?.hardware.contains { $0.name.contains("aladera") } == false, true)
-    expect("hinges: and no drilling is given for one whose sheet was not read", KCabinet.cupCentre(half: false, style: style) == nil, true)
+    expect("hinges: drilled like the sprung ones, as its page says", KCabinet.cupCentre(half: false, style: style) == 21, true)
+    c = KChoices(); c.hinge = .wide
+    style.finish = KFinishing([(c, .chosen)], kind: .base); style.handle = .bar
+    expect("hinges: and no drilling is given for one whose sheet was not read", KCabinet.cupCentre(half: true, style: style) == nil && KCabinet.cupCentre(half: false, style: style) == 21, true)
 }
 
 /// What is wrong with a piece that is about to be proposed: boards, drawings, what cannot be made, doors without hinges or fronts without handles.
@@ -2224,6 +2227,45 @@ do {
         }
     }
     expect("furniture: any size can be typed", bTyped > 0, true)
+}
+
+// MARK: hinges and handles as they are bought
+
+do {
+    let full = KGuide.hinge(.blum(.soft, half: false), board: 16, door: 18, gap: 3), half = KGuide.hinge(.blum(.soft, half: true), board: 16, door: 18, gap: 3)
+    func says(_ g: KGuide, _ words: String) -> Bool { g.specs.contains { $0.value?.en.contains(words) == true } }
+    expect("guide: the cup's place is the one the sheet drills", says(full, "21 mm") && says(half, "22.5 mm") && KCabinet.cupCentre(half: false, style: KCabinetStyle()) == 21 && KCabinet.cupCentre(half: true, style: KCabinetStyle()) == 22.5, true)
+    expect("guide: it names the plate", says(full, "173H7100") && says(half, "173H7100"), true)
+    for hinge in KHinge.allCases { for h in [false, true] {
+        let g = KGuide.hinge(.blum(hinge, half: h), board: 16, door: 18, gap: 3)
+        expect("guide: every drawing stays on its page (\(g.name.en))", g.art.allSatisfy { a in !a.shapes.isEmpty && a.shapes.allSatisfy { $0.points.allSatisfy { $0.x.isFinite && $0.y.isFinite } } && a.dims.allSatisfy { simd_distance($0.a, $0.b) > 0.5 } }, true)
+        expect("guide: and says where its numbers were read (\(g.name.en))", !g.sources.isEmpty && g.steps.count >= 6, true)
+    } }
+    let shop = KGuide.hinge(.handyHome, board: 16, door: 18, gap: 3)
+    expect("guide: a shop's hinge keeps open what its maker does not say", shop.specs.filter { $0.value == nil }.count == 5 && !shop.specs.contains { $0.value?.en.contains("35") == true || $0.value?.en.contains("45 mm") == true }
+           && !shop.art.contains { a in a.dims.contains { ["21", "45", "37", "32", "9.5", "13"].contains($0.text.en) } }, true)
+    expect("guide: a bar on sale is 190 long with 128 between its holes", KHandleStyle.barPast == 62 && KBarPart.sold(holes: 128, metal: .darkGrey)?.long == 190 && KBarPart.sold(holes: 160, metal: .black) == nil && KBarPart.sold(holes: 128, metal: .brass) == nil, true)
+
+    // A change says what it does to the sheet, and a colour does nothing to it.
+    var plan = KitchenPlan(name: "G", corners: [P2(0, 0), P2(4000, 0), P2(4000, 3000), P2(0, 3000)], closed: true)
+    var base = KItem(kind: .base, wall: 0), sink = KItem(kind: .sink, wall: 0, offset: 700)
+    base.width = 600; sink.width = 900
+    plan.items = [base, sink]
+    func change(_ edit: (inout KChoices) -> Void) -> [String] { var p = plan; var c = KChoices(); edit(&c); p.picks = c; return p.changes(since: plan) }
+    expect("change: a colour cuts and drills nothing", change { $0.frontTone = .navy; $0.metal = .brass }.isEmpty, true)
+    expect("change: a frame changes the cut list", change { $0.door = .framed }.contains { $0.contains("cut list") }, true)
+    expect("change: a knob moves the handles' holes", change { $0.handle = .knob }.contains { $0.contains("handles' holes") }, true)
+    expect("change: a 155° hinge has a shallower cup", change { $0.hinge = .wide }.contains { $0.contains("hinges' holes") }, true)
+    expect("change: marble lowers nothing unsaid", change { $0.top = .whiteMarble }.contains { $0.contains("2 cm thinner") }, true)
+    var p = plan; p.picks = KChoices(); p.picks?.hingeMaker = .handyHome
+    let list = p.cabinet(base)?.hardware.map(\.name) ?? []
+    expect("maker: the shop's hinge is on the list, with no other maker's drilling", list.contains { $0.contains("Handy Home 3643") } && !list.contains { $0.contains("Blum") } && KCabinet.cupCentre(half: false, style: p.cabinetStyle(for: base)) == nil, true)
+    expect("maker: where it has none, Blum's stays", p.roomFinishing.hingePart(half: true).model == "Blum 71B3650", true)
+    p.picks?.hinge = .wide
+    expect("maker: and for a hinge it does not sell it says so", p.roomFinishing.hingeMaker.value == .blum && p.roomFinishing.fitted.contains { $0.contains("Handy Home") }, true)
+    let open = plan.cabinet(base)?.parts(open: 0.94).count ?? 0, shut = plan.cabinet(base)?.parts(open: 0).count ?? 0
+    expect("3D: an open door shows its two hinges", open - shut >= 8, true)
+    expect("tops: stone and marble have notes for the joint and the sink", KTop.allCases.allSatisfy { $0.sheetNotes.count >= 2 && !$0.care.isEmpty } && KTop.whiteMarble.sheetNotes.contains { $0.contains("limón") }, true)
 }
 
 if failures > 0 {

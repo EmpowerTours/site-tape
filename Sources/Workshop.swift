@@ -518,7 +518,7 @@ enum WorkshopSheet {
         let areas = cabinet.boardAreas
         if !areas.isEmpty {
             need(16)
-            y += paragraph("Tablero sin desperdicio: " + areas.map { "\(String(format: "%.2f", $0.m2)) m² de \($0.material.prefix(1).lowercased() + $0.material.dropFirst())" }.joined(separator: " · "),
+            y += paragraph("Tablero sin desperdicio: " + areas.map { "\(String(format: "%.2f", $0.m2)) m² de \($0.material.hasPrefix("MDF") ? $0.material : $0.material.prefix(1).lowercased() + $0.material.dropFirst())" }.joined(separator: " · "),
                            at: CGPoint(x: 40, y: y + 2), width: page.width - 80, size: 8, colour: .darkGray) + 6
         }
         if !cabinet.hardware.isEmpty {

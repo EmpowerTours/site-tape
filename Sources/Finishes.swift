@@ -705,7 +705,7 @@ extension KFinishing {
         case .top, .wood: return "barnizados"
         case .back, .glass: return which
         }
-        return edge.value.map { "\(which), PVC \($0.mm == 0.5 ? "0.5" : "\(Int($0.mm))") mm" } ?? which
+        return edge.value.map { "\(which), \($0.mm == 0.5 ? "0.5" : "\(Int($0.mm))") mm" } ?? which
     }
 
     /// The colours the 3D view draws with. nil keeps the plain colours of something nobody has decided.
