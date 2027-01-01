@@ -17,6 +17,10 @@ struct LookScreen: View {
     @State private var thinking = false
     @State private var wishNote: String?
     @State private var before: KitchenPlan?
+    /// What the last change did to the sheet.
+    @State private var effect: [String]?
+    @State private var guides: [KGuide] = []
+    @State private var showGuides = false
 
     private var piece: KItem? { target.flatMap { id in plan.items.first { $0.id == id } } }
     private var finishing: KFinishing { piece.map(plan.finishing) ?? plan.roomFinishing }
@@ -26,6 +30,7 @@ struct LookScreen: View {
         NavigationStack {
             VStack(spacing: 0) {
                 preview
+                if let effect { EffectLine(lines: effect) }
                 Form {
                     scope
                     if target == nil {
@@ -44,6 +49,7 @@ struct LookScreen: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .onAppear { if ideas.isEmpty { ideas = plan.proposals() } }
+            .sheet(isPresented: $showGuides) { GuideScreen(guides: guides) }
         }
     }
 
@@ -123,6 +129,7 @@ struct LookScreen: View {
                 ProposalRow(proposal: p, inUse: plan.look?.id == p.id && plan.look?.choices == p.look.choices, counters: counters) {
                     remember()
                     plan.put(p.look)
+                    if let before { effect = plan.changes(since: before) }
                 }
             }
             Button {
@@ -167,7 +174,14 @@ struct LookScreen: View {
 
     // MARK: changing it
 
+    private func show(_ found: [KGuide]) {
+        guides = found
+        showGuides = !found.isEmpty
+    }
+
     private func write(_ change: (inout KChoices) -> Void) {
+        let old = plan
+        defer { effect = plan.changes(since: old) }
         if let target, let i = plan.items.firstIndex(where: { $0.id == target }) {
             var c = plan.items[i].picks ?? KChoices()
             change(&c)
@@ -220,10 +234,10 @@ struct LookScreen: View {
         let f = finishing
         return Section {
             Swatches(title: "Color", by: f.frontTone.by, chosen: f.frontTone.value, tones: KTone.allCases, set: setTone)
-            DecisionPicker("Doors", f.door.by, selection: Binding(get: { f.door.value }, set: { setDoor($0) })) {
+            DecisionPicker("Doors", f.door.by, "Changes the cut list", selection: Binding(get: { f.door.value }, set: { setDoor($0) })) {
                 ForEach(KDoorStyle.allCases) { Text($0.label).tag($0) }
             }
-            DecisionPicker("Made of", f.frontMaterial.by, selection: Binding(get: { f.frontMaterial.value }, set: { setMaterial($0) })) {
+            DecisionPicker("Made of", f.frontMaterial.by, "Can change the cut list", selection: Binding(get: { f.frontMaterial.value }, set: { setMaterial($0) })) {
                 ForEach(KMaterial.allCases) { Text($0.label).tag($0) }
             }
             ForEach(f.fitted, id: \.self) { Label($0, systemImage: "info.circle").font(.footnote).foregroundStyle(.orange) }
@@ -237,11 +251,15 @@ struct LookScreen: View {
     private var handles: some View {
         let f = finishing
         return Section {
-            DecisionPicker("Handles", f.handle.by, selection: pick(\.handle, f.handle.value)) {
+            DecisionPicker("Handles", f.handle.by, "Moves the handles' holes", selection: Binding(get: { f.handle.value }, set: { new in
+                guard new != f.handle.value else { return }
+                write { $0.handle = new }
+                opened = false
+            })) {
                 ForEach(KHandleStyle.allCases) { Text($0.label).tag($0) }
             }
             if f.handle.value == .bar {
-                DecisionPicker("Bar length", f.barHoles.by, selection: pick(\.barHoles, f.barHoles.value)) {
+                DecisionPicker("Bar length", f.barHoles.by, "Moves their holes", selection: pick(\.barHoles, f.barHoles.value)) {
                     ForEach(KHandleStyle.barHoles, id: \.self) { Text("\(cmText($0 + KHandleStyle.barPast))").tag($0) }
                 }
             }
@@ -254,17 +272,42 @@ struct LookScreen: View {
             if f.handle.value == .none {
                 LabeledContent("Hinges", value: KHinge.push.label)
             } else {
-                DecisionPicker("Hinges", f.hinge.by, selection: pick(\.hinge, f.hinge.value)) {
+                // Closed doors hide their hinges, so they open to show the change.
+                DecisionPicker("Hinges", f.hinge.by, "Can change the cups' holes", selection: Binding(get: { f.hinge.value }, set: { new in
+                    guard new != f.hinge.value else { return }
+                    write { c in
+                        c.hinge = new
+                        if !f.hingeMaker.value.has(new, half: false) { c.hingeMaker = nil }
+                    }
+                    opened = true
+                })) {
                     ForEach([KHinge.soft, .plain, .wide]) { Text($0.label).tag($0) }
                 }
+                DecisionPicker("Made by", f.hingeMaker.by, "Changes the holes", selection: Binding(get: { f.hingeMaker.value }, set: { new in
+                    guard new != f.hingeMaker.value else { return }
+                    write { c in
+                        c.hingeMaker = new
+                        if !new.has(f.hinge.value, half: false) { c.hinge = .soft }
+                    }
+                    opened = true
+                })) {
+                    ForEach(KHingeMaker.allCases) { Text($0.label).tag($0) }
+                }
+                Button { show(plan.hingeGuides(piece.map { [$0] } ?? plan.madePieces)) } label: { Label("See these hinges and how they go on", systemImage: "book.pages") }
                 DecisionPicker("Drawer slides", f.slide.by, selection: pick(\.slide, f.slide.value)) {
                     ForEach([KSlide.full, .soft]) { Text($0.label).tag($0) }
                 }
             }
+            if f.handle.value == .bar {
+                if f.barPart.source != nil { Text("\(f.barPart.name.en), at Home Depot México on December 31, 2026.").font(.footnote).foregroundStyle(.secondary) }
+                Button { show(plan.barGuides(piece.map { [$0] } ?? plan.madePieces)) } label: { Label("See this handle and how it goes on", systemImage: "book.pages") }
+            }
         } header: {
             Text("Handles and hinges")
         } footer: {
-            Text("\(f.hinge.value.about) The sheet names Blum \(f.hinge.value.model(half: false)) as the example; your workshop can use an equal one. How many each door gets follows its weight.")
+            Text(f.hingeMaker.value == .blum
+                 ? "\(f.hinge.value.about) The sheet names Blum \(f.hinge.value.model(half: false)) as the example; your workshop can use an equal one. How many each door gets follows its weight."
+                 : "Listed as soft close, $25 on December 31, 2026. Its maker gives no drilling sizes, so the sheet says to measure the part. Where two doors share one board it stays Blum: no half overlay hinge was found at Home Depot México.")
         }
     }
 
@@ -272,7 +315,7 @@ struct LookScreen: View {
         let f = finishing
         return Section {
             Swatches(title: "Color inside", by: f.boxTone.by, chosen: f.boxTone.value, tones: f.boxMaterial.value.tones) { t in write { $0.boxTone = t } }
-            DecisionPicker("Made of", f.boxMaterial.by, selection: pick(\.boxMaterial, f.boxMaterial.value)) {
+            DecisionPicker("Made of", f.boxMaterial.by, "Can change the cut list", selection: pick(\.boxMaterial, f.boxMaterial.value)) {
                 ForEach(KMaterial.forBoxes) { Text($0.label).tag($0) }
             }
             DecisionPicker("Edge banding", f.edge.by, selection: Binding(get: { f.edge.value }, set: { new in write { $0.edge = new } })) {
@@ -295,7 +338,7 @@ struct LookScreen: View {
         let f = finishing
         if target == nil ? counters : piece?.kind == .desk {
             Section {
-                DecisionPicker(target == nil ? "Worktop" : "Top", f.top.by, selection: Binding(get: { f.top.value }, set: { new in write { $0.top = new } })) {
+                DecisionPicker(target == nil ? "Worktop" : "Top", f.top.by, "Its thickness changes the boxes' height", selection: Binding(get: { f.top.value }, set: { new in write { $0.top = new } })) {
                     Text(target == nil ? "Not chosen" : "Same as the fronts").tag(KTop?.none)
                     ForEach(target == nil ? KTop.allCases : KTop.forTables) { t in
                         Text("\(t.label), \(cmText(t.thickness))").tag(Optional(t))
@@ -303,8 +346,8 @@ struct LookScreen: View {
                 }
             } footer: {
                 if let t = f.top.value {
-                    Text(t.kind == .concrete ? "About \(Int(t.thickness * t.density / 1000)) kg for each square metre: have somebody qualified check that the cabinets carry it."
-                         : t.takesUndermount ? "Its cut edge can stay in sight, so a sink can hang under it." : "The sink sits on top of it: its cut edge must not stay wet.")
+                    Text(t.care + " " + (t.kind == .concrete ? "About \(Int(t.thickness * t.density / 1000)) kg for each square metre: have somebody qualified check that the cabinets carry it."
+                         : t.takesUndermount ? "Its cut edge can stay in sight, so a sink can hang under it." : "The sink sits on top of it: its cut edge must not stay wet."))
                 }
             }
         }
@@ -350,12 +393,15 @@ struct LookScreen: View {
 private struct DecisionPicker<Value: Hashable, Options: View>: View {
     let title: String
     let by: KBy
+    /// What picking another does to the sheet.
+    let effect: String?
     @Binding var selection: Value
     let options: Options
 
-    init(_ title: String, _ by: KBy, selection: Binding<Value>, @ViewBuilder options: () -> Options) {
+    init(_ title: String, _ by: KBy, _ effect: String? = nil, selection: Binding<Value>, @ViewBuilder options: () -> Options) {
         self.title = title
         self.by = by
+        self.effect = effect
         _selection = selection
         self.options = options()
     }
@@ -365,8 +411,22 @@ private struct DecisionPicker<Value: Hashable, Options: View>: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(title)
                 ByTag(by: by)
+                if let effect { Text(effect).font(.caption2).foregroundStyle(.secondary) }
             }
         }
+    }
+}
+
+/// Said right under the picture: what the last pick means for the workshop.
+private struct EffectLine: View {
+    let lines: [String]
+    var body: some View {
+        Label(lines.isEmpty ? "Only the looks changed: same boards, same holes." : lines.joined(separator: " "), systemImage: lines.isEmpty ? "paintbrush" : "ruler")
+            .font(.footnote)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal)
+            .padding(.vertical, 8)
+            .background(Color(uiColor: .secondarySystemBackground))
     }
 }
 

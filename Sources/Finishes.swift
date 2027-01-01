@@ -214,10 +214,10 @@ enum KEdge: String, Codable, CaseIterable, Identifiable {
 // MARK: worktops
 
 enum KTop: String, Codable, CaseIterable, Identifiable {
-    case whiteQuartz, veinedQuartz, greyQuartz, blackGranite, beigeGranite, concrete, steel, whiteLaminate, oakLaminate, oakBlock, parotaSlab
+    case whiteQuartz, veinedQuartz, greyQuartz, blackGranite, beigeGranite, whiteMarble, blackMarble, concrete, steel, whiteLaminate, oakLaminate, oakBlock, parotaSlab
     var id: String { rawValue }
 
-    enum Kind { case stone, laminate, wood, steel, concrete }
+    enum Kind { case stone, marble, laminate, wood, steel, concrete }
 
     private var facts: (en: String, es: String, mm: Double, density: Double, kind: Kind, tint: KTint) {
         switch self {
@@ -226,6 +226,8 @@ enum KTop: String, Codable, CaseIterable, Identifiable {
         case .greyQuartz: return ("Grey quartz", "Cuarzo gris", 20, 2400, .stone, KTint(SIMD3(0.60, 0.61, 0.62), .stone))
         case .blackGranite: return ("Black granite", "Granito negro", 20, 2900, .stone, KTint(SIMD3(0.12, 0.12, 0.13), .stone))
         case .beigeGranite: return ("Beige granite", "Granito beige", 20, 2700, .stone, KTint(SIMD3(0.76, 0.68, 0.57), .stone))
+        case .whiteMarble: return ("White marble, grey veins", "Mármol blanco con veta gris", 20, 2700, .marble, KTint(SIMD3(0.90, 0.89, 0.87), .veined))
+        case .blackMarble: return ("Black marble, white veins", "Mármol negro con veta blanca", 20, 2700, .marble, KTint(SIMD3(0.13, 0.13, 0.14), .veined))
         case .concrete: return ("Polished concrete", "Concreto pulido", 50, 2400, .concrete, KTint(SIMD3(0.62, 0.61, 0.59), .stone))
         case .steel: return ("Stainless steel on board", "Acero inoxidable sobre tablero", 30, 900, .steel, KTint(SIMD3(0.74, 0.75, 0.76), .metal))
         case .whiteLaminate: return ("White laminate", "Laminado blanco sobre tablero", 30, 750, .laminate, KTint(SIMD3(0.95, 0.95, 0.94)))
@@ -243,7 +245,45 @@ enum KTop: String, Codable, CaseIterable, Identifiable {
     var kind: Kind { facts.kind }
     var tint: KTint { facts.tint }
     /// Whether the edge of a hole cut in it can stay in the open, as under a sink hung from below.
-    var takesUndermount: Bool { kind == .stone || kind == .concrete }
+    var takesUndermount: Bool { kind == .stone || kind == .marble || kind == .concrete }
+
+    /// What it is like to live with, beside the choice.
+    var care: String {
+        switch kind {
+        case .stone: return self == .blackGranite || self == .beigeGranite ? "Takes hot pans. Seal it once in a while." : "No sealing needed, but a hot pan can mark it: use a trivet."
+        case .marble: return "Lemon, vinegar and wine leave dull marks on marble, and it needs sealing. Lovely away from the sink, hard work beside it."
+        case .laminate: return "Light and the cheapest here. Water gets in at a bare cut edge, so the sink's hole has to be sealed."
+        case .wood: return "Warm and easy to repair. It needs oil, and water must not stand on it."
+        case .steel: return "Takes heat and water. It scratches, and the scratches blend in with time."
+        case .concrete: return "Made on the spot, with no joints. Fine cracks are normal, and it needs sealing."
+        }
+    }
+
+    /// What it changes on the workshop's sheet: the hole for the sink, the edge, and where two lengths meet.
+    var sheetNotes: [String] {
+        switch kind {
+        case .stone, .marble:
+            return ["La corta y la pule el marmolero con plantilla tomada sobre los gabinetes ya instalados y nivelados",
+                    "Hueco de la tarja: con la plantilla de la pieza, esquinas redondeadas y canto pulido si queda a la vista",
+                    "En el rincón van dos piezas: junta a tope, nunca sobre el hueco de la tarja ni de la parrilla",
+                    "Los gabinetes llevan travesaños en todo el contorno: apoyarla completa, sin volar más de lo dibujado"]
+                + (kind == .marble ? ["Sellar el mármol antes de usarlo: el limón y el vinagre lo manchan"] : [])
+        case .concrete:
+            return ["Se cuela en obra, en una sola pieza: prever cimbra, varilla y el hueco de la tarja antes de colar",
+                    "Por su peso, que alguien calificado revise los gabinetes y el piso"]
+        case .laminate:
+            return ["En el rincón, las dos piezas se unen con tornillos de cubierta por abajo y la junta se sella",
+                    "Sellar con silicón todo el canto del hueco de la tarja: el tablero no debe quedar expuesto al agua",
+                    "Tarja de sobreponer: el canto cortado no puede quedar a la vista"]
+        case .wood:
+            return ["Fijarla con ranuras, no con tornillos firmes: la madera se mueve a lo ancho",
+                    "Aceite o barniz por las dos caras y en el canto del hueco de la tarja antes de montarla",
+                    "En el rincón, junta a tope con tornillos de cubierta por abajo"]
+        case .steel:
+            return ["Lámina doblada sobre tablero, con el hueco de la tarja cortado antes de doblar",
+                    "En el rincón, soldada y pulida, o junta a tope a la vista"]
+        }
+    }
     /// What a desk's or a table's top is made of besides the doors' own board.
     static let forTables: [KTop] = [.whiteLaminate, .oakLaminate, .oakBlock, .parotaSlab]
 }
@@ -251,7 +291,7 @@ enum KTop: String, Codable, CaseIterable, Identifiable {
 // MARK: handles
 
 enum KMetal: String, Codable, CaseIterable, Identifiable {
-    case steel, chrome, black, brass, bronze
+    case steel, chrome, darkGrey, black, brass, bronze
     var id: String { rawValue }
 
     var label: String {
@@ -259,6 +299,7 @@ enum KMetal: String, Codable, CaseIterable, Identifiable {
         case .steel: return "Brushed steel"
         case .chrome: return "Chrome"
         case .black: return "Matt black"
+        case .darkGrey: return "Dark gray"
         case .brass: return "Brass"
         case .bronze: return "Old bronze"
         }
@@ -269,6 +310,7 @@ enum KMetal: String, Codable, CaseIterable, Identifiable {
         case .steel: return "acero cepillado"
         case .chrome: return "cromo"
         case .black: return "negro mate"
+        case .darkGrey: return "gris oscuro"
         case .brass: return "latón"
         case .bronze: return "bronce viejo"
         }
@@ -279,6 +321,7 @@ enum KMetal: String, Codable, CaseIterable, Identifiable {
         case .steel: return KTint(SIMD3(0.66, 0.67, 0.68), .metal)
         case .chrome: return KTint(SIMD3(0.84, 0.84, 0.85), .metal)
         case .black: return KTint(SIMD3(0.07, 0.07, 0.07))
+        case .darkGrey: return KTint(SIMD3(0.25, 0.26, 0.28), .metal)
         case .brass: return KTint(SIMD3(0.80, 0.63, 0.30), .metal)
         case .bronze: return KTint(SIMD3(0.36, 0.25, 0.17), .metal)
         }
@@ -310,9 +353,9 @@ enum KHandleStyle: String, Codable, CaseIterable, Identifiable {
         }
     }
 
-    /// Between a bar's two screws, as bars are sold. It is 32 mm longer over all.
+    /// Between a bar's two screws, as bars are sold. Over all it is longer: 190 mm for 128 on the ones Home Depot México sells.
     static let barHoles = [128.0, 160, 192, 320]
-    static let barPast = 32.0
+    static let barPast = 62.0
     static let knobAcross = 30.0
     static let cupLong = 96.0
     static let cupHigh = 38.0
@@ -376,6 +419,16 @@ enum KHinge: String, Codable, CaseIterable, Identifiable {
     static let thickest = 24.0
 }
 
+/// Whose hinges. A shop's own brand comes without drilling sizes: its holes are measured on the part.
+enum KHingeMaker: String, Codable, CaseIterable, Identifiable {
+    case blum, handyHome
+    var id: String { rawValue }
+    var label: String { self == .blum ? "Blum" : "Handy Home 3643 (Home Depot)" }
+
+    /// What of a hinge this maker sells, as far as it was found.
+    func has(_ hinge: KHinge, half: Bool) -> Bool { self == .blum || (hinge == .soft && !half) }
+}
+
 enum KSlide: String, Codable, CaseIterable, Identifiable {
     case full, soft, push
     var id: String { rawValue }
@@ -422,6 +475,7 @@ struct KChoices: Codable, Equatable {
     var barHoles: Double?
     var metal: KMetal?
     var hinge: KHinge?
+    var hingeMaker: KHingeMaker?
     var slide: KSlide?
     var top: KTop?
     var topMM: Double?
@@ -436,7 +490,7 @@ struct KChoices: Codable, Equatable {
         frontMaterial = read(.frontMaterial); frontTone = read(.frontTone); door = read(.door); frontMM = read(.frontMM)
         boxMaterial = read(.boxMaterial); boxTone = read(.boxTone); boxMM = read(.boxMM); edge = read(.edge)
         handle = read(.handle); barHoles = read(.barHoles); metal = read(.metal)
-        hinge = read(.hinge); slide = read(.slide)
+        hinge = read(.hinge); hingeMaker = read(.hingeMaker); slide = read(.slide)
         top = read(.top); topMM = read(.topMM); feet = read(.feet)
     }
 
@@ -457,6 +511,7 @@ struct KChoices: Codable, Equatable {
         out.barHoles = barHoles ?? other.barHoles
         out.metal = metal ?? other.metal
         out.hinge = hinge ?? other.hinge
+        out.hingeMaker = hingeMaker ?? other.hingeMaker
         out.slide = slide ?? other.slide
         out.top = top ?? other.top
         out.topMM = topMM ?? other.topMM
@@ -505,6 +560,7 @@ struct KFinishing: Equatable {
     var barHoles = KDecision(128.0)
     var metal = KDecision<KMetal?>(nil)
     var hinge = KDecision(KHinge.soft)
+    var hingeMaker = KDecision(KHingeMaker.blum)
     var slide = KDecision(KSlide.full)
     var top = KDecision<KTop?>(nil)
     var feet = KDecision(KFeet.kick)
@@ -540,6 +596,7 @@ extension KFinishing {
         barHoles = pick(\.barHoles, 128)
         metal = maybe(\.metal)
         hinge = pick(\.hinge, .soft)
+        hingeMaker = pick(\.hingeMaker, .blum)
         slide = pick(\.slide, .full)
         top = maybe(\.top)
         feet = pick(\.feet, kind == .media ? .legs : .kick)
@@ -596,6 +653,10 @@ extension KFinishing {
                 hinge = KDecision(.soft, .fitted)
             }
             if slide.value == .push { slide = KDecision(.soft, .fitted) }
+        }
+        if !hingeMaker.value.has(hinge.value, half: false) {
+            fitted.append("Handy Home's hinge was only found as soft close at 110°, so these are Blum's.")
+            hingeMaker = KDecision(.blum, .fitted)
         }
         if !KHandleStyle.barHoles.contains(barHoles.value) { barHoles = KDecision(128) }
         if kind == .desk, let t = top.value, !KTop.forTables.contains(t) { top = KDecision(nil) }
@@ -655,7 +716,7 @@ extension KFinishing {
 
     /// Whether anything at all comes from a look nobody has confirmed.
     var hasSuggestions: Bool {
-        [frontMaterial.by, frontTone.by, door.by, boxMaterial.by, boxTone.by, edge.by, handle.by, barHoles.by, metal.by, hinge.by, slide.by, top.by, feet.by].contains(.suggested)
+        [frontMaterial.by, frontTone.by, door.by, boxMaterial.by, boxTone.by, edge.by, handle.by, barHoles.by, metal.by, hinge.by, hingeMaker.by, slide.by, top.by, feet.by].contains(.suggested)
     }
 }
 
@@ -768,12 +829,23 @@ extension KFinishing {
             out.append(line("Acabado de las jaladeras", metal.value?.nombre ?? "POR DEFINIR", metal.by, open: metal.value == nil, metalTint))
         }
         out.append(line("Bisagras", "De cazoleta 35 mm, \(hinge.value.opens)°, " + (hinge.value == .plain ? "con resorte" : hinge.value == .push ? "sin resorte" : "cierre suave")
-                            + ": Blum \(hinge.value.model(half: false)) recta y \(hinge.value.model(half: true)) semicurva, o equivalente", hinge.by))
+                            + ": \(hingePart(half: false).model) recta y \(hingePart(half: true).model) semicurva" + (hingeMaker.value == .blum ? ", con placa Blum \(KHingePart.plateModel), o equivalente" : ""), hinge.by == .usual ? hingeMaker.by : hinge.by))
         out.append(line("Correderas de cajón", slide.value.nombre.replacingOccurrences(of: "Par de correderas telescópicas", with: "Telescópicas"), slide.by))
         if counters {
             out.append(line("Cubierta", (top.value?.nombre ?? "POR DEFINIR") + ", \(tallerCm(s.worktop)) cm de grueso", top.by, open: top.value == nil, topTint))
         }
         return out
+    }
+
+    /// The hinge to buy. Where a shop has none for half a side, Blum's.
+    func hingePart(half: Bool) -> KHingePart {
+        hingeMaker.value == .handyHome && hingeMaker.value.has(hinge.value, half: half) ? .handyHome : .blum(hinge.value, half: half)
+    }
+
+    /// One on sale in Mexico that is this handle, when one was found.
+    var barPart: KBarPart {
+        KBarPart.sold(holes: barHoles.value, metal: metal.value)
+            ?? KBarPart(name: KSay("Bar handle, \(tallerCm(barHoles.value)) cm between holes", "Jaladera de barra, \(tallerCm(barHoles.value)) cm entre tornillos"), holes: barHoles.value, long: barLong)
     }
 
     var handleText: String {

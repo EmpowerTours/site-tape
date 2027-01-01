@@ -106,7 +106,8 @@ enum ProductShapes {
                 }
             case .veined:
                 for _ in 0..<7 {
-                    g.setStrokeColor(shade(0.62, 0.20 + chance() * 0.22))
+                    // Pale veins on a dark stone, darker ones on a pale one.
+                    g.setStrokeColor(tint.r + tint.g + tint.b < 1 ? UIColor(white: 0.85, alpha: 0.18 + chance() * 0.3).cgColor : shade(0.62, 0.20 + chance() * 0.22))
                     g.setLineWidth(1 + CGFloat(chance()) * 5)
                     var at = CGPoint(x: CGFloat(chance()) * side, y: -8)
                     g.move(to: at)
