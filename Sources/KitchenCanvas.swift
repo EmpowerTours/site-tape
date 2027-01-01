@@ -22,7 +22,7 @@ enum KitchenPaint {
 
     static func fill(_ kind: KItemKind) -> Color {
         switch kind {
-        case .base, .filler, .tall, .island, .wallCabinet, .other, .niche: return wood
+        case .base, .filler, .tall, .island, .wallCabinet, .other, .niche, .closet, .shelving, .media, .desk: return wood
         case .sink, .toilet, .vanity, .shower, .tub: return water
         case .cooktop, .stove: return heat
         case .fridge, .dishwasher, .microwave, .hood, .washer: return steel
@@ -70,6 +70,10 @@ enum KitchenPaint {
         case .tub: return "Bath \(cm)"
         case .washer: return "Wash \(cm)"
         case .niche: return "Niche \(cm)"
+        case .closet: return "Closet \(cm)"
+        case .shelving: return "Books \(cm)"
+        case .media: return "TV \(cm)"
+        case .desk: return "Desk \(cm)"
         case .other: return "\(cm)"
         }
     }

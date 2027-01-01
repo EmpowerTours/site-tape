@@ -736,6 +736,8 @@ struct KPart: Equatable {
     /// Radians about x, then about y.
     var tilt: Double = 0
     var turn: Double = 0
+    /// Its own colour, where somebody has chosen one. nil keeps the skin's.
+    var tint: KTint? = nil
 
     /// The smallest and largest corner it reaches.
     var reach: (lo: SIMD3<Double>, hi: SIMD3<Double>) {

@@ -66,6 +66,30 @@ on), and each cabinet's own sheet its doors, drawers and shelves. A sink's or ho
 is widened out of the made-to-measure cabinet beside it (`KitchenPlan.widening`), never out of an appliance or a width
 that was typed, and always says what changed.
 
+Colors, materials and hardware (`Sources/Finishes.swift`, "Look and hardware" in the app): the color, door, board,
+edge banding, handle, hinge, drawer slide and worktop of every made-to-measure piece, for the whole room or one piece.
+The 3D view, drilling, cut list, hardware list and workshop sheet all follow. Each one carries who decided it: the usual
+value, the app's suggestion, or the person; the sheet prints in red whatever the person has not confirmed. "Suggest a
+look" (`Sources/LookRules.swift`) fits nine looks to the room's appliances, size and use, and only shows one whose every
+part can be cut and whose doors open. A wish in the person's own words is read by Apple's model on the phone
+(`Sources/LookWriter.swift`, iOS 26 with Apple Intelligence; nothing is sent and it costs nothing), which may answer
+only with words from the app's own lists; other phones match the words themselves.
+
+Hinges and handles explained (`Sources/HardwareGuide.swift`): the app's own drawings of each part closed and open, its
+drilling, screws, steps and adjusting, in English on screen and in Spanish on the sheet. Each number names where it was
+read (Blum's 2022/2023 catalogue, Home Depot México's product pages); one that its maker does not publish stays open, to
+be measured on the part, and is never filled in from another maker's. After every pick the app says what it changed:
+boards to cut, hinge holes, handle holes, or only the looks (`KitchenPlan.changes(since:)`).
+
+Parts from a store (`Sources/ShopParts.swift`, `Sources/PartSearchScreen.swift`): a hinge, handle or worktop is found at
+Home Depot México by SKU, model or in plain words. A few are built in and need no connection; the rest comes from the
+server's `/find-products` (asbuilt repository), asked only on a button because each new question costs money. A part is
+drawn at its own sizes and named on the sheet with its SKU, price and the day it was read. What its page leaves out is
+typed from the part, or listed on the sheet to be measured before any hole.
+
+Closets, bookcases, TV units and desks (`Sources/Furniture.swift`) are worked out with the same boards, drawings and
+sheet. The sheet asks for a professional where a piece hangs from a wall with its load or has to be tied back to one.
+
 Measuring what is missing (`Sources/Measuring.swift`, `Sources/MeasureGuide.swift`, the "Measure" button): the guide lists
 every number the cabinets and the workshop sheet rest on, shows on the wall where each is taken, and goes from one to the
 next. Each wall is taken at the floor and at worktop height (and high up where something tall stands) and the cabinets go by

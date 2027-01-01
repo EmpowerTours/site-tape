@@ -14,8 +14,12 @@ typealias P2 = SIMD2<Double>
 
 enum KRoomType: String, Codable, CaseIterable, Identifiable {
     case kitchen, bathroom
+    /// A bedroom, a living room, a study: for furniture made to measure.
+    case other
     var id: String { rawValue }
-    var label: String { self == .kitchen ? "Kitchen" : "Bathroom" }
+    var label: String { self == .kitchen ? "Kitchen" : self == .bathroom ? "Bathroom" : "Bedroom, living or other" }
+    /// For the workshop.
+    var nombre: String { self == .kitchen ? "Cocina" : self == .bathroom ? "Baño" : "Cuarto" }
 }
 
 enum KItemKind: String, Codable, CaseIterable, Identifiable {
@@ -23,13 +27,15 @@ enum KItemKind: String, Codable, CaseIterable, Identifiable {
     case toilet, vanity, shower, tub, washer, other
     /// A recess built into a bathroom wall, with shelves (nicho).
     case niche
+    /// Furniture made to measure.
+    case closet, shelving, media, desk
     var id: String { rawValue }
 
     /// Whether the Add menu offers it in this kind of room.
     func offered(in room: KRoomType) -> Bool {
         switch self {
         case .toilet, .vanity, .shower, .tub, .niche: return room == .bathroom
-        case .tall, .wallCabinet, .washer, .other: return true
+        case .tall, .wallCabinet, .washer, .other, .closet, .shelving, .media, .desk: return true
         default: return room == .kitchen
         }
     }
@@ -62,6 +68,10 @@ enum KItemKind: String, Codable, CaseIterable, Identifiable {
         case .tub: return "Bathtub"
         case .niche: return "Lit niche (built into the wall)"
         case .washer: return "Washing machine"
+        case .closet: return "Closet"
+        case .shelving: return "Bookcase"
+        case .media: return "TV unit"
+        case .desk: return "Desk or table"
         case .other: return "Other"
         }
     }
@@ -91,6 +101,10 @@ enum KItemKind: String, Codable, CaseIterable, Identifiable {
         case .other: return (600, 600, 900, 0)
         // 36 cm wide, 10 cm deep into the wall, from 90 cm to 220 cm above the floor.
         case .niche: return (360, 100, 1300, 900)
+        case .closet: return (1800, 600, 2300, 0)
+        case .shelving: return (900, 300, 1900, 0)
+        case .media: return (1800, 400, 550, 0)
+        case .desk: return (1200, 600, 750, 0)
         }
     }
 
@@ -299,6 +313,8 @@ struct KItem: Identifiable, Codable, Equatable {
     var given: [KCornerSize]? = nil
     /// How a made-to-measure cabinet is fitted out, where the person chose something else than the usual.
     var build: KCabinetBuild? = nil
+    /// Materials and hardware the person chose for this piece alone. Optional so rooms saved before this still load.
+    var picks: KChoices? = nil
 
     init(kind: KItemKind, wall: Int?, offset: Double = 0) {
         let d = kind.defaults
@@ -343,7 +359,7 @@ extension KItemKind {
     /// Built by a cabinet maker, not bought as it is.
     var isCabinetry: Bool {
         switch self {
-        case .base, .sink, .cooktop, .filler, .tall, .wallCabinet, .island, .vanity: return true
+        case .base, .sink, .cooktop, .filler, .tall, .wallCabinet, .island, .vanity, .closet, .shelving, .media, .desk: return true
         default: return false
         }
     }
@@ -370,6 +386,10 @@ extension KItemKind {
         case .washer: return "Lavadora"
         case .other: return "Otro"
         case .niche: return "Nicho iluminado"
+        case .closet: return "Clóset"
+        case .shelving: return "Librero"
+        case .media: return "Mueble para televisión"
+        case .desk: return "Escritorio o mesa"
         }
     }
 }
@@ -567,6 +587,10 @@ struct KitchenPlan: Identifiable, Codable, Equatable {
     /// Boards, toe kick, worktop and handles of the made-to-measure cabinets, when changed from the usual.
     /// Optional so rooms saved before this still load.
     var cabinets: KCabinetStyle? = nil
+    /// Materials and hardware the person chose for the whole room, and the look the app proposed and nobody has confirmed.
+    /// Optional so rooms saved before this still load.
+    var picks: KChoices? = nil
+    var look: KRoomLook? = nil
     /// Numbers taken with a tape, a laser or the camera, and which. Optional so rooms saved before this still load.
     var measures: [KTaken]? = nil
 
@@ -1777,6 +1801,8 @@ extension KitchenPlan {
         // Made-to-measure cabinets: doors that cannot open, fronts that do not line up, and gaps.
         for it in items {
             guard let cabinet = cabinet(it) else { continue }
+            for fault in cabinet.buildFaults { add(.warning, "\(it.title): \(fault.en).", [it.id]) }
+            for p in cabinet.professional { add(.note, "\(it.title): \(p.en)", [it.id]) }
             var least = 90.0, what: String?, curved = false
             for door in cabinet.doors {
                 let got = swing(door, of: cabinet, it)
@@ -1785,7 +1811,9 @@ extension KitchenPlan {
             if least < 80, let what {
                 add(.warning, "A door of \(it.title) opens only \(Int(least))° before it meets \(what). \(curved ? "Leave more room there, or make the curve smaller." : "Hang it on the other side, or put drawers there.")", [it.id])
             }
-            if let front = it.build?.front, front == .drawers || front == .drawerDoor, !cabinet.panels.contains(where: { $0.role == .drawerFront }) {
+            if cabinet.isFurniture, cabinet.notes.contains(where: { $0.hasPrefix("Sin cajones") }) {
+                add(.note, "There is no room for drawers in \(it.title), so it is drawn without them.", [it.id])
+            } else if let front = it.build?.front, front == .drawers || front == .drawerDoor, !cabinet.panels.contains(where: { $0.role == .drawerFront }) {
                 add(.note, "There is no room for drawers in \(it.title), so it is drawn with doors.", [it.id])
             }
             if let own = it.own, it.kind == .sink, let clash = it.sinkClash(cabinetStyle.safe) {
@@ -2636,7 +2664,8 @@ extension KitchenPlan {
                                                   width: $0.width.rounded(), sill: $0.sill, height: $0.height,
                                                   arched: $0.archRise > 0) },
             services: services.map { BriefService(kind: $0.kind.rawValue, wall: $0.wall, offset: $0.offset.rounded()) },
-            items: items.map { BriefItem(id: $0.id.uuidString, kind: $0.kind.rawValue,
+            // The server knows the kinds of a kitchen and a bathroom; furniture goes by its name.
+            items: items.map { BriefItem(id: $0.id.uuidString, kind: $0.kind.isFurniture ? KItemKind.other.rawValue : $0.kind.rawValue,
                                          name: $0.corner == nil ? $0.title : listName($0) + ". Fixed: it stays in its corner",
                                          sku: $0.product?.sku ?? $0.own?.sku ?? "", wall: $0.wall ?? -1, offset: offset(of: $0).rounded(),
                                          width: $0.width, depth: $0.depth, height: $0.height, mount: $0.mount,

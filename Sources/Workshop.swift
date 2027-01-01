@@ -489,10 +489,7 @@ enum WorkshopSheet {
     }
 
     static func material(_ row: KCutRow) -> String {
-        switch row.board {
-        case .carcass, .thick: return "Melamina \(cm(row.thick))"
-        case .front, .back: return "MDF \(cm(row.thick))"
-        }
+        row.material
     }
 
     /// The boards to cut, the hardware and the notes of one cabinet.
@@ -510,7 +507,11 @@ enum WorkshopSheet {
         for row in cabinet.cutList {
             let noteHigh = row.note.isEmpty ? 0 : (row.note as NSString).boundingRect(with: CGSize(width: page.width - 40 - 580, height: 500), options: [.usesLineFragmentOrigin],
                                                                                        attributes: [.font: UIFont.systemFont(ofSize: 7)], context: nil).height
-            let tall = max(13, noteHigh + 4)
+            let materialHigh = (material(row) as NSString).boundingRect(with: CGSize(width: 84, height: 500), options: [.usesLineFragmentOrigin],
+                                                                        attributes: [.font: UIFont.systemFont(ofSize: 8)], context: nil).height
+            let bandHigh = (row.edges as NSString).boundingRect(with: CGSize(width: 66, height: 500), options: [.usesLineFragmentOrigin],
+                                                                attributes: [.font: UIFont.systemFont(ofSize: 8)], context: nil).height
+            let tall = max(13, noteHigh + 4, materialHigh + 4, bandHigh + 4)
             need(tall)
             let red = UIColor.red
             write(row.mark, at: CGPoint(x: 40, y: y), size: 9, bold: true)
@@ -520,8 +521,8 @@ enum WorkshopSheet {
                 let formula = text.contains { $0.isLetter }
                 write(text, at: CGPoint(x: x, y: y), size: formula ? 8 : 9, bold: !formula, colour: formula ? red : .black)
             }
-            write(material(row), at: CGPoint(x: 422, y: y), size: 9)
-            write(row.edges.isEmpty ? "–" : row.edges, at: CGPoint(x: 510, y: y), size: 9)
+            paragraph(material(row), at: CGPoint(x: 422, y: y + 1), width: 84, size: 8)
+            paragraph(row.edges.isEmpty ? "–" : row.edges, at: CGPoint(x: 510, y: y + 1), width: 66, size: 8)
             if !row.note.isEmpty { paragraph(row.note, at: CGPoint(x: 580, y: y + 1), width: page.width - 40 - 580, size: 7, colour: .darkGray) }
             y += tall
             ctx.cgContext.setStrokeColor(UIColor(white: 0.85, alpha: 1).cgColor)
@@ -541,7 +542,7 @@ enum WorkshopSheet {
         let areas = cabinet.boardAreas
         if !areas.isEmpty {
             need(16)
-            y += paragraph("Tablero sin desperdicio: " + areas.map { "\(String(format: "%.2f", $0.m2)) m² de \($0.board == .front || $0.board == .back ? "MDF" : "melamina") \(cm($0.thick))" }.joined(separator: " · "),
+            y += paragraph("Tablero sin desperdicio: " + areas.map { "\(String(format: "%.2f", $0.m2)) m² de \($0.material.hasPrefix("MDF") ? $0.material : $0.material.prefix(1).lowercased() + $0.material.dropFirst())" }.joined(separator: " · "),
                            at: CGPoint(x: 40, y: y + 2), width: page.width - 80, size: 8, colour: .darkGray) + 6
         }
         if !cabinet.hardware.isEmpty {
@@ -549,9 +550,19 @@ enum WorkshopSheet {
             write("Herrajes", at: CGPoint(x: 40, y: y + 4), size: 10, bold: true)
             y += 18
             for h in cabinet.hardware {
-                need(12)
-                write("\(h.count) × \(h.name)" + (h.note.isEmpty ? "" : " (\(h.note))"), at: CGPoint(x: 40, y: y), size: 9)
-                y += 12
+                need(24)
+                y += max(12, paragraph("\(h.count) × \(h.name)" + (h.note.isEmpty ? "" : " (\(h.note))"), at: CGPoint(x: 40, y: y), width: page.width - 80, size: 9) + 1)
+            }
+        }
+        // What cannot be made as drawn, and what somebody qualified has to look at.
+        let faults = cabinet.buildFaults.map(\.es), care = cabinet.professional.map(\.es)
+        for (title, lines) in [("Revisar antes de hacerlo", faults), ("Que lo revise un profesional", care)] where !lines.isEmpty {
+            need(30)
+            write(title, at: CGPoint(x: 40, y: y + 4), size: 10, bold: true, colour: .red)
+            y += 18
+            for line in lines {
+                need(24)
+                y += paragraph("• " + line, at: CGPoint(x: 40, y: y), width: page.width - 80, size: 8.5) + 2
             }
         }
         // A corner cabinet's own sizes are on its drawings and in the list at the end.
@@ -601,6 +612,90 @@ enum WorkshopSheet {
             draw(cabinet.sideDrawing(), in: cell(3), g)
         }
         cutPages(piece, cabinet, plan: plan, ctx)
+    }
+
+    /// Colours, materials and hardware, each with who decided it, so a suggestion is never bought as an order.
+    private static func finishesPage(_ plan: KitchenPlan, _ pieces: [WorkshopPiece], _ ctx: UIGraphicsPDFRendererContext) {
+        let room = plan.roomFinishing, style = plan.cabinetStyle.safe
+        let built = pieces.filter { plan.cabinet($0.item) != nil }, counters = built.contains { $0.item.kind.hasCounter && $0.item.standsOnFloor }
+        let columns: [(String, CGFloat)] = [("", 40), ("Qué", 66), ("Cómo va", 220), ("Quién lo decidió", 600)]
+        var y: CGFloat = 0
+        func start(_ more: Bool) {
+            ctx.beginPage()
+            heading("Acabados y herrajes" + (more ? " (sigue)" : ""), plan.look.map { "Propuesta de la app: \($0.nombre). En rojo, lo que el cliente todavía no confirma: no comprar material antes" } ?? "En rojo, lo que el cliente todavía no confirma: no comprar material antes", plan: plan)
+            for (name, x) in columns { write(name, at: CGPoint(x: x, y: 76), size: 9, bold: true) }
+            y = 94
+        }
+        start(false)
+        func row(_ r: KFinishRow) {
+            let high = (r.value as NSString).boundingRect(with: CGSize(width: 366, height: 500), options: [.usesLineFragmentOrigin], attributes: [.font: UIFont.systemFont(ofSize: 9.5)], context: nil).height
+            if y + high + 8 > page.height - 44 { start(true) }
+            if let tint = r.tint {
+                let g = ctx.cgContext
+                g.setFillColor(UIColor(red: tint.r, green: tint.g, blue: tint.b, alpha: 1).cgColor)
+                g.setStrokeColor(UIColor.gray.cgColor)
+                g.setLineWidth(0.5)
+                g.addRect(CGRect(x: 41, y: y + 1, width: 17, height: 11))
+                g.drawPath(using: .fillStroke)
+            }
+            write(r.what, at: CGPoint(x: 66, y: y), size: 9.5)
+            paragraph(r.value, at: CGPoint(x: 220, y: y), width: 366, size: 9.5, bold: true, colour: r.open ? .red : .black)
+            write(r.open ? "Nadie todavía" : r.by.nombre, at: CGPoint(x: 600, y: y), size: 9.5, colour: r.by == .chosen ? .black : .red)
+            y += high + 7
+        }
+        for r in room.rows(counters: counters, style: style) { row(r) }
+        for piece in built {
+            let own = plan.finishing(piece.item), carries = piece.item.kind.hasCounter && counters
+            var apart = own.differences(from: room, counters: carries, style: plan.cabinetStyle(for: piece.item).safe, room: style)
+            if piece.item.kind == .desk, let top = own.top.value { apart.append(KFinishRow(what: "Cubierta", value: "\(top.nombre), \(cm(own.topMM ?? top.thickness)) cm de grueso", by: own.top.by, tint: top.tint)) }
+            guard !apart.isEmpty else { continue }
+            if y + 50 > page.height - 44 { start(true) }
+            y += 6
+            write("Solo en la pieza \(piece.number): \(piece.what)", at: CGPoint(x: 40, y: y), size: 10.5, bold: true)
+            y += 18
+            for r in apart { row(r) }
+        }
+        if y + 40 > page.height - 44 { start(true) }
+        y += 4
+        paragraph("Los colores son aproximados: pedir muestra. Los costados que queden a la vista van del color de las cajas, salvo que el cliente pida el de las puertas. Las bisagras nombradas son un ejemplo: sirve otra equivalente, taladrada según su propia hoja.",
+                  at: CGPoint(x: 40, y: y), width: page.width - 80, size: 8.5, colour: .darkGray)
+    }
+
+    /// A hinge or a handle with its drawings, sizes and steps.
+    private static func guidePage(_ guide: KGuide, _ plan: KitchenPlan, _ ctx: UIGraphicsPDFRendererContext) {
+        ctx.beginPage()
+        heading(guide.name.es, guide.about.es, plan: plan)
+        let g = ctx.cgContext, left: CGFloat = 40, across = (page.width - 80 - 24) / 3
+        // Three drawings in a row, two rows at most.
+        var y: CGFloat = 74
+        for start in stride(from: 0, to: guide.art.count, by: 3) {
+            var deepest = y
+            for (k, art) in guide.art[start..<min(start + 3, guide.art.count)].enumerated() {
+                let x = left + CGFloat(k) * (across + 12), high = ArtDrawer.height(art, width: across, most: 124)
+                write(art.title.es, at: CGPoint(x: x, y: y), size: 8.5, bold: true)
+                ArtDrawer.draw(art, in: CGRect(x: x, y: y + 14, width: across, height: high), size: 7, spanish: true, g)
+                var under = y + 16 + high
+                for line in art.key { under += paragraph(line.es, at: CGPoint(x: x, y: under), width: across, size: 7) }
+                deepest = max(deepest, under)
+            }
+            y = deepest + 8
+        }
+        // Sizes on the left, steps on the right.
+        let half = (page.width - 80 - 24) / 2
+        var a = y, b = y
+        write("Medidas", at: CGPoint(x: left, y: a), size: 9.5, bold: true)
+        a += 15
+        for s in guide.specs {
+            let one = paragraph(s.what.es, at: CGPoint(x: left, y: a), width: half * 0.48, size: 7.5, colour: .darkGray)
+            let two = paragraph(s.value?.es ?? "medir en la pieza: ______", at: CGPoint(x: left + half * 0.5, y: a), width: half * 0.5, size: 7.5, bold: true, colour: s.value == nil ? .red : .black)
+            a += max(one, two) + 2
+        }
+        write("Cómo se instala", at: CGPoint(x: left + half + 24, y: b), size: 9.5, bold: true)
+        b += 15
+        for (i, s) in guide.steps.enumerated() { b += paragraph("\(i + 1). \(s.es)", at: CGPoint(x: left + half + 24, y: b), width: half, size: 7.5) + 2 }
+        for s in guide.notes { b += paragraph(s.es, at: CGPoint(x: left + half + 24, y: b), width: half, size: 7.5, bold: true) + 2 }
+        var end = max(a, b) + 2
+        for s in guide.sources { end += paragraph(s.es, at: CGPoint(x: left, y: end), width: page.width - 80, size: 6.5, colour: .darkGray) }
     }
 
     /// What has to be settled before cutting, and the usual values the sheet is drawn with.
@@ -654,7 +749,7 @@ enum WorkshopSheet {
         let pieces = plan.workshopPieces
         var numbers: [UUID: Int] = [:]
         for piece in pieces { numbers[piece.item.id] = piece.number }
-        let room = plan.roomType == .kitchen ? "Cocina" : "Baño"
+        let room = plan.roomType.nombre
         let walls = (0..<plan.wallCount).filter { w in plan.items.contains { plan.stretch(of: $0, on: w) != nil && numbers[$0.id] != nil } }
 
         let stamp = DateFormatter()
@@ -674,7 +769,9 @@ enum WorkshopSheet {
             if pieces.contains(where: { plan.cabinet($0.item) != nil }) {
                 beforePage(plan, ctx)
                 originPage(plan, ctx)
+                finishesPage(plan, pieces, ctx)
             }
+            for guide in plan.hingeGuides(pieces.map(\.item)) + plan.barGuides(pieces.map(\.item)) { guidePage(guide, plan, ctx) }
 
             for w in walls {
                 let f = plan.frame(w)
@@ -698,8 +795,10 @@ enum WorkshopSheet {
 
             if let worktop = plan.worktopDrawing {
                 ctx.beginPage()
-                heading("Cubierta", "Vista desde arriba · grueso \(cm(plan.cabinetStyle.safe.worktop)) cm · en azul, el contorno de la pieza que se empotra: el hueco se corta con su plantilla", plan: plan)
-                draw(worktop, in: CGRect(x: 60, y: 74, width: page.width - 120, height: page.height - 130), size: 8, g)
+                heading("Cubierta" + (plan.roomFinishing.top.value.map { ": \($0.nombre.lowercased())" } ?? ""), "Vista desde arriba · grueso \(cm(plan.cabinetStyle.safe.worktop)) cm · en azul, el contorno de la pieza que se empotra: el hueco se corta con su plantilla", plan: plan)
+                let notes = plan.roomFinishing.top.value?.sheetNotes ?? []
+                draw(worktop, in: CGRect(x: 60, y: 74, width: page.width - 120, height: page.height - 130 - CGFloat(notes.count) * 13), size: 8, g)
+                for (i, line) in notes.enumerated() { write("• " + line, at: CGPoint(x: 60, y: page.height - 44 - CGFloat(notes.count - i) * 13), size: 8.5) }
             }
 
             // The list, on as many pages as it needs.
@@ -751,8 +850,17 @@ struct WorkshopScreen: View {
     @State private var problem: String?
     @State private var town = 0
     @State private var copied = false
-    @State private var floorHeight = 0.0
-    @State private var floorDepth = 0.0
+    @State private var showLook = false
+    @State private var floorHeight: Double
+    @State private var floorDepth: Double
+
+    /// Opens with the sizes the floor cabinets have now.
+    init(plan: Binding<KitchenPlan>) {
+        _plan = plan
+        let one = plan.wrappedValue.items.first { $0.kind.hasCounter && $0.standsOnFloor && $0.product == nil }
+        _floorHeight = State(initialValue: one?.height ?? 0)
+        _floorDepth = State(initialValue: one?.depth ?? 0)
+    }
 
     private static let towns = ["Near me", "Chilpancingo", "Acapulco", "Tierra Colorada"]
     private static let searches = [("Cocinas integrales", "cocinas integrales"),
@@ -768,15 +876,24 @@ struct WorkshopScreen: View {
 
     private var message: String {
         let count = plan.workshopPieces.count
-        let room = plan.roomType == .kitchen ? "una cocina" : "un baño"
+        let room = plan.roomType == .kitchen ? "una cocina" : plan.roomType == .bathroom ? "un baño" : "un cuarto"
         return "Hola, buenas tardes. Busco cotización para fabricar e instalar los muebles de \(room): \(count) piezas a la medida. Le envío el plano en PDF con las medidas de cada pieza. ¿Lo pueden fabricar? ¿Qué materiales manejan, cuánto costaría y en cuánto tiempo lo entregan? Gracias."
     }
 
     private func style(_ field: WritableKeyPath<KCabinetStyle, Double>) -> Binding<Double> {
         Binding(get: { plan.cabinetStyle[keyPath: field] }, set: { new in
-            var s = plan.cabinetStyle
+            var s = plan.cabinets ?? KCabinetStyle()
             s[keyPath: field] = new
             plan.cabinets = s == KCabinetStyle() ? nil : s
+        })
+    }
+
+    /// A thickness that otherwise follows the material.
+    private func thickness(_ key: WritableKeyPath<KChoices, Double?>, _ field: KeyPath<KCabinetStyle, Double>) -> Binding<Double> {
+        Binding(get: { plan.cabinetStyle[keyPath: field] }, set: { new in
+            var c = plan.picks ?? KChoices()
+            c[keyPath: key] = new
+            plan.picks = c
         })
     }
 
@@ -792,26 +909,22 @@ struct WorkshopScreen: View {
         } footer: {
             Text("So their fronts and the worktop line up. It counts as your measurement, also on a corner cabinet. An island takes the height and keeps its own depth.")
         }
-        .onAppear {
-            guard floorHeight == 0, let one = plan.items.first(where: { $0.kind.hasCounter && $0.standsOnFloor && $0.product == nil }) else { return }
-            floorHeight = one.height
-            floorDepth = one.depth
-        }
         Section {
-            NumberField(label: "Box board", value: style(\.board))
-            NumberField(label: "Door board", value: style(\.front))
+            NumberField(label: "Box board", value: thickness(\.boxMM, \.board))
+            NumberField(label: "Door board", value: thickness(\.frontMM, \.front))
             NumberField(label: "Back board", value: style(\.back))
             NumberField(label: "Toe kick height", value: style(\.kickHeight))
             NumberField(label: "Toe kick set back", value: style(\.kickRecess))
-            NumberField(label: "Worktop thickness", value: style(\.worktop))
+            NumberField(label: "Worktop thickness", value: thickness(\.topMM, \.worktop))
             NumberField(label: "Worktop past the doors", value: style(\.overhang))
             ForEach(plan.cabinetStyle.limited, id: \.self) { Text($0).font(.footnote).foregroundStyle(.red) }
-            Picker("Handles", selection: Binding(get: { plan.cabinetStyle.handle }, set: { new in
-                var s = plan.cabinetStyle
-                s.handle = new
-                plan.cabinets = s == KCabinetStyle() ? nil : s
-            })) { ForEach(KHandleStyle.allCases) { Text($0.label).tag($0) } }
-            if plan.cabinets != nil { Button("Back to the usual values") { plan.cabinets = nil } }
+            Button { showLook = true } label: { Label("Colors, doors, handles and hinges", systemImage: "paintpalette") }
+            if plan.cabinets != nil || plan.picks?.boxMM != nil || plan.picks?.frontMM != nil || plan.picks?.topMM != nil {
+                Button("Back to the usual values") {
+                    plan.cabinets = nil
+                    plan.picks?.boxMM = nil; plan.picks?.frontMM = nil; plan.picks?.topMM = nil
+                }
+            }
         } header: {
             Text("How the cabinets are built")
         } footer: {
@@ -908,6 +1021,7 @@ struct WorkshopScreen: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
             }
             .sheet(item: $sharedFile) { file in ShareSheet(items: [file.url]) }
+            .sheet(isPresented: $showLook) { LookScreen(plan: $plan, target: nil) }
         }
     }
 }

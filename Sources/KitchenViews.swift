@@ -350,6 +350,7 @@ private struct KitchenEditorBody: View {
     @State private var showCatalog = false
     @State private var showOwn = false
     @State private var showWorkshop = false
+    @State private var showLook = false
     @State private var showMeasure = false
     @State private var showShare = false
     @State private var exportError: String?
@@ -384,7 +385,12 @@ private struct KitchenEditorBody: View {
                         Button { showMeasure = true } label: { Label("Measure", systemImage: "ruler") }
                         Button { showDrawing = true } label: { Label("Add a drawing", systemImage: "doc.viewfinder") }
                         Button { showOwn = true } label: { Label("Something I own", systemImage: "camera.viewfinder") }
-                        Button { showArrange = true } label: { Label("Generate a design", systemImage: "wand.and.stars") }
+                        if plan.roomType != .other {
+                            Button { showArrange = true } label: { Label("Generate a design", systemImage: "wand.and.stars") }
+                        }
+                        if !plan.madePieces.isEmpty {
+                            Button { showLook = true } label: { Label("Look and hardware", systemImage: "paintpalette") }
+                        }
                         if Catalog.shared != nil {
                             Button { showCatalog = true } label: { Label("Store products", systemImage: "cart") }
                         }
@@ -482,6 +488,7 @@ private struct KitchenEditorBody: View {
         }
         .sheet(isPresented: $showMeasure) { MeasureScreen(plan: $plan) }
         .sheet(isPresented: $showWorkshop) { WorkshopScreen(plan: $plan) }
+        .sheet(isPresented: $showLook) { LookScreen(plan: $plan, target: nil) }
         .alert("Wall \(currentWall + 1) length", isPresented: $showLength) {
             TextField("cm", text: $lengthText).keyboardType(.decimalPad)
             Button("Set") {
@@ -546,11 +553,19 @@ private struct KitchenEditorBody: View {
             Button { zoom = 1; pan = .zero } label: { Label("Fit the plan", systemImage: "arrow.up.left.and.arrow.down.right") }
             Button { export() } label: { Label("Share plan and list", systemImage: "square.and.arrow.up") }
             Divider()
-            Button { showArrange = true } label: { Label("Generate a design for me", systemImage: "wand.and.stars") }
+            // The designs and their pictures are made for kitchens and bathrooms.
+            if plan.roomType != .other {
+                Button { showArrange = true } label: { Label("Generate a design for me", systemImage: "wand.and.stars") }
+            }
+            if !plan.madePieces.isEmpty {
+                Button { showLook = true } label: { Label("Look and hardware", systemImage: "paintpalette") }
+            }
             Button { showOwn = true } label: { Label("Something I own, from a photo", systemImage: "camera.viewfinder") }
             Button { showMeasure = true } label: { Label("Measure what is missing", systemImage: "ruler") }
             Button { showWorkshop = true } label: { Label("Workshop sheet and finding a workshop", systemImage: "hammer") }
-            Button { showRender = true } label: { Label("Render this room to scale", systemImage: "photo.artframe") }
+            if plan.roomType != .other {
+                Button { showRender = true } label: { Label("Render this room to scale", systemImage: "photo.artframe") }
+            }
             Button { showTiles = true } label: { Label("Floor and wall tiles", systemImage: "square.grid.3x3") }
             Divider()
             Button { showDrawing = true } label: { Label("Add what is on a drawing", systemImage: "doc.viewfinder") }
@@ -670,8 +685,11 @@ private struct KitchenEditorBody: View {
                 }
                 Button { showOwn = true } label: { Label("Something I own: photo of its label…", systemImage: "camera.viewfinder") }
                 Divider()
-                ForEach(KItemKind.allCases.filter { $0.offered(in: plan.roomType) }) { kind in
+                ForEach(KItemKind.allCases.filter { $0.offered(in: plan.roomType) && !$0.isFurniture }) { kind in
                     Button(kind.label) { add(kind) }
+                }
+                Section("Furniture made to measure") {
+                    ForEach(KItemKind.allCases.filter(\.isFurniture)) { kind in Button(kind.label) { add(kind) } }
                 }
             } label: {
                 Label(plan.wallCount > 0 ? "Add to wall \(currentWall + 1)" : "Add", systemImage: "plus")
@@ -1063,6 +1081,10 @@ private struct KitchenEditorBody: View {
                         Label(opened ? "Close doors" : "Open doors", systemImage: opened ? "cabinet" : "cabinet.fill").lineLimit(1).fixedSize()
                     }
                     Spacer(minLength: 8)
+                    if !plan.madePieces.isEmpty {
+                        Button { showLook = true } label: { Label("Look", systemImage: "paintpalette").lineLimit(1).fixedSize() }
+                        Spacer(minLength: 8)
+                    }
                     Button { showWalk = true } label: { Label("Walk through", systemImage: "figure.walk").lineLimit(1).fixedSize() }
                 }
             }
@@ -1258,6 +1280,7 @@ private struct ItemSheet: View {
     @State private var owning: Owning?
     @State private var roomNote: String?
     @State private var before: KitchenPlan?
+    @State private var showLook = false
     /// Waiting for the product screen to close. Cancelled with this sheet, which has to be there to say what moved and to undo it.
     @State private var growing: Task<Void, Never>?
 
@@ -1289,6 +1312,7 @@ private struct ItemSheet: View {
                 }
             }
         }
+        .sheet(isPresented: $showLook) { LookScreen(plan: $plan, target: id) }
         .onDisappear { growing?.cancel() }
         .alert("Its cabinet", isPresented: Binding(get: { roomNote != nil }, set: { if !$0 { roomNote = nil } })) {
             if let old = before {
@@ -1441,7 +1465,16 @@ private struct ItemSheet: View {
                     Text("Needs a cabinet at least \(cmText(change.need)) wide")
                 }
             }
-            if plan.cabinet(it.wrappedValue) != nil { FittingSection(plan: plan, item: it) }
+            if plan.cabinet(it.wrappedValue) != nil {
+                if it.wrappedValue.kind == .desk {
+                    DeskSection(item: it)
+                } else if it.wrappedValue.kind.isFurniture {
+                    SectionsSection(item: it)
+                } else {
+                    FittingSection(plan: plan, item: it)
+                }
+                LookSummary(plan: plan, item: it.wrappedValue) { showLook = true }
+            }
             Section {
                 if it.wrappedValue.corner == nil {
                     NumberField(label: "Width", value: Binding(get: { it.wrappedValue.width }, set: { it.wrappedValue.measure(.width, $0) }))
@@ -1544,7 +1577,122 @@ private struct FittingSection: View {
             Text("Front and inside")
         } footer: {
             Text(item.kind == .sink ? "A sink's cabinet has no shelf and no back: the bowls, the trap and the pipes need that space."
-                 : "Boards, toe kick, worktop and handles are the same for every cabinet: change them in Workshop sheet.")
+                 : "Colors, doors, handles and hinges are below. Board thickness and toe kick are in Workshop sheet.")
+        }
+    }
+}
+
+/// What a closet, a bookcase or a TV unit holds, section by section.
+private struct SectionsSection: View {
+    @Binding var item: KItem
+
+    private func change(_ edit: (inout KCabinetBuild) -> Void) {
+        var build = item.build ?? KCabinetBuild()
+        edit(&build)
+        item.build = build == KCabinetBuild() ? nil : build
+    }
+
+    var body: some View {
+        let now = item.sections
+        Section {
+            Stepper("Sections: \(now.count)", value: Binding(get: { now.count }, set: { n in
+                change { $0.sections = n > now.count ? now + [now.last ?? .shelves] : Array(now.prefix(max(1, n))) }
+            }), in: 1...8)
+            ForEach(Array(now.enumerated()), id: \.offset) { i, section in
+                Picker("\(i + 1), from the left", selection: Binding(get: { section }, set: { new in
+                    var all = now
+                    all[i] = new
+                    change { $0.sections = all }
+                })) { ForEach(KSection.offered(for: item.kind)) { Text($0.label).tag($0) } }
+            }
+            if item.kind == .closet {
+                Toggle("Doors", isOn: Binding(get: { item.build?.front != .open }, set: { yes in change { $0.front = yes ? nil : .open } }))
+            }
+            if now.contains(.drawers) {
+                Stepper("Drawers in a stack: \(item.build?.drawers.map(String.init) ?? "usual")", value: Binding(get: { item.build?.drawers ?? 3 }, set: { n in change { $0.drawers = n } }), in: 1...8)
+            }
+            if now.contains(.shelves) || now.contains(.doors) {
+                Stepper("Shelves in a section: \(item.build?.shelves.map(String.init) ?? "usual")", value: Binding(get: { item.build?.shelves ?? 3 }, set: { n in change { $0.shelves = n } }), in: 0...12)
+            }
+            if item.build != nil { Button("Back to the usual") { item.build = nil } }
+        } header: {
+            Text("What it holds")
+        } footer: {
+            Text(item.kind == .closet ? "Each section is a box of its own, so it goes through the door and up the stairs. Clothes on hangers need about 60 cm of depth." : "Every section is as wide as the next. Raise its bottom above the floor to hang it on the wall.")
+        }
+    }
+}
+
+/// What a desk stands on and whether it has drawers.
+private struct DeskSection: View {
+    @Binding var item: KItem
+
+    private func change(_ edit: (inout KCabinetBuild) -> Void) {
+        var build = item.build ?? KCabinetBuild()
+        edit(&build)
+        item.build = build == KCabinetBuild() ? nil : build
+    }
+
+    var body: some View {
+        Section {
+            Picker("Stands on", selection: Binding(get: { item.build?.support }, set: { new in change { $0.support = new } })) {
+                Text("Usual for its top").tag(KSupport?.none)
+                ForEach(KSupport.allCases) { Text($0.label).tag(Optional($0)) }
+            }
+            Toggle("Drawers at one end", isOn: Binding(get: { item.build?.front == .drawers }, set: { yes in change { $0.front = yes ? .drawers : nil } }))
+            if item.build?.front == .drawers {
+                Stepper("Drawers: \(item.build?.drawers ?? 3)", value: Binding(get: { item.build?.drawers ?? 3 }, set: { n in change { $0.drawers = n } }), in: 1...6)
+                Picker("At which end", selection: Binding(get: { item.build?.hinge ?? .right }, set: { new in change { $0.hinge = new == .right ? nil : new } })) {
+                    Text("Left").tag(KSide.left)
+                    Text("Right").tag(KSide.right)
+                }
+            }
+        } header: {
+            Text("How it is made")
+        } footer: {
+            Text("Drawers need a desk at least 1 m wide, so the legs still fit beside them.")
+        }
+    }
+}
+
+/// The piece's colours and hardware in a line each, and the way to change them.
+private struct LookSummary: View {
+    let plan: KitchenPlan
+    let item: KItem
+    let open: () -> Void
+    @State private var guides: [KGuide] = []
+    @State private var showGuides = false
+
+    private func row(_ title: String, _ value: String, _ found: @escaping () -> [KGuide]) -> some View {
+        Button {
+            guides = found()
+            showGuides = !guides.isEmpty
+        } label: {
+            HStack {
+                LabeledContent(title, value: value)
+                Image(systemName: "info.circle").foregroundStyle(.teal)
+            }
+        }
+        .foregroundStyle(.primary)
+        .accessibilityHint("Shows how it looks and how it is installed")
+    }
+
+    var body: some View {
+        let f = plan.finishing(item)
+        Section {
+            LabeledContent("Fronts", value: [f.frontTone.value?.label ?? "Color not chosen", f.door.value.label.lowercased()].joined(separator: ", "))
+            if f.handle.value == .bar {
+                row("Handles", f.handle.value.label) { plan.barGuides([item]) }
+            } else {
+                LabeledContent("Handles", value: f.handle.value.label)
+            }
+            if !(plan.cabinet(item)?.doors.isEmpty ?? true) { row("Hinges", f.hinge.value.label) { plan.hingeGuides([item]) } }
+            Button(action: open) { Label("Change its look and hardware", systemImage: "paintpalette") }
+        } header: {
+            Text("Look and hardware")
+                .sheet(isPresented: $showGuides) { GuideScreen(guides: guides) }
+        } footer: {
+            if f.hasSuggestions { Text("Part of this is the app's suggestion. Nobody has confirmed it yet.") }
         }
     }
 }
