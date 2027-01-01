@@ -56,7 +56,7 @@ enum KWallLevel: String, Codable, CaseIterable {
     var label: String {
         switch self {
         case .floor: return "At the floor"
-        case .counter: return "At worktop height, 90 cm up"
+        case .counter: return "90 cm up, the worktop"
         case .high: return "At 2 m up"
         }
     }
@@ -200,11 +200,11 @@ extension KitchenPlan {
         guard let w = it.wall, w < wallCount else { return nil }
         let s = service(kind, for: it), at = s?.wall ?? w
         func part(_ up: Bool) -> KMeasurePart {
-            KMeasurePart(what: s.map { .service($0.id, up: up) } ?? .newService(kind, it.id, up: up), label: up ? "Above the floor" : "From the left corner of wall \(at + 1)",
+            KMeasurePart(what: s.map { .service($0.id, up: up) } ?? .newService(kind, it.id, up: up), label: up ? "Above the floor" : "From the left corner",
                          now: s.map { up ? $0.height : $0.offset }, by: s.flatMap { measure(.service($0.id, up: up))?.by },
                          range: 0...(up ? max(ceiling, 2000) : max(wallLength(at), 500) + 300))
         }
-        return KMeasureTask(id: "service-\(kind.rawValue)-\(it.id)", title: "\(kind.label) for \(it.title)", how: how, wall: at, level: level, camera: .wall,
+        return KMeasureTask(id: "service-\(kind.rawValue)-\(it.id)", title: "\(kind.label) for \(it.title)", how: "On wall \(at + 1), as you face it. " + how, wall: at, level: level, camera: .wall,
                             parts: [part(false), part(true)])
     }
 
