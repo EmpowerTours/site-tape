@@ -1440,13 +1440,23 @@ extension KitchenPlan {
         let made = items.filter(isBuilt)
         guard !made.isEmpty else { return out }
         for w in 0..<wallCount where made.contains(where: { stretch(of: $0, on: w) != nil }) {
-            if w < typed.count, typed[w] != nil { continue }
-            let how = source == "scan" ? ("según el escaneo, que falla por unos cm", "from the scan, good to a few cm") : ("según el dibujo", "from the drawing")
-            out.append(BeforeCutting(es: "Pared \(w + 1), de esquina a esquina, ya terminada: \(tallerCm(wallLength(w))) cm \(how.0). Medir al piso, a la altura de la cubierta y arriba, y usar la menor",
-                                     en: "Wall \(w + 1), corner to corner, once it is finished: \(cmText(wallLength(w))) \(how.1). Measure at the floor, at worktop height and higher up, and use the smallest."))
+            if isMeasured(wall: w) { continue }
+            let camera = KWallLevel.allCases.contains { measure(.wall(w, $0))?.by == .camera }, typedOnce = w < typed.count && typed[w] != nil
+            let how = typedOnce ? ("medida solo a una altura", "measured at one height only")
+                : camera ? ("según la cámara del teléfono, que falla por unos cm", "from the phone's camera, good to a few cm")
+                : source == "scan" ? ("según el escaneo, que falla por unos cm", "from the scan, good to a few cm") : ("según el dibujo", "from the drawing")
+            let high = levels(wall: w).contains(.high)
+            out.append(BeforeCutting(es: "Pared \(w + 1), de esquina a esquina, ya terminada: \(tallerCm(wallLength(w))) cm \(how.0). Medir con cinta o láser al piso\(high ? ", a la altura de la cubierta y arriba" : " y a la altura de la cubierta"), y usar la menor",
+                                     en: "Wall \(w + 1), corner to corner, once it is finished: \(cmText(wallLength(w))) \(how.1). Measure with a tape or laser at the floor\(high ? ", at worktop height and higher up" : " and at worktop height"), and use the shortest."))
         }
         for it in made {
             guard let w = it.wall, let side = cornerSide(it) else { continue }
+            if let m = measure(.square(w, side.wall)), m.by.isExact {
+                guard let skew = outOfSquare(w, side.wall, over: max(it.width, it.corner?.length ?? 0)) else { continue }
+                out.append(BeforeCutting(es: "La esquina de las paredes \(w + 1) y \(side.wall + 1) mide \(String(format: "%.1f", skew.degrees))°, no está a escuadra: \(tallerCm(skew.off)) cm de diferencia en el extremo del mueble. Ajustar el mueble a las paredes",
+                                         en: "Walls \(w + 1) and \(side.wall + 1) meet at \(String(format: "%.1f", skew.degrees))°, not square: \(cmText(skew.off)) off at the end of the cabinet. Fit it to the walls."))
+                continue
+            }
             out.append(BeforeCutting(es: "Escuadra de la esquina de las paredes \(w + 1) y \(side.wall + 1): 60 cm sobre una y 80 cm sobre la otra deben dar 100 cm en diagonal",
                                      en: "Whether the corner of walls \(w + 1) and \(side.wall + 1) is square: 60 cm along one and 80 cm along the other should be 100 cm across."))
         }
@@ -1477,13 +1487,26 @@ extension KitchenPlan {
                                      en: "The \(cmText(gap.span.length)) gap on wall \(gap.wall + 1) changes with the wall's real length. A filler strip cut on site closes it."))
         }
         for it in made where it.kind == .sink {
-            for (kind, es, en) in [(KServiceKind.water, "la toma de agua", "the water supply"), (.drain, "el desagüe", "the drain")] where !services.contains(where: { $0.kind == kind }) {
-                out.append(BeforeCutting(es: "\(it.title): dónde sale \(es) en la pared, a lo ancho y a lo alto", en: "\(it.title): where \(en) comes out of the wall, across and up."))
+            for (kind, es, en) in [(KServiceKind.water, "la toma de agua", "the water supply"), (.drain, "el desagüe", "the drain")] {
+                guard let s = service(kind, for: it) else {
+                    out.append(BeforeCutting(es: "\(it.title): dónde sale \(es) en la pared, a lo ancho y a lo alto", en: "\(it.title): where \(en) comes out of the wall, across and up."))
+                    continue
+                }
+                if measure(.service(s.id, up: false))?.by.isExact == true, measure(.service(s.id, up: true))?.by.isExact == true { continue }
+                out.append(BeforeCutting(es: "\(it.title): confirmar con cinta dónde sale \(es): en el plano a \(tallerCm(s.offset)) cm de la esquina izquierda y \(tallerCm(s.height)) cm del piso",
+                                         en: "\(it.title): confirm with a tape where \(en) comes out. The plan has it \(cmText(s.offset)) from the left corner and \(cmText(s.height)) up."))
             }
             if it.own != nil {
+                if let a = measure(.hole(it.id, across: true)), let b = measure(.hole(it.id, across: false)), a.by.isExact, b.by.isExact { continue }
                 out.append(BeforeCutting(es: "\(it.title): hueco de la cubierta con la plantilla o con la tarja en la mano; su medida de corte no está publicada",
                                          en: "\(it.title): the hole in the worktop, from its template or the sink itself; its cut-out size is not published."))
             }
+        }
+        for o in openings where o.scanned || KOpeningSide.allCases.contains(where: { measure(.opening(o.id, $0))?.by == .camera }) {
+            guard o.wall < wallCount, made.contains(where: { it in stretch(of: it, on: o.wall).map { $0.a < o.offset + o.width && $0.b > o.offset } ?? false }) else { continue }
+            let es = o.kind == .window ? "la ventana" : o.kind == .door ? "la puerta" : "el paso"
+            out.append(BeforeCutting(es: "Pared \(o.wall + 1): confirmar con cinta \(es)" + (o.sill > 0 ? ", en el plano a \(tallerCm(o.sill)) cm del piso" : ""),
+                                     en: "Wall \(o.wall + 1): confirm the \(o.kind.label.lowercased()) with a tape" + (o.sill > 0 ? ". The plan has its bottom \(cmText(o.sill)) up." : ".")))
         }
         return out
     }
@@ -1687,6 +1710,12 @@ extension KitchenPlan {
             for bowl in own.look?.bowls ?? [] {
                 let front = b.y - bowl.front
                 d.shapes.append(.init(points: [at(a.x + bowl.x, front - bowl.depth), at(a.x + bowl.x + bowl.width, front - bowl.depth), at(a.x + bowl.x + bowl.width, front), at(a.x + bowl.x, front)], look: .hidden))
+            }
+            let across = measure(.hole(it.id, across: true)), deepHole = measure(.hole(it.id, across: false)), middle = at((a.x + b.x) / 2, (a.y + b.y) / 2)
+            if let across, let deepHole {
+                d.notes.append(.init(at: middle, text: "hueco \(tallerCm(across.mm)) × \(tallerCm(deepHole.mm)) cm, \(across.by.nombre)", known: across.by.isExact && deepHole.by.isExact))
+            } else {
+                d.notes.append(.init(at: middle, text: "hueco: POR MEDIR", known: false))
             }
             let sure = own.widthFrom != .estimated && own.depthFrom != .estimated
             // From the worktop's left end to it, and its own width.

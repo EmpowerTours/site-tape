@@ -237,6 +237,21 @@ enum WorkshopSheet {
             }
         }
 
+        // Pipes, taps and outlets, with how far along and how far up.
+        for s in plan.services where s.wall == w {
+            let p = CGPoint(x: left + CGFloat(s.offset) * scale, y: ground - CGFloat(s.height) * scale)
+            let sure = plan.measure(.service(s.id, up: false))?.by.isExact == true && plan.measure(.service(s.id, up: true))?.by.isExact == true
+            let ink = sure ? UIColor.systemBlue : UIColor.red
+            g.setStrokeColor(ink.cgColor)
+            g.setLineWidth(1)
+            g.strokeEllipse(in: CGRect(x: p.x - 3, y: p.y - 3, width: 6, height: 6))
+            g.beginPath()
+            g.move(to: CGPoint(x: p.x - 5, y: p.y)); g.addLine(to: CGPoint(x: p.x + 5, y: p.y))
+            g.move(to: CGPoint(x: p.x, y: p.y - 5)); g.addLine(to: CGPoint(x: p.x, y: p.y + 5))
+            g.strokePath()
+            label("\(s.kind.nombre) \(cm(s.offset)) · \(cm(s.height))" + (sure ? "" : ", confirmar"), at: CGPoint(x: p.x, y: p.y + 10), upright: false, size: 6, colour: ink, g)
+        }
+
         // The run along the ground and the run hung above it, each as a chain of lengths.
         func chain(_ row: [KItem], y: CGFloat) {
             guard !row.isEmpty else { return }
@@ -601,6 +616,24 @@ enum WorkshopSheet {
         for text in plan.cabinetDefaults { row("• " + text) }
     }
 
+    /// Where each number came from, so nobody cuts to one the phone only saw.
+    private static func originPage(_ plan: KitchenPlan, _ ctx: UIGraphicsPDFRendererContext) {
+        var y = page.height
+        for o in plan.origins {
+            if y > page.height - 56 {
+                ctx.beginPage()
+                heading("De dónde sale cada medida", "Cinta y láser sirven para cortar. El escaneo y la cámara del teléfono fallan por unos centímetros: en rojo, confirmar antes de cortar", plan: plan)
+                for (name, x) in [("Medida", CGFloat(40)), ("Valor", 300), ("Tomada con", 620)] { write(name, at: CGPoint(x: x, y: 76), size: 9, bold: true) }
+                y = 94
+            }
+            let sure = o.by?.isExact == true
+            write(o.es, at: CGPoint(x: 40, y: y), size: 9.5)
+            write(o.value, at: CGPoint(x: 300, y: y), size: 9.5, bold: true, colour: sure ? .black : .red)
+            write((o.by?.nombre ?? "puesta a ojo") + (sure ? "" : ": confirmar"), at: CGPoint(x: 620, y: y), size: 9.5, colour: sure ? .black : .red)
+            y += 17
+        }
+    }
+
     /// Writes the sheet to the temp folder and returns the file.
     static func pdf(for plan: KitchenPlan) throws -> URL {
         let pieces = plan.workshopPieces
@@ -623,7 +656,10 @@ enum WorkshopSheet {
                     plan: plan)
             drawPlan(plan, numbers: numbers, in: CGRect(x: 70, y: 90, width: page.width - 140, height: page.height - 160), g)
 
-            if pieces.contains(where: { plan.cabinet($0.item) != nil }) { beforePage(plan, ctx) }
+            if pieces.contains(where: { plan.cabinet($0.item) != nil }) {
+                beforePage(plan, ctx)
+                originPage(plan, ctx)
+            }
 
             for w in walls {
                 let f = plan.frame(w)
@@ -794,6 +830,7 @@ struct WorkshopScreen: View {
                 let before = plan.beforeCutting
                 if !before.isEmpty {
                     Section {
+                        NavigationLink { MeasureList(plan: $plan) } label: { Label("Measure these one by one", systemImage: "ruler") }
                         ForEach(Array(before.enumerated()), id: \.offset) { i, m in
                             Label { Text(m.en).font(.footnote) } icon: { Text("\(i + 1)").font(.footnote.weight(.semibold)).foregroundStyle(.orange) }
                         }

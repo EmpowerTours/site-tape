@@ -48,7 +48,18 @@ enum Shots {
         }
         return plan
     }()
-    static let plan = env["PLAN"] == "saved" ? saved : mine
+    static let plan = env["PLAN"] == "saved" ? saved : env["PLAN"] == "seen" ? seen : mine
+    /// As after a pass with the camera and a first tape.
+    static let seen: KitchenPlan = {
+        var p = mine
+        let sink = p.items.first { $0.kind == .sink }!.id, stove = p.items.first { $0.kind == .stove }!.id
+        p.record(.wall(1, .floor), 2841, by: .tape); p.record(.wall(1, .counter), 2836, by: .tape)
+        p.record(.newService(.water, sink, up: false), 1500, by: .camera); p.record(.newService(.water, sink, up: true), 500, by: .camera)
+        p.record(.newService(.drain, sink, up: false), 1710, by: .tape); p.record(.newService(.drain, sink, up: true), 420, by: .tape)
+        p.record(.newService(.outlet, stove, up: false), 300, by: .camera); p.record(.newService(.outlet, stove, up: true), 300, by: .camera)
+        p.record(.hole(sink, across: true), 820, by: .tape); p.record(.hole(sink, across: false), 540, by: .tape)
+        return p
+    }()
     static let pick: KSelection? = env["PICK"].flatMap { p in plan.items.first { p == "corner" ? $0.corner != nil : $0.kind.rawValue == p && $0.corner == nil }.map { .item($0.id) } }
     static let edit: KSelection? = env["EDIT"].flatMap { p in plan.items.first { p == "corner" ? $0.corner != nil : $0.kind.rawValue == p && $0.corner == nil }.map { .item($0.id) } }
 
@@ -85,6 +96,7 @@ enum Shots {
             save(Room3DView.tmpShot(plan: row, open: open, eye: P2(1300, 3600), high: 1.7, target: P2(2300, 300), low: 0.8, fov: 70), "row-\(name).png")
         }
         if let pdf = try? WorkshopSheet.pdf(for: mine) { try? FileManager.default.copyItem(at: pdf, to: out.appendingPathComponent("sheet.pdf")) }
+        if let pdf = try? WorkshopSheet.pdf(for: seen) { try? FileManager.default.copyItem(at: pdf, to: out.appendingPathComponent("sheet-seen.pdf")) }
         try? log.write(to: out.appendingPathComponent("log.txt"), atomically: true, encoding: .utf8)
         try? "done".write(to: out.appendingPathComponent("done"), atomically: true, encoding: .utf8)
     }
@@ -98,6 +110,9 @@ struct ShotRoot: View {
         Group {
             switch Shots.env["SHOT"] ?? "none" {
             case "pictures": Text("Drawing").task { await Shots.pictures() }
+            case "measure": MeasureScreen(plan: $plan)
+            case "step": NavigationStack { MeasureStep(plan: $plan, current: plan.measureTasks.first { $0.id.hasPrefix(Shots.env["STEP"] ?? "wall") }?.id ?? "") }
+            case "camera": CameraWallScreen(plan: $plan, wall: 1)
             case "fitting": TmpFitting(plan: plan)
             case "standards": WorkshopScreen(plan: $plan).tmpStandards
             case "workshop": WorkshopScreen(plan: $plan)
