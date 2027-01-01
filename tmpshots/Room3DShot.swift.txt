@@ -18,4 +18,24 @@ extension Room3DView {
         r.scene = scene; r.pointOfView = node; r.autoenablesDefaultLighting = true
         return r.snapshot(atTime: 0, with: CGSize(width: 1280, height: 960), antialiasingMode: .multisampling4X)
     }
+
+    static func stageShot(plan: KitchenPlan, open: Bool, near: Float = 1) -> UIImage? {
+        guard let device = MTLCreateSystemDefaultDevice() else { return nil }
+        let holder = Coordinator(), scene = SCNScene(), node = SCNNode(), camera = SCNCamera()
+        camera.zNear = 0.05; camera.zFar = 100
+        node.camera = camera
+        guard let at = stage(scene, node, plan) else { return nil }
+        holder.seenFrom = at.from
+        scene.background.contents = UIColor(white: 0.94, alpha: 1)
+        rebuild(holder, plan, nil, opened: open)
+        scene.rootNode.addChildNode(holder.world)
+        scene.rootNode.addChildNode(node)
+        if near != 1 {
+            let t = at.target, p = node.position
+            node.position = SCNVector3(t.x + (p.x - t.x) * near, t.y + (p.y - t.y) * near, t.z + (p.z - t.z) * near)
+        }
+        let r = SCNRenderer(device: device, options: nil)
+        r.scene = scene; r.pointOfView = node
+        return r.snapshot(atTime: 0, with: CGSize(width: 1600, height: 1200), antialiasingMode: .multisampling4X)
+    }
 }

@@ -74,33 +74,33 @@ enum Shots {
         var desk = KCabinetBuild(front: .drawers)
         desk.drawers = 3
         p.items = [piece(.closet, 1, 0, 2400, 2400, 600, closet), piece(.desk, 1, 2600, 1400, 750, 600, desk),
-                   piece(.shelving, 2, 1000, 1200, 2100, 300), piece(.media, 2, 2250, 900, 450, 400)]
+                   piece(.shelving, 2, 1650, 800, 2100, 300), piece(.media, 2, 2460, 740, 450, 400)]
         p.put(p.proposals()[1].look)
         return p
     }()
 
     @MainActor static func pictures() async {
         var log = ""
-        let front = start + across * 100 + down * 3300, look2 = start + across * 2000 + down * 300
+        _ = 0
         for (i, idea) in mine.proposals().enumerated() {
             var p = mine
             p.put(idea.look)
             log += "== \(idea.look.name) / \(idea.look.nombre): \(idea.look.why)\n   \(idea.look.choices.summary(counters: true))\n"
             for i in p.issues() { log += "   \(i.level) \(i.text)\n" }
-            save(Room3DView.tmpShot(plan: p, open: false, eye: front, high: 1.6, target: look2, low: 0.8, fov: 62), "look\(i + 1)-closed.png")
-            save(Room3DView.tmpShot(plan: p, open: true, eye: start + across * 900 + down * 2700, high: 1.75, target: start + across * 1900 + down * 500, low: 0.55, fov: 58), "look\(i + 1)-open.png")
+            save(Room3DView.stageShot(plan: p, open: false), "look\(i + 1)-closed.png")
+            save(Room3DView.stageShot(plan: p, open: true), "look\(i + 1)-open.png")
         }
         for look in KLookIdea.all {
             var p = mine
             var c = look.choices
             if let ok = p.buildable(c) { c = ok }
             p.put(KRoomLook(id: look.id, name: look.name, nombre: look.nombre, why: "", choices: c))
-            save(Room3DView.tmpShot(plan: p, open: false, eye: front, high: 1.6, target: look2, low: 0.8, fov: 62), "idea-\(look.id).png")
+            save(Room3DView.stageShot(plan: p, open: false), "idea-\(look.id).png")
         }
         save(Room3DView.tmpShot(plan: looked, open: true, eye: start + across * 1350 + down * 1500, high: 1.15, target: start + across * 1250 + down * 300, low: 0.62, fov: 50), "hinges-near.png")
-        save(Room3DView.tmpShot(plan: looked, open: false, eye: front, high: 1.6, target: look2, low: 0.8, fov: 62), "changed-closed.png")
+        save(Room3DView.stageShot(plan: looked, open: false), "changed-closed.png")
         for (open, name) in [(false, "closed"), (true, "open")] {
-            save(Room3DView.tmpShot(plan: room, open: open, eye: P2(900, 4700), high: 1.7, target: P2(2200, 300), low: 1.0, fov: 62), "room-\(name).png")
+            save(Room3DView.stageShot(plan: room, open: open), "room-\(name).png")
             for it in room.items {
                 guard let parts = room.cabinetParts(it, open: open ? 0.94 : 0) else { continue }
                 save(PiecePreview.picture(parts, size: SIMD3(it.width, it.height, it.depth), pixels: CGSize(width: 1100, height: 1100)), "\(it.kind.rawValue)-\(name).png")

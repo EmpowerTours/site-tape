@@ -7,7 +7,7 @@ sed -i '' 's/@State private var tab = Tab.plan/@State private var tab = Tab(rawV
 sed -i '' '/UIRequiredDeviceCapabilities/d' project.yml
 sed -i '' 's/^\( *\)\.navigationTitle(it.wrappedValue.title)/\1.defaultScrollAnchor(Shots.anchor).navigationTitle(it.wrappedValue.title)/' Sources/KitchenViews.swift
 sed -i '' 's/^\( *\)\.navigationTitle("Workshop")/\1.defaultScrollAnchor(Shots.anchor).navigationTitle("Workshop")/' Sources/Workshop.swift
-sed -i '' 's/^\( *\)\.navigationTitle("Look and hardware")/\1.defaultScrollAnchor(Shots.anchor).navigationTitle("Look and hardware")/; s/@State private var wish = ""/@State private var wish = Shots.env["WISH"] ?? ""/' Sources/LookScreen.swift
+sed -i '' 's/^                choices$/                choices.defaultScrollAnchor(Shots.anchor)/; s/@State private var wish = ""/@State private var wish = Shots.env["WISH"] ?? ""/' Sources/LookScreen.swift
 xcodegen generate
 xcodebuild -project SiteTape.xcodeproj -scheme SiteTape -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' ARCHS=arm64 -derivedDataPath sim CODE_SIGNING_ALLOWED=NO build > "$O/build.txt" 2>&1 || { grep -E "error:" "$O/build.txt" | sort -u | head -60; exit 1; }
 APP=$(ls -d sim/Build/Products/Debug-iphonesimulator/*.app)
