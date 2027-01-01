@@ -619,7 +619,13 @@ enum WorkshopSheet {
         write("Medir o confirmar", at: CGPoint(x: 40, y: y), size: 11, bold: true, colour: .red)
         y += 18
         for (i, m) in plan.beforeCutting.enumerated() { row("\(i + 1). \(m.es)") }
+        // The heading goes to the next page with its first line, never alone at the foot of this one.
         y += 8
+        if y + 18 + high("• " + (plan.cabinetDefaults.first ?? ""), width: page.width - 80, size: 9.5) > page.height - 40 {
+            ctx.beginPage()
+            heading("Antes de cortar (sigue)", "", plan: plan)
+            y = 78
+        }
         write("Valores usuales: el cliente o el taller los puede cambiar", at: CGPoint(x: 40, y: y), size: 11, bold: true)
         y += 18
         for text in plan.cabinetDefaults { row("• " + text) }
@@ -850,7 +856,7 @@ struct WorkshopScreen: View {
                         Text("Type each one in the app and every part is worked out again. What is missing reads POR MEDIR on the sheet.")
                     }
                 }
-                if pieces.contains(where: { plan.cabinet($0.item) != nil }) { standards }
+                if plan.hasMadeToMeasure || plan.cabinets != nil { standards }
                 Section {
                     Button {
                         do {

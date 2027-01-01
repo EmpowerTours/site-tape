@@ -1185,6 +1185,11 @@ extension KitchenPlan {
         for size in b.missingSizes where size != .height { missing.insert(size == .along ? .sideAlong : .sideDepth) }
         if lead.missingSizes.contains(.height) { missing.insert(.height) }
         whole.unmeasured = nil
+        // And what was given on either stays given, on its own part.
+        var given = Set((a.given ?? []).filter { $0 == .along || $0 == .depth })
+        for size in b.given ?? [] where size == .along || size == .depth { given.insert(size == .along ? .sideAlong : .sideDepth) }
+        if lead.given?.contains(.height) == true { given.insert(.height) }
+        whole.given = given.isEmpty ? nil : KCornerSize.allCases.filter { given.contains($0) && !missing.contains($0) }
         whole.corner = KCorner(atLeft: atLeft, length: b.width, depth: b.depth, toMeasure: KCornerSize.allCases.filter(missing.contains))
         whole.offset = offset(of: whole)
         items.removeAll { $0.id == b.id }
