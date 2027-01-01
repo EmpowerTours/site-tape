@@ -669,6 +669,8 @@ extension KItem {
     mutating func settle(_ size: KCornerSize) {
         corner?.toMeasure.removeAll { $0 == size }
         unmeasured?.removeAll { $0 == size }
+        drawn?.removeAll { $0 == size }
+        if drawn?.isEmpty == true { drawn = nil }
         if given?.contains(size) != true { given = (given ?? []) + [size] }
     }
 }

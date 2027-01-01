@@ -2,7 +2,7 @@ import Foundation
 import simd
 
 // Geometry check, run by CI:
-//   swiftc Sources/Geometry.swift Sources/PointCloud.swift Sources/Terrain.swift Sources/Kitchen.swift Sources/OwnProducts.swift Sources/Cabinets.swift Sources/Finishes.swift Sources/Furniture.swift Sources/LookRules.swift Tests/main.swift -o geocheck && ./geocheck
+//   swiftc Sources/Geometry.swift Sources/PointCloud.swift Sources/Terrain.swift Sources/Kitchen.swift Sources/OwnProducts.swift Sources/Cabinets.swift Sources/Finishes.swift Sources/Furniture.swift Sources/LookRules.swift Sources/ShopParts.swift Sources/HardwareGuide.swift Sources/Measuring.swift Sources/WallCabinets.swift Tests/main.swift -o geocheck && ./geocheck
 // Exits non-zero on the first wrong number.
 
 var failures = 0
@@ -2067,7 +2067,7 @@ do {
                     plan.put(KRoomLook(id: idea.id, name: idea.name, nombre: idea.nombre, why: "", choices: idea.choices))
                     guard let c = plan.cabinet(it) else { continue }
                     made += 1
-                    for f in makingFaults(c, it) where wrong.count < 10 { wrong.append("\(idea.id) \(kind.rawValue) \(width) \(front?.rawValue ?? ""): \(f)") }
+                    for f in makingFaults(c, it) where wrong.count < 10 && !(f.hasPrefix("empty it weighs") && c.kilos >= 70) { wrong.append("\(idea.id) \(kind.rawValue) \(width) \(front?.rawValue ?? ""): \(f)") }
                     for door in c.doors where plan.opens(door, of: c, it) < 90 && wrong.count < 10 { wrong.append("\(idea.id) \(kind.rawValue) \(width): a door stops") }
                 }
             }
@@ -2734,6 +2734,347 @@ if let plan = bKitchen().flatMap({ p in p.items.first { $0.kind == .sink }.flatM
     let other: [KHardware] = wide.items.compactMap { wide.cabinet($0) }.flatMap(\.hardware)
     let plates: Int = other.filter { $0.name.hasPrefix("Placa") }.map(\.count).reduce(0, +), hinges: Int = other.filter { $0.name.hasPrefix("Bisagra") }.map(\.count).reduce(0, +)
     expect("hardware: every hinge has a plate, or says one is to be chosen", plates == hinges && hinges == 10, true)
+}
+
+// MARK: wall cabinets placed and sized by finger
+
+/// A 4 m wall with a 90.8 cm fridge on it, 1 m from its left end, in a closed room 2.4 m high.
+func wRoom(_ items: [KItem] = [], ceiling: Double = 2400) -> KitchenPlan {
+    var plan = KitchenPlan(name: "W", corners: [kp(0, 0), kp(4000, 0), kp(4000, 3000), kp(0, 3000)], closed: true)
+    plan.ceiling = ceiling
+    plan.items = items
+    return plan
+}
+func wFridge(at offset: Double = 1000, gap: Double = 50) -> KItem {
+    var it = KItem(owned: own("GM28LIP"), wall: 0)
+    it.offset = offset
+    it.gap = gap
+    return it
+}
+func wHung(_ offset: Double, _ mount: Double, _ width: Double, _ height: Double, _ depth: Double = 350) -> KItem {
+    var it = KItem(kind: .wallCabinet, wall: 0, offset: offset)
+    it.mount = mount; it.width = width; it.height = height; it.depth = depth
+    return it
+}
+func wWarns(_ plan: KitchenPlan, _ words: String) -> Bool { plan.issues().contains { $0.level != .note && $0.text.contains(words) } }
+let wFree = KFeel(step: 10, reach: 0), wFeel = KFeel(step: 10, reach: 30)
+
+do {
+    let it = wHung(2500, 1500, 600, 700), plan = wRoom([it])
+    // One finger.
+    var got = plan.carried(it, by: kp(123, -234), feel: wFree).item
+    expect("carry: goes with the finger, to whole centimetres", got.offset == 2620 && got.mount == 1270, true)
+    expect("carry: its size stays", got.width == 600 && got.height == 700 && got.depth == 350, true)
+    expect("carry: its place is by eye now, its size is not", got.drawnSpot == [.along, .up] && got.drawn == nil, true)
+    got = plan.carried(it, by: kp(-490, 0), feel: wFree).item
+    expect("carry: straight along leaves its height alone", got.mount == 1500 && got.drawnSpot == [.along], true)
+    got = plan.carried(it, by: kp(900, 400), feel: wFree).item
+    expect("carry: past the wall's end and the ceiling it is not stopped", got.offset == 3400 && got.mount == 1900, true)
+    expect("carry: it is said instead", { var p = plan; p.items[0] = plan.carried(it, by: kp(1000, 400), feel: wFree).item; let i = p.issues().filter { $0.level == .error }.map(\.text); return i.contains { $0.contains("10 cm past the right end of wall 1") } && i.contains { $0.contains("20 cm taller than the ceiling") } }(), true)
+    expectD("carry: never under the floor", plan.carried(it, by: kp(0, -5000), feel: wFeel).item.mount, 0)
+    // Catching on lines.
+    var held = plan.carried(it, by: kp(885, 0), feel: wFeel)
+    expect("catch: its right edge on the wall's end", held.item.offset == 3400 && held.catches.map(\.what) == ["the right end of the wall"], true)
+    held = plan.carried(it, by: kp(0, 220), feel: wFeel)
+    expect("catch: its top on the ceiling", held.item.top == 2400 && held.catches == [KCatch(way: .level, at: 2400, what: "the ceiling")], true)
+    expect("catch: nothing when the magnet is off", plan.carried(it, by: kp(885, 220), feel: wFree).catches.isEmpty, true)
+    // What stands on the floor keeps to it.
+    let low = kitem(.base, wall: 0, at: 100, width: 600)
+    expect("carry: a floor cabinet does not lift off", wRoom([low]).carried(low, by: kp(50, 300), feel: wFree).item.mount == 0, true)
+    let round = wRoom([low]).stretched(low, bottom: 100, top: 100, feel: wFree).item
+    expect("stretch: and grows from the floor", round.mount == 0 && round.height == 1000, true)
+}
+
+do {
+    let it = wHung(2000, 1500, 600, 600), plan = wRoom([it])
+    /// Two fingers put down at `a` and `b` that end at `c` and `d`.
+    func pinch(_ a: P2, _ b: P2, _ c: P2, _ d: P2, _ feel: KFeel = wFree) -> KItem { plan.pinched(it, from: (a, b), to: (c, d), feel: feel).item }
+    var got = pinch(kp(2100, 1800), kp(2500, 1810), kp(1950, 1800), kp(2700, 1950))
+    expect("pinch: side by side, each finger takes its own edge", got.offset == 1850 && got.width == 950, true)
+    expect("pinch: and the height stays, though a finger slipped up", got.mount == 1500 && got.height == 600, true)
+    expect("pinch: the same with the fingers the other way round", pinch(kp(2500, 1810), kp(2100, 1800), kp(2700, 1950), kp(1950, 1800)) == got, true)
+    got = pinch(kp(2300, 1600), kp(2310, 2000), kp(2300, 1500), kp(2400, 2100))
+    expect("pinch: one over the other changes the height alone", got.offset == 2000 && got.width == 600 && got.mount == 1400 && got.height == 800, true)
+    got = pinch(kp(2100, 1600), kp(2500, 2000), kp(2000, 1500), kp(2650, 2150))
+    expect("pinch: slanted changes both", got.offset == 1900 && got.width == 850 && got.mount == 1400 && got.height == 850, true)
+    got = pinch(kp(2100, 1800), kp(2500, 1800), kp(2100, 1800), kp(2700, 1800))
+    expect("pinch: a finger that stays keeps its edge", got.offset == 2000 && got.width == 800, true)
+    got = pinch(kp(2000, 1800), kp(2600, 1800), kp(2200, 1800), kp(2400, 1800))
+    expect("pinch: closing makes it smaller", got.offset == 2200 && got.width == 200, true)
+    got = pinch(kp(2000, 1800), kp(2600, 1800), kp(2700, 1800), kp(1900, 1800))
+    expect("pinch: fingers that cross leave the least, not a cabinet inside out", got.width == KitchenPlan.smallestDrawn && got.height == 600, true)
+    expect("pinch: any size that is chosen is kept", pinch(kp(2100, 1800), kp(2500, 1800), kp(100, 1800), kp(4700, 1800)).width == 4800, true)
+    expect("pinch: what was set by eye says so", got.drawn == [.along] && got.given == nil, true)
+    let deep = plan.pinchedDepth(it, from: (kp(0, 0), kp(300, 400)), to: (kp(0, 0), kp(420, 560)), feel: wFree).item
+    expect("pinch: for the depth, as far as the fingers opened", deep.depth == 550 && deep.width == 600 && deep.drawn == [.depth], true)
+    // Handles.
+    expect("handle: the left edge", { let g = plan.pulled(it, .left, by: kp(-104, 50), feel: wFree).item; return g.offset == 1900 && g.width == 700 && g.height == 600 }(), true)
+    expect("handle: the underside", { let g = plan.pulled(it, .bottom, by: kp(7, 96), feel: wFree).item; return g.mount == 1600 && g.height == 500 && g.top == 2100 }(), true)
+    expect("handle: the front, out into the room", plan.deepened(it, by: 148, feel: wFree).item.depth == 500, true)
+    // A size of 90.8 cm cannot be reached by whole centimetres, and an edge that stays put keeps its place to the millimetre.
+    var odd = it; odd.offset = 2000.4; odd.width = 611.3
+    expect("handle: the other edge stays to the millimetre", { let g = wRoom([odd]).pulled(odd, .left, by: kp(-33, 0), feel: wFree).item; return abs(g.offset + g.width - 2611.7) < 1e-9 && g.width == 640 }(), true)
+    var bought = it; bought.kind = .hood; bought.own = KOwnPiece()
+    expect("handle: what was bought keeps its size", wRoom([bought]).pulled(bought, .right, by: kp(200, 0), feel: wFree).item == bought, true)
+    let inches = KFeel(step: KLengthUnit.inches.step, reach: 0)
+    expectD("handle: in inches it counts quarters", plan.pulled(it, .right, by: kp(50, 0), feel: inches).item.width, 102 * 6.35)
+}
+
+// Units: what is shown, and what may be typed.
+do {
+    let i = KLengthUnit.inches, c = KLengthUnit.cm
+    let said: [String] = [i.text(908.05), i.text(600), i.text(609.6), i.text(12.7), i.text(0), i.text(605), c.text(908), c.text(600)]
+    expect("units: as a tape has them \(said)", said == ["35 3/4 in", "23 5/8 in", "24 in", "1/2 in", "0 in", "≈ 23 7/8 in", "90.8 cm", "60 cm"], true)
+    let typed: [Double?] = [i.parse("35 3/4"), i.parse("36"), i.parse("60 cm"), c.parse("60"), c.parse("23 5/8 in"), c.parse("90,8"), c.parse("600mm"), i.parse("36\""), c.parse("wide"), i.parse("")]
+    let want: [Double?] = [908.05, 914.4, 600, 600, 600.075, 908, 600, 914.4, nil, nil]
+    func same(_ a: Double?, _ b: Double?) -> Bool {
+        guard let a, let b else { return a == nil && b == nil }
+        return abs(a - b) < 0.001
+    }
+    expect("units: typed \(typed)", zip(typed, want).allSatisfy { same($0.0, $0.1) }, true)
+    for mm in [908.05, 600, 457.2, 1830, 33.3, 6.35, 571.5] {
+        let again: Double = c.parse(c.field(mm)) ?? 0, inches: Double = i.parse(i.field(mm)) ?? 0
+        expect("units: a size shown to be typed again is the same \(c.field(mm)) \(i.field(mm))", abs(again - mm) < 0.06 && abs(inches - mm) < 0.06, true)
+    }
+}
+
+// Typed to the millimetre, and who stays where.
+do {
+    let fridge = wFridge(), it = { () -> KItem in var i = wHung(1000, 1822, 900, 500); i.draw([.along, .height]); i.drawSpot([.along, .up]); return i }()
+    var plan = wRoom([fridge, it])
+    plan.setExactly(.width, 908, on: it.id)
+    expect("typed: exact, from its left edge", plan.items[1].width == 908 && plan.items[1].offset == 1000, true)
+    expect("typed: and no longer by eye", plan.items[1].drawn == [.height] && plan.items[1].given == [.along], true)
+    var right = wHung(3350, 1700, 650, 700)
+    right.draw([.along]); right.drawSpot([.along, .up])
+    plan = wRoom([right])
+    plan.setExactly(.width, 437.5, on: right.id)
+    expect("typed: against the wall's end it stays there", plan.items[0].offset + plan.items[0].width == 4000, true)
+    expect("typed: and says so beforehand", plan.growsBack(plan.items[0], .width) && plan.growsBack(plan.items[0], .height), true)
+    plan.setExactly(.height, 612.5, on: right.id)
+    expect("typed: under the ceiling it stays under the ceiling", plan.items[0].top == 2400 && plan.items[0].height == 612.5, true)
+    plan.putExactly(.up, 1501.5, on: right.id)
+    expect("typed: how high it hangs", plan.items[0].mount == 1501.5, true)
+    plan.setExactly(.width, 0, on: right.id)
+    plan.setExactly(.width, Double.nan, on: right.id)
+    expect("typed: nothing and no number change nothing", plan.items[0].width == 437.5, true)
+    plan.items[0].draw([.depth]); plan.items[0].drawSpot([.along])
+    plan.items[0].confirmDrawn()
+    expect("typed: confirmed, nothing is by eye", plan.items[0].drawn == nil && plan.items[0].drawnSpot == nil && Set(plan.items[0].given ?? []) == [.along, .depth, .height], true)
+}
+
+// Faults a review found: what was typed moving by itself, and a finger that only slips.
+do {
+    var plan = wRoom([wFridge()])
+    if let a = plan.cabinetAbove(plan.items[0]) { plan.items.append(a) }
+    if let b = plan.cabinetBeside(plan.items[0], atLeft: true) { plan.items.append(b) }
+    plan.setExactly(.height, 500, on: plan.items[1].id)
+    expect("typed: over the fridge its underside stays, though its neighbour's top is as high", plan.items[1].mount == 1830 && plan.items[1].height == 500, true)
+    let under = kitem(.base, wall: 0, at: 2000, width: 600)
+    plan = wRoom([under, wHung(2000, 1500, 600, 700)])
+    plan.items[1].drawSpot([.along])
+    plan.setExactly(.width, 500, on: plan.items[1].id)
+    expect("typed: what stands below is not beside it", plan.items[1].offset == 2000, true)
+    plan = wRoom([wHung(3400, 1500, 600, 700)])
+    plan.setExactly(.width, 500, on: plan.items[0].id)
+    expect("typed: a place nobody set by finger stays", plan.items[0].offset == 3400, true)
+
+    var it = wHung(1237, 1453, 908, 553)
+    it.given = [.along, .height]
+    let slips = KFeel(step: 10, reach: 30, still: 37)
+    plan = wRoom([it])
+    expect("slip: up, and a little to the side", { let g = plan.carried(it, by: kp(20, 237), feel: slips).item; return g.offset == 1237 && g.mount == 1650 && g.drawnSpot == [.up] }(), true)
+    expect("slip: two fingers that only rest change nothing", plan.pinched(it, from: (kp(1300, 1500), kp(2000, 1900)), to: (kp(1290, 1510), kp(2020, 1880)), feel: slips).item == it, true)
+    expect("slip: nor does a depth", plan.deepened(it, by: 30, feel: slips).item == it, true)
+    expect("slip: past it, it starts from nothing", KFeel(step: 10, reach: 0, still: 37).moved(47) == 10 && KFeel(step: 10, reach: 0, still: 37).moved(-47) == -10, true)
+
+    // Hung low it is still a hung cabinet.
+    let high = KCabinet.plain(wHung(0, 300, 600, 700), style: KCabinetStyle()), low = KCabinet.plain(wHung(0, 280, 600, 700), style: KCabinetStyle())
+    expect("low: the same boards 28 cm up as 30 cm up", high?.cutList == low?.cutList && low?.cutList.contains { $0.name == "Zoclo" } == false && high?.hardware == low?.hardware, true)
+    expect("sheet: cut from the side it hangs on a wall, with no floor under it", {
+        let on = wRoom([wHung(0, 1500, 600, 700), kitem(.base, wall: 0, at: 1000, width: 600)])
+        return on.items.map { on.cabinet($0)?.sideDrawing().shapes.filter { $0.look == .wall }.count } == [1, 2]
+    }(), true)
+    // Too heavy for its hangers.
+    plan = wRoom([wHung(0, 1500, 3000, 700)])
+    expect("heavy: said as something to put right", wWarns(plan, "more than the 70 kg of a pair") && plan.cabinet(plan.items[0])?.hardware.contains { $0.name.contains("SAH") } == false, true)
+    // One that turns a corner names no hanger, and asks about both of its walls.
+    var bent = wHung(3000, 1500, 1000, 700)
+    bent.corner = KCorner(atLeft: false, length: 800, depth: 350, toMeasure: [])
+    plan = wRoom([bent])
+    let care = plan.cabinet(plan.items[0])?.professional.map(\.es).joined() ?? "", all = plan.beforeCutting.map(\.es).joined()
+    expect("corner: no hanger that does not fit", care.contains("cómo se cuelga esta pieza en L") && care.contains("kg vacío") && !care.contains("SAH"), true)
+    expect("corner: both walls", care.contains("Pared 1:") && care.contains("Pared 2:") && all.contains("Pared 1: de qué es") && all.contains("Pared 2: de qué es"), true)
+    plan.items[0].drawSpot([.up])
+    expect("corner: a height set by eye is still asked for", plan.beforeCutting.contains { $0.es.contains("altura puesta a ojo en la pantalla: a 150 cm del piso") }, true)
+    expect("sheet: the usual values say where the back goes in a wall cabinet", plan.cabinetDefaults.contains { $0.contains("sobrepuesto por atrás; en gabinetes de pared rectos va entre los costados, metido 1.6 cm") }, true)
+    // Round the corner.
+    var round = KItem(kind: .wallCabinet, wall: 1, offset: 0); round.width = 800
+    plan = wRoom([round, wHung(0, 1450, 3000, 700)])
+    let last = plan.cabinetOn(wall: 0)
+    expect("new: it keeps clear of one on the next wall \(last.offset) \(last.width)", last.offset == 3000 && last.width == 600 && !plan.overlap(last, round), true)
+    plan = wRoom([wHung(3000, 1450, 1000, 700)])
+    expect("new: on the next wall too", { var p = plan; p.items.append(p.cabinetOn(wall: 1)); return !p.issues().contains { $0.text.contains("overlap") } }(), true)
+    // A floor cabinet moved by finger says so on the sheet.
+    var moved = kitem(.base, wall: 0, at: 500, width: 600); moved.drawSpot([.along])
+    expect("sheet: a floor cabinet placed by eye", wRoom([moved]).beforeCutting.contains { $0.es.contains("lugar puesto a ojo en la pantalla: a 50 cm") && !$0.es.contains("barrenar") }, true)
+}
+
+// A fridge's air.
+do {
+    let fridge = wFridge()
+    expect("air: this fridge's own manual, and LG's advice", fridge.air?.behind == 50 && fridge.air?.ownManual == true && fridge.air?.above == 50 && fridge.air?.es.contains("no da medida para arriba") == true, true)
+    var other = KItem(kind: .fridge, wall: 0)
+    expect("air: a fridge nobody has read has no figures", other.air?.above == nil && other.air?.behind == nil && other.air?.en.contains("manual") == true, true)
+    other.own = KOwnPiece(brand: "LG", model: "GM28LIPX")
+    expect("air: another LG gets only the general advice", other.air?.ownManual == false && other.air?.behind == 50, true)
+    expect("air: nothing else has any", wHung(0, 0, 1, 1).air == nil, true)
+    expect("air: tight against the wall, it says what the manual asks", wWarns(wRoom([wFridge(gap: 0)]), "Its manual asks for more than 5 cm behind it"), true)
+    expect("air: its manual says more than 5 cm, so 5 is not enough", wWarns(wRoom([wFridge(gap: 50)]), "is drawn 5 cm from the wall. Its manual asks for more than 5 cm behind it"), true)
+    expect("air: 5.5 cm behind is", wWarns(wRoom([wFridge(gap: 55)]), "behind it"), false)
+    expect("air: for another LG 5 cm is enough, and 4 is not", { var o = other; o.gap = 50; let fine = !wWarns(wRoom([o]), "behind it"); o.gap = 40; return fine && wWarns(wRoom([o]), "LG recommends 5 cm behind it") }(), true)
+    // A cabinet on the next wall, whose front comes near the fridge's side.
+    var round = KItem(kind: .wallCabinet, wall: 3, offset: 2200); round.width = 800; round.depth = 350; round.mount = 1400; round.height = 700
+    expect("air: a cabinet on the next wall counts too", wWarns(wRoom([wFridge(at: 380), round]), "3 cm between LG GM28LIP and Wall cabinet"), true)
+    expect("air: not where it is far enough", wWarns(wRoom([wFridge(at: 410), round]), "between LG GM28LIP and Wall cabinet"), false)
+    round.offset = 1100
+    expect("air: nor where it hangs in front of the fridge's own depth", wWarns(wRoom([wFridge(at: 380), round]), "between LG GM28LIP and Wall cabinet"), false)
+    expect("air: 3.8 cm above is too little", wWarns(wRoom([fridge, wHung(1000, 1810, 908, 500)]), "3.8 cm above LG GM28LIP. LG recommends 5 cm"), true)
+    expect("air: 5 cm above is enough", wWarns(wRoom([fridge, wHung(1000, 1822, 908, 500)]), "of air above"), false)
+    expect("air: 2 cm beside is too little", wWarns(wRoom([fridge, wHung(380, 1400, 600, 700)]), "2 cm between LG GM28LIP and Wall cabinet"), true)
+    expect("air: beside it but all above it, there is nothing to say", wWarns(wRoom([fridge, wHung(390, 1830, 600, 500)]), "between LG GM28LIP"), false)
+    expect("air: 5 cm beside is enough", wWarns(wRoom([fridge, wHung(350, 1400, 600, 700)]), "of air beside"), false)
+    expect("air: the wall beside it counts", wWarns(wRoom([wFridge(at: 20)]), "2 cm between LG GM28LIP and the wall beside it"), true)
+    var open = wRoom([wFridge(at: 20)]); open.corners = [kp(0, 0), kp(4000, 0), kp(4000, 3000)]; open.closed = false
+    expect("air: open space beside it does not", wWarns(open, "the wall beside it"), false)
+    // Catching on that air.
+    let it = wHung(300, 1400, 600, 700), plan = wRoom([fridge, it])
+    var held = plan.carried(it, by: kp(40, 0), feel: wFeel)
+    expect("air: beside the fridge it catches 5 cm away", held.item.offset + held.item.width == 950 && held.catches.first?.what == "5 cm of air beside LG GM28LIP", true)
+    let over = wHung(1000, 1900, 908, 400)
+    held = wRoom([fridge, over]).carried(over, by: kp(0, -70), feel: wFeel)
+    expect("air: over it, 5 cm up", held.item.mount == 1822 && held.catches.first?.what == "5 cm of air above LG GM28LIP", true)
+}
+
+// New ones, where the fridge leaves room.
+do {
+    var plan = wRoom([wFridge()])
+    guard let over = plan.cabinetAbove(plan.items[0]) else { expect("new: there is room above the fridge", false, true); exit(1) }
+    expect("new: above the fridge, as wide, 5 cm or a little more over it", over.offset == 1000 && over.width == 908 && over.mount == 1830, true)
+    expect("new: with room under the ceiling to lift it onto its rail", over.height == 550, true)
+    expect("new: every number of it is only a start", over.drawn == [.along, .depth, .height] && over.drawnSpot == [.along, .up], true)
+    plan.items.append(over)
+    let left = plan.cabinetBeside(plan.items[0], atLeft: true), right = plan.cabinetBeside(plan.items[0], atLeft: false)
+    expect("new: at its left, 5 cm away, its top in line", left.map { $0.offset + $0.width } == 950 && left?.width == 600 && left?.top == 2380, true)
+    expect("new: at its right", right?.offset == 1958 && right?.width == 600, true)
+    if let left, let right { plan.items += [left, right] }
+    let bad = plan.issues().filter { $0.level == .error || $0.text.contains("of air") }.map(\.text)
+    expect("new: none of the three is in the way of anything \(bad)", bad.isEmpty, true)
+    expect("new: no second one in the same place", plan.cabinetAbove(plan.items[0]) == nil, true)
+    expect("new: a low ceiling leaves no room", wRoom([wFridge()], ceiling: 2000).cabinetAbove(wFridge()) == nil, true)
+    expect("new: nor a fridge in the corner at its left", wRoom([wFridge(at: 100)]).cabinetBeside(wFridge(at: 100), atLeft: true) == nil, true)
+    let narrow = wRoom([wFridge(at: 460)])
+    expect("new: as wide as the place is", narrow.cabinetBeside(narrow.items[0], atLeft: true).map { [$0.offset, $0.width] } == [0, 410], true)
+    let full = wRoom([wHung(0, 1400, 4000, 700)])
+    expect("new: on a full wall it still comes, and the clash is said", { var p = full; p.items.append(p.cabinetOn(wall: 0)); return p.issues().contains { $0.level == .error && $0.text.contains("overlap") } }(), true)
+    expect("new: on an empty wall it starts at the left", wRoom().cabinetOn(wall: 0).offset == 0, true)
+}
+
+// The boards follow whatever size the fingers leave.
+do {
+    var wrong: [String] = [], made = 0, none = 0
+    var plan = wRoom([wFridge()])
+    for look in [nil] + KLookIdea.all.map(Optional.some) {
+        if let look { plan.look = KRoomLook(id: look.id, name: look.name, nombre: look.nombre, why: "", choices: look.choices) }
+        for width in stride(from: 150.0, through: 2390, by: 97) {
+            for (height, depth) in [(200.0, 200.0), (310, 350), (550, 330), (720, 600), (1111, 287)] {
+                let it = wHung(1958, 400, width, height, depth)
+                guard let c = plan.cabinet(it) else { none += 1; continue }
+                made += 1
+                let heavy = c.faults.contains { $0.en.hasPrefix("empty it weighs") }
+                if heavy != (c.kilos >= 70) { wrong.append("\(width)x\(height)x\(depth): \(c.kilos) kg, said \(heavy)") }
+                let bad = makingFaults(c, it).filter { !$0.contains("m sheet") && !$0.hasPrefix("empty it weighs") }
+                if !bad.isEmpty { wrong.append("\(width)x\(height)x\(depth): \(bad.prefix(2))") }
+                let back = boards(c, .back).first
+                if back?.lo.z != 16 || boards(c, .side).contains(where: { $0.lo.z != 0 }) { wrong.append("\(width): no room for its hangers") }
+            }
+        }
+    }
+    expect("boards: \(made) sizes in every look, none wrong, none without a box \(none) \(wrong.prefix(4))", wrong.isEmpty && none == 0 && made > 900, true)
+    let style = KCabinetStyle()
+    let one = KCabinet.plain(wHung(0, 1830, 908, 550), style: style)
+    expect("boards: 90.8 cm gets two doors of 45.1 by 54.7", bCut(one, "Puerta") == "2 of 54.7 x 45.1", true)
+    expect("boards: its sides reach the wall, its back stays 1.6 cm off it", bCut(one, "Costado") == "2 of 55 x 33" && bCut(one, "Respaldo") == "1 of 87.6 x 55", true)
+    expect("boards: a pair of hangers", one?.hardware.contains { $0.name.contains("SAH 130") && $0.count == 2 } == true, true)
+    let wide = KCabinet.plain(wHung(0, 1830, 1500, 550), style: style)
+    expect("boards: wider, it gets more doors and hinges", wide?.doors.count == 4 && (one?.doors.count, 2) == (2, 2), true)
+    expect("boards: a door too wide is said", plan.cabinet({ var i = wHung(0, 1830, 900, 500); i.build = KCabinetBuild(doors: 1); return i }())?.buildFaults.contains { $0.en.contains("use two") } == true, true)
+    for (w, h, d) in [(120.0, 500.0, 350.0), (600, 500, 180), (600, 150, 350)] {
+        let p = wRoom([wHung(100, 1500, w, h, d)])
+        expect("boards: \(Int(w)) x \(Int(h)) x \(Int(d)) is no box, and that is said", p.cabinet(p.items[0]) == nil && wWarns(p, "cannot be built as a cabinet"), true)
+    }
+}
+
+// Hanging it, and what the sheet still asks for.
+do {
+    var plan = wRoom([wFridge()])
+    if let over = plan.cabinetAbove(plan.items[0]) { plan.items.append(over) }
+    func care() -> String { plan.cabinet(plan.items[1])?.professional.map(\.es).joined(separator: "\n") ?? "" }
+    func settle() -> String { plan.beforeCutting.map(\.es).joined(separator: "\n") }
+    expect("hang: what the wall is has to be looked at", care().contains("FALTA REVISAR") && settle().contains("de qué es (concreto"), true)
+    let kilos = plan.cabinet(plan.items[1])?.kilos ?? 0
+    expect("hang: its weight and what that leaves \(kilos)", kilos > 15 && kilos < 30 && care().contains("35 kg según Hettich: el par, 70"), true)
+    for kind in KWallKind.allCases {
+        plan.wallKinds = [0: kind]
+        expect("hang: \(kind.rawValue) has its own fixing", care().contains(kind.fixing.es) && !care().contains("FALTA") && !settle().contains("de qué es"), true)
+    }
+    expect("hang: sizes by eye are on the sheet", settle().contains("Pieza 1, Cabinet above fridge: medidas puestas a ojo en la pantalla, sin confirmar: ancho 90.8, fondo 35, alto 55 cm"), true)
+    expect("hang: and where it goes", settle().contains("a 100 cm del extremo izquierdo de la pared 1 y a 183 cm del piso"), true)
+    expect("hang: pipes, the ceiling and the fridge's air too", settle().contains("buscar con detector") && settle().contains("Altura del techo") && settle().contains("El manual del GM28LIP pide más de 5 cm atrás"), true)
+    expect("hang: the measuring guide asks for them", plan.measureTasks.contains { $0.id == "sizes-\(plan.items[1].id)" && $0.parts.count == 3 && !$0.isDone }, true)
+    plan.items[1].confirmDrawn()
+    expect("hang: once confirmed they are not", !settle().contains("a ojo"), true)
+    expect("hang: and the guide has them ticked", plan.measureTasks.first { $0.id == "sizes-\(plan.items[1].id)" }?.isDone ?? true, true)
+    plan.services = [KService(kind: .outlet, wall: 0, offset: 1400, height: 2000)]
+    expect("hang: an outlet behind it is said", wWarns(plan, "outlet point on wall 1 is behind Cabinet above fridge"), true)
+    // Saved and read again.
+    let data = try? JSONEncoder().encode(plan), back = data.flatMap { try? JSONDecoder().decode(KitchenPlan.self, from: $0) }
+    expect("save: the wall and what was set by eye come back", back?.wallKinds == [0: .drywall] && back?.items == plan.items, true)
+    if let data, var old = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], var items = old["items"] as? [[String: Any]] {
+        old["wallKinds"] = nil
+        for i in items.indices { items[i]["drawn"] = nil; items[i]["drawnSpot"] = nil }
+        old["items"] = items
+        let older = (try? JSONSerialization.data(withJSONObject: old)).flatMap { try? JSONDecoder().decode(KitchenPlan.self, from: $0) }
+        expect("save: a room from before still loads", older?.items.count == 2 && older?.wallKinds == nil, true)
+    }
+}
+
+// Two hung cabinets that meet in a corner keep what was set by eye.
+do {
+    var a = wHung(3000, 1500, 1000, 700), b = KItem(kind: .wallCabinet, wall: 1, offset: 0)
+    b.mount = 1500; b.width = 800; b.height = 700
+    a.draw([.along]); b.draw([.along, .depth])
+    var plan = wRoom([a, b])
+    let did = plan.joinCorner(a.id), whole = plan.items.first
+    expect("corner: what was by eye stays by eye \(whole?.drawn ?? [])", did && whole?.drawn == [.along, .sideAlong, .sideDepth], true)
+    expect("corner: and goes back with its own part", whole.map { plan.splitCorner($0).map { $0.drawn ?? [] } } == [[.along], [.along, .depth]], true)
+}
+
+// G's own kitchen: one over the fridge, one beside it, sized by two fingers.
+if var plan = bKitchen(), let f = plan.items.firstIndex(where: { $0.kind == .fridge }), let w = plan.items[f].wall {
+    plan.items[f].gap = 50
+    let fridge = plan.items[f]
+    let over = plan.cabinetAbove(fridge), beside = plan.cabinetBeside(fridge, atLeft: true) ?? plan.cabinetBeside(fridge, atLeft: false)
+    expect("kitchen: one over the fridge, as wide as it", over?.width == 908 && over?.mount == 1830, true)
+    expect("kitchen: one beside it", beside != nil, true)
+    if let over, var side = beside {
+        plan.items += [over, side]
+        let wall = plan.wallLength(w), a = side.offset
+        side = plan.pinched(side, from: (kp(a + 100, 1800), kp(a + 500, 1800)), to: (kp(a - 100, 1800), kp(a + 500, 1800)), feel: wFree).item
+        expect("kitchen: two fingers open, and it grows to the side they go", side.width == 800 && abs(side.offset + side.width - a - 600) < 1e-6 && wall > 2000, true)
+        plan.items[plan.items.count - 1] = side
+        expect("kitchen: no error, and both can be built \(plan.issues().filter { $0.level == .error }.map(\.text))", plan.issues().filter { $0.level == .error && !$0.text.contains("needs a cabinet") }.isEmpty && plan.cabinet(side) != nil && plan.cabinet(over) != nil, true)
+    }
 }
 
 if failures > 0 {

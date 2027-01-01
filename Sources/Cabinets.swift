@@ -376,6 +376,8 @@ struct KCabinet: Equatable {
     var faults: [(es: String, en: String)] = []
     /// No kitchen cabinet: its drawings show every board, since some of it stands open.
     var isFurniture = false
+    /// On the wall, clear of the floor.
+    var hangs = false
     /// Whole width, height and depth, as x, y and z are. A corner cabinet: along its own wall, and of the part there.
     var size: SIMD3<Double>
     /// A corner cabinet's part along the other wall: how long and how deep.
@@ -702,7 +704,7 @@ extension KCabinet {
         let s = style.safe, t = s.board
         let w = it.width, d = it.depth, h = it.height
         let carries = it.kind.hasCounter && it.standsOnFloor
-        let kick = it.standsOnFloor ? s.kickHeight : 0, cover = carries ? s.worktop : 0
+        let kick = it.standsOnFloor && it.kind != .wallCabinet ? s.kickHeight : 0, cover = carries ? s.worktop : 0
         let W = KSize(.along, w), F = KSize(.depth, d), H = KSize(.height, h)
         let BH = H - cover - kick, y0 = kick, y1 = h - cover
         guard w.isFinite, d.isFinite, h.isFinite, w < 6000, h < 4000, d < 2000 else { return nil }
@@ -726,7 +728,9 @@ extension KCabinet {
         if blocked { front = .open }
         let deepFront = front == .open ? 0 : s.front + bumper
         // Nothing behind a sink but rails: the pipes come through there.
-        let back = sinks ? 0 : it.kind == .island ? s.front : s.back
+        // What hangs has its back set in between the sides: a hanger needs that room behind it.
+        let hung = it.kind == .wallCabinet, recess = hung ? KHanger.recess : 0
+        let back = sinks ? 0 : it.kind == .island ? s.front : recess + s.back
         let face = d, box = d - deepFront
         let SD = F - deepFront - back
         guard box - back >= 150 else { return nil }
@@ -737,7 +741,7 @@ extension KCabinet {
 
         // Sides, floor, back.
         for x in [0, w - t] {
-            b.put(.side, "Costado", along: (x, x + t), up: (y0, y1), out: (back, box), BH, SD, t, edges: banded)
+            b.put(.side, "Costado", along: (x, x + t), up: (y0, y1), out: (hung ? 0 : back, box), BH, hung ? F - deepFront : SD, t, edges: banded)
         }
         // Doors side by side, a divider after every two.
         let wanted = it.build?.doors.map { min(max($0, 1), 6) }
@@ -773,6 +777,9 @@ extension KCabinet {
         }
         if it.kind == .island {
             b.put(.back, "Respaldo a la vista", along: (0, w), up: (y0, y1), out: (0, back), W, BH, back, .front, edges: "4 cantos")
+        } else if hung {
+            b.put(.back, "Respaldo", along: (t, w - t), up: (y0, y1), out: (recess, back), W - 2 * t, BH, s.back, .back,
+                  note: "entre costados, metido \(tallerCm(recess)) cm por atrás, contra piso y techo; recortar sus dos esquinas de arriba para los colgadores, según su hoja")
         } else if !sinks {
             b.put(.back, "Respaldo", along: (0, w), up: (y0, y1), out: (0, back), W, BH, back, .back, note: "sobrepuesto por atrás")
         }
@@ -848,8 +855,16 @@ extension KCabinet {
         c.addHardware(full: hingeCount, half: halves, pins: pins)
         let feet = 2 * (Int((w / 900).rounded(.up)) + 1)
         if kick > 0 { c.stand(feet: feet) }
-        if it.kind == .wallCabinet { c.hardware.append(KHardware(name: "Colgador ajustable con su riel a la pared", count: 2 * bays.count)) }
-        if it.kind == .wallCabinet, w >= 900 || c.kilos > 25 { c.askAboutHanging() }
+        if hung {
+            let heavy = c.kilos >= 2 * KHanger.kilos
+            c.hardware.append(KHardware(name: "Colgador ajustable con su riel a la pared" + (heavy ? ": POR ELEGIR, para más de \(Int(c.kilos)) kg" : ", por ejemplo \(KHanger.name)"), count: 2,
+                                        note: heavy ? "más lo que se guarde" : "uno en cada costado, arriba; \(Int(KHanger.kilos)) kg cada uno según su fabricante"))
+            if heavy {
+                c.faults.append((es: "Vacío pesa \(Int(c.kilos.rounded())) kg, más de los \(Int(2 * KHanger.kilos)) kg de un par de colgadores \(KHanger.name) (\(Int(KHanger.kilos)) cada uno): hacerlo en dos muebles",
+                                 en: "empty it weighs \(Int(c.kilos.rounded())) kg, more than the \(Int(2 * KHanger.kilos)) kg of a pair of \(KHanger.name) hangers (\(Int(KHanger.kilos)) each); make it in two"))
+            }
+            c.askAboutHanging()
+        }
         if it.kind == .tall, h >= 750 { c.hardware.append(KHardware(name: "Escuadra antivuelco con su taquete", count: 2)) }
         if c.sharesDivision { c.notes.append(sharedNote) }
         if sinks { c.notes.append("Sin respaldo ni repisa: queda libre para las tinas, el céspol y las llaves de agua") }
@@ -871,7 +886,7 @@ extension KCabinet {
         guard let corner = it.corner else { return nil }
         let s = style.safe, t = s.board, back = s.back
         let carries = it.kind.hasCounter && it.standsOnFloor
-        let kick = it.standsOnFloor ? s.kickHeight : 0, cover = carries ? s.worktop : 0
+        let kick = it.standsOnFloor && it.kind != .wallCabinet ? s.kickHeight : 0, cover = carries ? s.worktop : 0
         // Of each part: how long from the corner, and how deep.
         let long = [KSize(.along, it.width), KSize(.sideAlong, corner.length)]
         let deep = [KSize(.depth, it.depth), KSize(.sideDepth, corner.depth)]
@@ -1624,8 +1639,8 @@ extension KCabinet {
         if size.y - top > 1 {
             d.shapes.append(.init(points: [P2(0, top), P2(deep + style.overhang, top), P2(deep + style.overhang, size.y), P2(0, size.y)], look: .worktop))
         }
-        d.shapes.append(.init(points: [P2(0, 0), P2(0, size.y + 40)], closed: false, look: .wall))
-        d.shapes.append(.init(points: [P2(-20, 0), P2(deep + 60, 0)], closed: false, look: .wall))
+        d.shapes.append(.init(points: [P2(0, hangs ? -40 : 0), P2(0, size.y + 40)], closed: false, look: .wall))
+        if !hangs { d.shapes.append(.init(points: [P2(-20, 0), P2(deep + 60, 0)], closed: false, look: .wall)) }
         let F = own(arm == 0 ? .depth : .sideDepth, deep)
         d.dims.append(.init(a: P2(0, 0), b: P2(deep, 0), text: F.0, known: F.1, off: 1))
         if size.y - top > 1 {
@@ -1731,6 +1746,14 @@ extension KitchenPlan {
     /// The cabinet as it is built where it stands: its doors hang so that they open. nil for what no workshop
     /// builds, and for sizes or a corner that leave nothing to build.
     func cabinet(_ it: KItem) -> KCabinet? {
+        guard var made = boxed(it) else { return nil }
+        if it.kind == .wallCabinet, it.corner != nil { made.askAboutHanging() }
+        made.hangs = it.kind == .wallCabinet
+        made.professional += hanging(it, made)
+        return made
+    }
+
+    private func boxed(_ it: KItem) -> KCabinet? {
         guard isBuilt(it) else { return nil }
         let style = cabinetStyle(for: it)
         if it.kind.isFurniture { return KCabinet.furniture(it, style: style) }
@@ -1867,7 +1890,7 @@ extension KitchenPlan {
         var out: [Gap] = []
         for w in 0..<wallCount {
             let row = items.compactMap { it -> (KItem, KSpan)? in
-                guard isBuilt(it), !it.kind.isFurniture, it.standsOnFloor, let span = stretch(of: it, on: w) else { return nil }
+                guard isBuilt(it), !it.kind.isFurniture, it.standsOnFloor, it.kind != .wallCabinet, let span = stretch(of: it, on: w) else { return nil }
                 return (it, span)
             }.sorted { $0.1.a < $1.1.a }
             for (a, b) in zip(row, row.dropFirst()) where b.1.a - a.1.b > 5 && b.1.a - a.1.b <= Self.widestFiller {
@@ -1892,12 +1915,18 @@ extension KitchenPlan {
         let usual = it.kind.defaults, given = it.given ?? [], missing = it.missingSizes
         var out: [KCornerSize] = []
         func check(_ which: KCornerSize, _ mm: Double, _ start: Double) {
-            if abs(mm - start) < 0.5, !given.contains(which), !missing.contains(which) { out.append(which) }
+            if abs(mm - start) < 0.5, !given.contains(which), !missing.contains(which), !it.drawnSizes.contains(which) { out.append(which) }
         }
         check(.depth, it.depth, usual.depth)
         if let corner = it.corner { check(.sideDepth, corner.depth, usual.depth) }
         check(.height, it.height, usual.height)
         return out
+    }
+
+    /// Every size of it that is a number but that nobody has typed or confirmed: the usual ones, and the ones set by finger.
+    func openSizes(_ it: KItem) -> [KCornerSize] {
+        let usual = usualSizes(it), drawn = it.drawnSizes
+        return KCornerSize.allCases.filter { usual.contains($0) || drawn.contains($0) }
     }
 
     /// Colours and materials nobody has chosen, and the ones the app proposed and nobody has confirmed.
@@ -1977,6 +2006,8 @@ extension KitchenPlan {
             } else if usual.contains(.height) { heights.append("\(it.title) \(tallerCm(it.height)) cm") }
         }
         out += partsToMeasure
+        for it in made { out += drawnToSettle(it) }
+        out += hangingToSettle
         if !depths.isEmpty { out.append(BeforeCutting(es: "Fondo, valor usual sin confirmar: \(depths.joined(separator: ", "))", en: "Depth, a usual size nobody has confirmed: \(depths.joined(separator: ", ")).")) }
         if !heights.isEmpty { out.append(BeforeCutting(es: "Alto con cubierta, valor usual sin confirmar: \(heights.joined(separator: ", "))", en: "Height with the worktop, a usual size nobody has confirmed: \(heights.joined(separator: ", ")).")) }
         for gap in gaps {
@@ -2328,7 +2359,7 @@ extension KitchenPlan {
             : ["Bisagras: POR ELEGIR. Las usuales de cazoleta (barreno de 13 mm de fondo) son para puertas de 1.6 a 2.4 cm, y estas son de \(tallerCm(s.front)) cm. Elegir una para este grueso y barrenar según su propia hoja"]
         let box: [String] = ["Caja: \(f.boxMaterial.value == .melamine ? "melamina" : f.boxMaterial.value.nombre.lowercased()) de \(tallerCm(s.board)) cm" + (f.boxMaterial.value == .melamine ? " (tablero MDP; en cocina conviene el resistente a la humedad)" : "") + ". Repisas de más de 80 cm de claro: 2.5 cm",
                 "Puertas y frentes: \(f.frontMaterial.value.nombre) de \(tallerCm(s.front)) cm, \(f.door.value.nombre), sobrepuestos a la caja, con \(tallerCm(s.gap)) cm entre puertas" + (f.door.value.hasFrame ? ". Marco de \(tallerCm(KDoorStyle.rail)) cm, tablero en ranura de \(tallerCm(KDoorStyle.groove + 1)) cm de fondo; los frentes de menos de 18 cm van de una pieza" : ""),
-                "Respaldo: MDF de \(tallerCm(s.back)) cm sobrepuesto por atrás",
+                "Respaldo: MDF de \(tallerCm(s.back)) cm sobrepuesto por atrás; en gabinetes de pared rectos va entre los costados, metido \(tallerCm(KHanger.recess)) cm, para dejar lugar a los colgadores",
                 "Zoclo de \(tallerCm(s.kickHeight)) cm de alto, remetido \(tallerCm(s.kickRecess)) cm, sobre patas niveladoras",
                 "Cubierta de \(tallerCm(s.worktop)) cm de grueso que vuela \(tallerCm(s.overhang)) cm; " + (f.top.value?.nombre.lowercased() ?? "material por definir")]
         let rest: [String] = [handles,
