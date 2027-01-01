@@ -2905,6 +2905,9 @@ do {
     let care = plan.cabinet(plan.items[0])?.professional.map(\.es).joined() ?? "", all = plan.beforeCutting.map(\.es).joined()
     expect("corner: no hanger that does not fit", care.contains("cómo se cuelga esta pieza en L") && care.contains("kg vacío") && !care.contains("SAH"), true)
     expect("corner: both walls", care.contains("Pared 1:") && care.contains("Pared 2:") && all.contains("Pared 1: de qué es") && all.contains("Pared 2: de qué es"), true)
+    plan.items[0].drawSpot([.up])
+    expect("corner: a height set by eye is still asked for", plan.beforeCutting.contains { $0.es.contains("altura puesta a ojo en la pantalla: a 150 cm del piso") }, true)
+    expect("sheet: the usual values say where the back goes in a wall cabinet", plan.cabinetDefaults.contains { $0.contains("sobrepuesto por atrás; en gabinetes de pared rectos va entre los costados, metido 1.6 cm") }, true)
     // Round the corner.
     var round = KItem(kind: .wallCabinet, wall: 1, offset: 0); round.width = 800
     plan = wRoom([round, wHung(0, 1450, 3000, 700)])
@@ -2927,7 +2930,15 @@ do {
     expect("air: another LG gets only the general advice", other.air?.ownManual == false && other.air?.behind == 50, true)
     expect("air: nothing else has any", wHung(0, 0, 1, 1).air == nil, true)
     expect("air: tight against the wall, it says what the manual asks", wWarns(wRoom([wFridge(gap: 0)]), "Its manual asks for more than 5 cm behind it"), true)
-    expect("air: 5 cm behind is enough", wWarns(wRoom([fridge]), "behind it"), false)
+    expect("air: its manual says more than 5 cm, so 5 is not enough", wWarns(wRoom([wFridge(gap: 50)]), "is drawn 5 cm from the wall. Its manual asks for more than 5 cm behind it"), true)
+    expect("air: 5.5 cm behind is", wWarns(wRoom([wFridge(gap: 55)]), "behind it"), false)
+    expect("air: for another LG 5 cm is enough, and 4 is not", { var o = other; o.gap = 50; let fine = !wWarns(wRoom([o]), "behind it"); o.gap = 40; return fine && wWarns(wRoom([o]), "LG recommends 5 cm behind it") }(), true)
+    // A cabinet on the next wall, whose front comes near the fridge's side.
+    var round = KItem(kind: .wallCabinet, wall: 3, offset: 2200); round.width = 800; round.depth = 350; round.mount = 1400; round.height = 700
+    expect("air: a cabinet on the next wall counts too", wWarns(wRoom([wFridge(at: 380), round]), "3 cm between LG GM28LIP and Wall cabinet"), true)
+    expect("air: not where it is far enough", wWarns(wRoom([wFridge(at: 410), round]), "between LG GM28LIP and Wall cabinet"), false)
+    round.offset = 1100
+    expect("air: nor where it hangs in front of the fridge's own depth", wWarns(wRoom([wFridge(at: 380), round]), "between LG GM28LIP and Wall cabinet"), false)
     expect("air: 3.8 cm above is too little", wWarns(wRoom([fridge, wHung(1000, 1810, 908, 500)]), "3.8 cm above LG GM28LIP. LG recommends 5 cm"), true)
     expect("air: 5 cm above is enough", wWarns(wRoom([fridge, wHung(1000, 1822, 908, 500)]), "of air above"), false)
     expect("air: 2 cm beside is too little", wWarns(wRoom([fridge, wHung(380, 1400, 600, 700)]), "2 cm between LG GM28LIP and Wall cabinet"), true)

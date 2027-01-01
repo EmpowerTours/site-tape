@@ -2359,7 +2359,7 @@ extension KitchenPlan {
             : ["Bisagras: POR ELEGIR. Las usuales de cazoleta (barreno de 13 mm de fondo) son para puertas de 1.6 a 2.4 cm, y estas son de \(tallerCm(s.front)) cm. Elegir una para este grueso y barrenar según su propia hoja"]
         let box: [String] = ["Caja: \(f.boxMaterial.value == .melamine ? "melamina" : f.boxMaterial.value.nombre.lowercased()) de \(tallerCm(s.board)) cm" + (f.boxMaterial.value == .melamine ? " (tablero MDP; en cocina conviene el resistente a la humedad)" : "") + ". Repisas de más de 80 cm de claro: 2.5 cm",
                 "Puertas y frentes: \(f.frontMaterial.value.nombre) de \(tallerCm(s.front)) cm, \(f.door.value.nombre), sobrepuestos a la caja, con \(tallerCm(s.gap)) cm entre puertas" + (f.door.value.hasFrame ? ". Marco de \(tallerCm(KDoorStyle.rail)) cm, tablero en ranura de \(tallerCm(KDoorStyle.groove + 1)) cm de fondo; los frentes de menos de 18 cm van de una pieza" : ""),
-                "Respaldo: MDF de \(tallerCm(s.back)) cm sobrepuesto por atrás",
+                "Respaldo: MDF de \(tallerCm(s.back)) cm sobrepuesto por atrás; en gabinetes de pared rectos va entre los costados, metido \(tallerCm(KHanger.recess)) cm, para dejar lugar a los colgadores",
                 "Zoclo de \(tallerCm(s.kickHeight)) cm de alto, remetido \(tallerCm(s.kickRecess)) cm, sobre patas niveladoras",
                 "Cubierta de \(tallerCm(s.worktop)) cm de grueso que vuela \(tallerCm(s.overhang)) cm; " + (f.top.value?.nombre.lowercased() ?? "material por definir")]
         let rest: [String] = [handles,

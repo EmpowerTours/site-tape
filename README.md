@@ -70,8 +70,8 @@ Wall cabinets by finger (`Sources/WallCabinets.swift` for the rules, `Sources/St
 cabinet offers the place over a fridge, beside it, or anywhere on a wall. In the wall view, and in the 3D view after "Move and
 stretch" (which holds the view still), one finger carries the cabinet along, up and down its wall, a handle moves one edge, and two
 fingers stretch width and height, or depth. The sizes show while the finger moves, in cm or inches; tapping one types it exactly.
-Edges catch on neighbours, the ceiling and the fridge's air, and the magnet turns that off. Any size is allowed: what
-overlaps, is cut off or cannot be built is said and nothing is changed for it. Undo and redo cover every change to the room.
+Edges catch on neighbours, the ceiling and the fridge's air, and the magnet turns that off. Any size and place is allowed and
+stays as the person left it: what overlaps, is too tall for the room or cannot be built is said in plain words, never refused. Undo and redo cover every change to the room.
 Sizes and places set by eye print on the sheet as unconfirmed until they are typed or confirmed. A fridge's air is its maker's
 (`KItem.air`), drawn dashed. A hung cabinet keeps its back 16 mm in for a pair of hangers, and the sheet gives its weight, what
 the pair carries, and the fixing for the kind of wall (`KWallKind`), which is asked for until somebody has said it.

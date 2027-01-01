@@ -584,6 +584,8 @@ private struct KitchenEditorBody: View {
 
     private func step(back: Bool) {
         guard let other = back ? history.popLast() : undone.popLast() else { return }
+        // A finger still on a cabinet must not put it back when it lifts.
+        letGo()
         if back { undone.append(plan) } else { history.append(plan) }
         guard other != plan else { return }
         stepping = true

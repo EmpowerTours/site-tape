@@ -503,19 +503,23 @@ struct HangingSection: View {
     let item: KItem
 
     var body: some View {
-        if let w = item.wall, let cabinet = plan.cabinet(item) {
+        let walls = plan.wallsBehind(item)
+        if !walls.isEmpty, let cabinet = plan.cabinet(item) {
             Section {
-                Picker("Wall \(w + 1) is", selection: Binding(get: { plan.wallKind(w) }, set: { new in
-                    var all = plan.wallKinds ?? [:]
-                    all[w] = new
-                    plan.wallKinds = all.isEmpty ? nil : all
-                })) {
-                    Text("Not checked yet").tag(KWallKind?.none)
-                    ForEach(KWallKind.allCases) { Text($0.label).tag(Optional($0)) }
+                // Two for one that turns a corner.
+                ForEach(walls, id: \.self) { w in
+                    Picker("Wall \(w + 1) is", selection: Binding(get: { plan.wallKind(w) }, set: { new in
+                        var all = plan.wallKinds ?? [:]
+                        all[w] = new
+                        plan.wallKinds = all.isEmpty ? nil : all
+                    })) {
+                        Text("Not checked yet").tag(KWallKind?.none)
+                        ForEach(KWallKind.allCases) { Text($0.label).tag(Optional($0)) }
+                    }
                 }
                 ForEach(Array(cabinet.professional.enumerated()), id: \.offset) { _, p in Text(p.en).font(.footnote) }
                 if let url = URL(string: KHanger.url) { Link("\(KHanger.name), the maker's page", destination: url).font(.footnote) }
-                if plan.wallKind(w) == .drywall, let url = URL(string: KHanger.drywallURL) { Link("Home Depot: hanging wall cabinets on studs", destination: url).font(.footnote) }
+                if walls.contains(where: { plan.wallKind($0) == .drywall }), let url = URL(string: KHanger.drywallURL) { Link("Home Depot: hanging wall cabinets on studs", destination: url).font(.footnote) }
             } header: {
                 Text("Hanging it")
             } footer: {

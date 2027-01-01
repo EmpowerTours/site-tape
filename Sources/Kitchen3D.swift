@@ -655,13 +655,14 @@ struct Room3DView: UIViewRepresentable {
     private func update(_ view: SCNView, _ c: Coordinator) {
         c.onTap = onTap
         let item = hold.flatMap { h in plan.items.first { $0.id == h.item } }
-        let was = c.holding
+        let was = c.holding, before = c.seenFrom
         c.holding = item != nil
         if c.holding != was || (c.holding && item?.wall != c.facing) { face(item, view, c) }
         // What is held shows its own colours: the lines round it say that it is picked.
         let picked = c.holding ? nil : selected
-        let same = c.holding == was && c.picked == picked && c.opened == opened
-        if same, let hold, hold.live, let before = c.shown, Self.onlyDiffers(hold.item, before, plan) {
+        // Seen from somewhere else, other walls are in the way.
+        let same = c.holding == was && c.seenFrom == before && c.picked == picked && c.opened == opened
+        if same, let hold, hold.live, let shown = c.shown, Self.onlyDiffers(hold.item, shown, plan) {
             Self.replace(hold.item, in: c, plan)
         } else if !same || c.shown != plan || (c.partly && hold?.live != true) {
             Self.rebuild(c, plan, picked, opened: opened)
@@ -952,27 +953,30 @@ struct Room3DView: UIViewRepresentable {
     /// The same room with one item changed, as while a finger moves it: only that item is drawn again.
     fileprivate static func replace(_ id: UUID, in c: Coordinator, _ plan: KitchenPlan) {
         guard let it = plan.items.first(where: { $0.id == id }) else { return }
-        for node in c.world.childNodes where node.name == id.uuidString { node.removeFromParentNode() }
+        for node in c.world.childNodes where node.name == id.uuidString || node.name == airName(id) { node.removeFromParentNode() }
         let top = plan.roomFinishing.topTint.map(ProductShapes.surface) ?? material(UIColor(white: 0.93, alpha: 1))
         add(it, to: c, plan, c.picked, solid: false, opened: c.opened, top: top)
+        if c.holding { addAir(it, to: c, plan) }
         c.shown = plan
         c.partly = true
     }
 
+    /// Not an item's own name, so a tap goes through the air to what is behind it.
+    private static func airName(_ id: UUID) -> String { "air " + id.uuidString }
+
     /// The air a fridge needs over it and beside it, as a pale blue space.
-    private static func addAir(to c: Coordinator, _ plan: KitchenPlan) {
+    private static func addAir(_ it: KItem, to c: Coordinator, _ plan: KitchenPlan) {
+        guard let air = it.air, let w = it.wall, w >= 0, w < plan.wallCount else { return }
         let blue = material(UIColor(red: 0.35, green: 0.70, blue: 1, alpha: 1), alpha: 0.28)
-        for it in plan.items {
-            guard let air = it.air, let w = it.wall, w >= 0, w < plan.wallCount else { continue }
-            let f = plan.frame(w), deep = it.gap + it.depth
-            if let up = air.above {
-                c.world.addChildNode(slab(start: f.point(it.offset, 0), axis: f.axis, normal: f.normal, along: it.width, thick: deep, up: up, out: 0, bottom: it.top, blue))
-            }
-            if let side = air.beside {
-                for a in [it.offset - side, it.offset + it.width] {
-                    c.world.addChildNode(slab(start: f.point(a, 0), axis: f.axis, normal: f.normal, along: side, thick: deep, up: it.height, out: 0, bottom: it.mount, blue))
-                }
-            }
+        let f = plan.frame(w), deep = it.gap + it.depth
+        func space(_ a: Double, _ along: Double, _ up: Double, _ bottom: Double) {
+            let node = slab(start: f.point(a, 0), axis: f.axis, normal: f.normal, along: along, thick: deep, up: up, out: 0, bottom: bottom, blue)
+            node.name = airName(it.id)
+            c.world.addChildNode(node)
+        }
+        if let up = air.above { space(it.offset, it.width, up, it.top) }
+        if let side = air.beside {
+            for a in [it.offset - side, it.offset + it.width] { space(a, side, it.height, it.mount) }
         }
     }
 
@@ -1083,7 +1087,7 @@ struct Room3DView: UIViewRepresentable {
             if c.holding, let eye = c.seenFrom, let w = it.wall, w >= 0, w < plan.wallCount, plan.frame(w).out(eye) < 50 { continue }
             add(it, to: c, plan, selected, solid: solid, opened: opened, top: top)
         }
-        if c.holding { addAir(to: c, plan) }
+        if c.holding { for it in plan.items { addAir(it, to: c, plan) } }
         // A narrow gap between two cabinets: the worktop runs over it, and a strip closes it.
         if !solid {
             let s = plan.cabinetStyle.safe, wood = plan.roomFinishing.frontTint.map(ProductShapes.surface) ?? material(UIColor(red: 0.83, green: 0.70, blue: 0.50, alpha: 1))

@@ -506,17 +506,34 @@ extension KItem {
 }
 
 extension KitchenPlan {
+    /// What something on another wall, or standing free, takes up along this wall, between two distances from it.
+    private func reach(of it: KItem, along w: Int, from near: Double, to far: Double) -> KSpan? {
+        let f = frame(w)
+        var all: [Double] = []
+        for ring in parts(of: it) {
+            let pts = ring.map { P2(f.along($0), f.out($0)) }
+            for (i, a) in pts.enumerated() {
+                let b = pts[(i + 1) % pts.count]
+                if a.y > near + 1, a.y < far - 1 { all.append(a.x) }
+                for line in [near + 1, far - 1] where (a.y - line) * (b.y - line) < 0 { all.append(a.x + (b.x - a.x) * (line - a.y) / (b.y - a.y)) }
+            }
+        }
+        guard let lo = all.min(), let hi = all.max() else { return nil }
+        return KSpan(a: lo, b: hi)
+    }
+
     /// Cabinets and walls nearer a fridge than its maker asks, and pipes or outlets behind what hangs.
     var airProblems: [(text: String, items: [UUID])] {
         var out: [(text: String, items: [UUID])] = []
         for fridge in items {
             guard let air = fridge.air, let w = fridge.wall, w >= 0, w < wallCount else { continue }
             let span = KSpan(a: fridge.offset, b: fridge.offset + fridge.width)
-            if let need = air.behind, fridge.gap < need - 0.05 {
-                out.append(("\(fridge.title) is drawn \(fridge.gap < 0.5 ? "tight against the wall" : cmText(fridge.gap) + " from the wall"). \(air.ownManual ? "Its manual asks for more than" : "LG recommends") \(cmText(need)) behind it, so it will stand that much further out. Set its Gap behind.", [fridge.id]))
+            // A manual that says "more than" is not met by exactly that.
+            if let need = air.behind, air.ownManual ? fridge.gap < need + 0.05 : fridge.gap < need - 0.05 {
+                out.append(("\(fridge.title) is drawn \(fridge.gap < 0.5 ? "tight against the wall" : cmText(fridge.gap) + " from the wall"). \(air.ownManual ? "Its manual asks for more than" : "LG recommends") \(cmText(need)) behind it, so it will stand further out than drawn. Set its Gap behind.", [fridge.id]))
             }
             for other in items where other.id != fridge.id {
-                guard let s = stretch(of: other, on: w) else { continue }
+                guard let s = stretch(of: other, on: w) ?? reach(of: other, along: w, from: fridge.gap, to: fridge.gap + fridge.depth) else { continue }
                 if other.mount >= fridge.top - 1 {
                     guard s.a < span.b - 5, span.a < s.b - 5 else { continue }
                     let room = other.mount - fridge.top
@@ -606,7 +623,7 @@ extension KitchenPlan {
     func wallKind(_ w: Int) -> KWallKind? { wallKinds?[w] }
 
     /// The walls a cabinet hangs on: two for one that turns a corner.
-    private func wallsBehind(_ it: KItem) -> [Int] {
+    func wallsBehind(_ it: KItem) -> [Int] {
         guard let w = it.wall, w >= 0, w < wallCount else { return [] }
         return [w] + (cornerSide(it).map { [$0.wall] } ?? [])
     }
@@ -665,6 +682,10 @@ extension KitchenPlan {
             let up = it.mount > 0.5
             out.append(BeforeCutting(es: "\(name.es): lugar puesto a ojo en la pantalla: a \(tallerCm(it.offset)) cm del extremo izquierdo de la pared \(w + 1)" + (up ? " y a \(tallerCm(it.mount)) cm del piso. Marcarlo en la pared antes de barrenar" : ""),
                                      en: "\(name.en), was placed by eye: \(cmText(it.offset)) from the left end of wall \(w + 1)" + (up ? ", \(cmText(it.mount)) above the floor. Mark it on the wall before drilling." : ".")))
+        } else if it.corner != nil, it.drawnSpot?.contains(.up) == true {
+            // The corner says where along its walls it is. How high it hangs is still by eye.
+            out.append(BeforeCutting(es: "\(name.es): altura puesta a ojo en la pantalla: a \(tallerCm(it.mount)) cm del piso. Marcarla en la pared antes de barrenar",
+                                     en: "\(name.en), was hung by eye: \(cmText(it.mount)) above the floor. Mark it on the wall before drilling."))
         }
         return out
     }
