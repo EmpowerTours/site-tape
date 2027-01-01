@@ -2,6 +2,15 @@ set -x
 O="$RUNNER_TEMP/out"; mkdir -p "$O"
 cat tmpshots/Room3DShot.swift.txt >> Sources/Kitchen3D.swift
 cp tmpshots/Harness.swift.txt Sources/Harness.swift
+cat >> Sources/KitchenViews.swift <<'X'
+struct TmpFitting: View {
+    @State var plan: KitchenPlan
+    var body: some View { Form { ForEach(plan.items.indices.filter { plan.items[$0].kind.isCabinetry }, id: \.self) { i in FittingSection(plan: plan, item: $plan.items[i]) } } }
+}
+X
+cat >> Sources/Workshop.swift <<'X'
+extension WorkshopScreen { var tmpStandards: some View { Form { standards } } }
+X
 sed -i '' 's/ContentView(store: store)/ShotRoot()/' Sources/SiteTapeApp.swift
 sed -i '' 's/@State private var tab = Tab.plan/@State private var tab = Tab(rawValue: Shots.env["TAB"] ?? "Plan") ?? .plan/; s/@State private var selection: KSelection?$/@State private var selection: KSelection? = Shots.pick/; s/@State private var editing: KSelection?$/@State private var editing: KSelection? = Shots.edit/; s/@State private var wall = 0/@State private var wall = 1/; s/@State private var opened = false/@State private var opened = Shots.env["OPEN"] != nil/' Sources/KitchenViews.swift
 sed -i '' '/UIRequiredDeviceCapabilities/d' project.yml
@@ -19,13 +28,6 @@ for i in $(seq 1 90); do [ -f "$D/done" ] && break; sleep 2; done
 cp "$D"/*.png "$D/log.txt" "$D/sheet.pdf" "$O/"
 shot() { n=$1; shift; xcrun simctl terminate "$ID" $B; env "$@" xcrun simctl launch "$ID" $B; sleep 7; xcrun simctl io "$ID" screenshot --type=jpeg "$O/screen-$n.jpg"; }
 shot 3d SIMCTL_CHILD_SHOT=e SIMCTL_CHILD_TAB=3D SIMCTL_CHILD_PICK=sink
-shot 3dopen SIMCTL_CHILD_SHOT=e SIMCTL_CHILD_TAB=3D SIMCTL_CHILD_PICK=corner SIMCTL_CHILD_OPEN=1
-shot checks SIMCTL_CHILD_SHOT=e SIMCTL_CHILD_TAB=Checks SIMCTL_CHILD_PLAN=saved
-shot wall SIMCTL_CHILD_SHOT=e SIMCTL_CHILD_TAB=Wall SIMCTL_CHILD_PICK=sink
-shot edit SIMCTL_CHILD_SHOT=e SIMCTL_CHILD_EDIT=sink SIMCTL_CHILD_PLAN=saved
-shot editcorner SIMCTL_CHILD_SHOT=e SIMCTL_CHILD_EDIT=corner
-shot workshop SIMCTL_CHILD_SHOT=workshop
-shot editlow SIMCTL_CHILD_SHOT=e SIMCTL_CHILD_EDIT=base SIMCTL_CHILD_LOW=low
-shot workshopmid SIMCTL_CHILD_SHOT=workshop SIMCTL_CHILD_LOW=mid
-cat "$D"/same-*.txt > "$O/same.txt"
+shot fitting SIMCTL_CHILD_SHOT=fitting
+shot standards SIMCTL_CHILD_SHOT=standards
 rm "$O/build.txt"

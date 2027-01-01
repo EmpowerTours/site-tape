@@ -98,6 +98,8 @@ struct ShotRoot: View {
         Group {
             switch Shots.env["SHOT"] ?? "none" {
             case "pictures": Text("Drawing").task { await Shots.pictures() }
+            case "fitting": TmpFitting(plan: plan)
+            case "standards": WorkshopScreen(plan: $plan).tmpStandards
             case "workshop": WorkshopScreen(plan: $plan)
             default:
                 NavigationStack {
