@@ -372,6 +372,11 @@ enum WorkshopSheet {
         return took.height
     }
 
+    /// How high a paragraph will be, to start a new page before it and not through it.
+    private static func high(_ text: String, width: CGFloat, size: CGFloat) -> CGFloat {
+        (text as NSString).boundingRect(with: CGSize(width: width, height: 1000), options: [.usesLineFragmentOrigin], attributes: [.font: UIFont.systemFont(ofSize: size)], context: nil).height
+    }
+
     /// A small label on white, along a line that may stand upright.
     private static func label(_ text: String, at p: CGPoint, upright: Bool, size: CGFloat, colour: UIColor, _ g: CGContext) {
         let attributes: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: size, weight: colour == .red ? .semibold : .regular), .foregroundColor: colour]
@@ -533,11 +538,11 @@ enum WorkshopSheet {
         // A corner cabinet's own sizes are on its drawings and in the list at the end.
         let said = (cabinet.isCorner ? [] : piece.notes) + cabinet.notes
         if !said.isEmpty {
-            need(28)
+            need(18 + high("• " + (said.first ?? ""), width: page.width - 80, size: 8.5))
             write("Notas", at: CGPoint(x: 40, y: y + 4), size: 10, bold: true)
             y += 18
             for note in said {
-                need(12)
+                need(high("• " + note, width: page.width - 80, size: 8.5))
                 y += paragraph("• " + note, at: CGPoint(x: 40, y: y), width: page.width - 80, size: 8.5) + 2
             }
         }
@@ -585,7 +590,7 @@ enum WorkshopSheet {
         heading("Antes de cortar", "Lo que falta medir o confirmar en obra, y los valores usuales con que está dibujado este plano", plan: plan)
         var y: CGFloat = 78
         func row(_ text: String) {
-            if y > page.height - 60 {
+            if y + high(text, width: page.width - 80, size: 9.5) > page.height - 40 {
                 ctx.beginPage()
                 heading("Antes de cortar (sigue)", "", plan: plan)
                 y = 78
@@ -735,11 +740,11 @@ struct WorkshopScreen: View {
             NumberField(label: "Height with the worktop", value: $floorHeight)
             NumberField(label: "Depth", value: $floorDepth)
             Button("Use these for every floor cabinet") { plan.setFloorCabinets(height: floorHeight, depth: floorDepth) }
-                .disabled(floorHeight < 500 || floorHeight > 1300 || floorDepth < 300 || floorDepth > 1000)
+                .disabled(!plan.hasFloorCabinets || floorHeight < 500 || floorHeight > 1300 || floorDepth < 300 || floorDepth > 1000)
         } header: {
             Text("One height and depth for the floor cabinets")
         } footer: {
-            Text("So their fronts and the worktop line up. It counts as your measurement, also on a corner cabinet.")
+            Text("So their fronts and the worktop line up. It counts as your measurement, also on a corner cabinet. An island takes the height and keeps its own depth.")
         }
         .onAppear {
             guard floorHeight == 0, let one = plan.items.first(where: { $0.kind.hasCounter && $0.standsOnFloor && $0.product == nil }) else { return }
@@ -754,6 +759,7 @@ struct WorkshopScreen: View {
             NumberField(label: "Toe kick set back", value: style(\.kickRecess))
             NumberField(label: "Worktop thickness", value: style(\.worktop))
             NumberField(label: "Worktop past the doors", value: style(\.overhang))
+            ForEach(plan.cabinetStyle.limited, id: \.self) { Text($0).font(.footnote).foregroundStyle(.red) }
             Picker("Handles", selection: Binding(get: { plan.cabinetStyle.handle }, set: { new in
                 var s = plan.cabinetStyle
                 s.handle = new

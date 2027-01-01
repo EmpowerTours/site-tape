@@ -66,6 +66,18 @@ struct KCabinetStyle: Codable, Equatable {
         return s
     }
 
+    /// What was typed past what a cabinet can be built with, and the value the drawings and the cut list use instead.
+    var limited: [String] {
+        let s = safe
+        let all: [(String, KeyPath<KCabinetStyle, Double>)] = [("Box board", \.board), ("Door board", \.front), ("Back board", \.back), ("Toe kick height", \.kickHeight),
+                                                               ("Toe kick set back", \.kickRecess), ("Worktop thickness", \.worktop), ("Worktop past the doors", \.overhang), ("Between doors", \.gap)]
+        return all.compactMap { name, at in
+            let typed = self[keyPath: at], used = s[keyPath: at]
+            guard abs(typed - used) > 0.01 else { return nil }
+            return "\(name): the sheet uses \(cmText(used)), not \(cmText(typed)). That is the \(typed > used ? "most" : "least") it can be."
+        }
+    }
+
     /// Between the box and the back of the doors: the hinge and the bumpers.
     static let bumper = 2.0
     static let rail = 100.0
@@ -484,6 +496,12 @@ extension KCabinet {
     }
 
     private static let banded = "4 cantos"
+    private static let noDrawersNote = "Sin cajones: no cabe una corredera en este fondo o ancho, así que lleva puertas"
+
+    /// Whether a drawer fits: a slide in the depth of the box, and a box between its two slides.
+    private static func drawerFits(deep: Double, clear: Double, board: Double) -> Bool {
+        deep - 10 >= (KCabinetStyle.slideLengths.last ?? 0) && clear - KCabinetStyle.slides > 4 * board
+    }
 
     // MARK: along one wall
 
@@ -520,6 +538,9 @@ extension KCabinet {
         let face = d, box = d - deepFront
         let SD = F - deepFront - back
         guard box - back >= 150 else { return nil }
+        // Drawers that no slide fits would leave a front with nothing behind it: it gets doors instead, and says so.
+        var noDrawers = false
+        if front == .drawers || front == .drawerDoor, !drawerFits(deep: box - back, clear: w - 2 * t, board: t) { front = .doors; noDrawers = true }
 
         // Sides, floor, back.
         for x in [0, w - t] {
@@ -540,6 +561,7 @@ extension KCabinet {
             start = end + t
             k = to
         }
+        if front == .drawerDoor, bays.contains(where: { !drawerFits(deep: box - back, clear: $0.b - $0.a, board: t) }) { front = .doors; noDrawers = true }
         let deepTop = box - back < 2 * rail + 60
         b.put(.floor, "Piso", along: (t, w - t), up: (y0, y0 + t), out: (back, box), W - 2 * t, SD, t, edges: banded)
         if closedTop || (deepTop && !onEdge) {
@@ -631,6 +653,7 @@ extension KCabinet {
             b.put(.kick, "Zoclo", along: (0, w), up: (0, kick), out: (face - s.kickRecess - t, face - s.kickRecess), W, KSize(kick), t, edges: "1 largo", note: "con clips a las patas")
         }
         c.panels = b.panels
+        if noDrawers { c.notes.append(noDrawersNote) }
 
         if hingeCount > 0 { c.hardware.append(KHardware(name: fullHinge, count: hingeCount)) }
         if halves > 0 { c.hardware.append(KHardware(name: halfHinge, count: halves)) }
@@ -668,7 +691,9 @@ extension KCabinet {
         let deep = [KSize(.depth, it.depth), KSize(.sideDepth, corner.depth)]
         let H = KSize(.height, it.height), BH = H - cover - kick
         let y0 = kick, y1 = it.height - cover
-        let D = s.front + bumper
+        // Open, with no doors, the box comes as far as the doors would.
+        let isOpen = it.build?.front == .open
+        let D = isOpen ? 0 : s.front + bumper
         guard min(it.depth, corner.depth) - D - back >= 200, y1 - y0 >= 200, max(it.width, corner.length) < 6000, it.height < 4000 else { return nil }
         // The straight front each part has beyond the other's depth.
         let free = [long[0] - deep[1], long[1] - deep[0]]
@@ -680,7 +705,7 @@ extension KCabinet {
         let r = R.mm
         let run = [free[0] - R, free[1] - R]
         var hasDoors = run.map { $0.mm >= KCabinetStyle.narrowestDoor }
-        if it.build?.front == .open { hasDoors = [false, false] }
+        if isOpen { hasDoors = [false, false] }
         let lead = hasDoors[0] && hasDoors[1] && r < KCabinetStyle.cornerClear ? KSize(KCabinetStyle.cornerClear) - R : KSize(0)
 
         var b = KBuilder(s, mirror: corner.atLeft ? nil : it.width)
@@ -753,8 +778,8 @@ extension KCabinet {
         // The curve itself, fixed to the gusset, the floor and what stands at each side of it.
         let frontHigh = BH - 3
         let anyDoor = hasDoors.contains(true)
-        let curveOpens = curved && !anyDoor && r >= 200 && it.build?.front != .open
-        if curved {
+        let curveOpens = curved && !anyDoor && r >= 200 && !isOpen
+        if curved, !isOpen {
             var strip: [P2] = []
             for (k, q) in [(0, r), (1, r + s.front)] {
                 let arc = (0...steps).map { n -> P2 in
@@ -777,7 +802,7 @@ extension KCabinet {
         var full = 0, halves = 0, doorCount = curveOpens ? 1 : 0, pins = 0, dividers: [[Double]] = [[], []]
         if curveOpens { full += max(3, hinges(width: r * Double.pi / 2, height: frontHigh.mm, thick: s.front)) }
         var stops: [KSize] = [long[0] - t, long[1] - t]      // where the corner's own compartment ends on each part
-        var bays: [(arm: Int, a: Double, b: Double, clear: KSize)] = []
+        var bays: [(arm: Int, a: Double, b: Double, clear: KSize)] = [], drawerBays: Set<Int> = []
         for arm in 0..<2 {
             let from = bend[arm] + lead.mm, face = deep[arm].mm, width = run[arm] - lead
             if lead.mm > 0 {
@@ -785,7 +810,8 @@ extension KCabinet {
                       note: "fijo; separa las puertas para que no choquen las jaladeras")
             }
             guard hasDoors[arm] else {
-                if width.mm > 3 {
+                // Too narrow for a door it is closed. One that was asked to be open stays open.
+                if width.mm > 3, !isOpen {
                     b.put(.strip, "Frente fijo", arm: arm, along: (from, long[arm].mm), up: (y0, y1 - 3), out: (face - s.front, face), frontHigh, width, s.front, .front, edges: "4 cantos")
                 }
                 continue
@@ -809,7 +835,8 @@ extension KCabinet {
                 bays.append((arm, mid + t / 2, next, clear))
             }
             if !dividers[arm].isEmpty { stops[arm] = start + per - t / 2 }
-            let stack = it.build?.front == .drawers && count >= 2
+            let stack = it.build?.front == .drawers && count >= 2 && (bays.last.map { $0.arm == arm && drawerFits(deep: box[arm] - back, clear: $0.b - $0.a, board: t) } ?? false)
+            if stack { drawerBays.insert(bays.count - 1) }
             for k in 0..<count {
                 let along = (from + per.mm * Double(k) + g / 2, from + per.mm * Double(k + 1) - g / 2)
                 if stack, k == count - 1, let bay = bays.last {
@@ -830,14 +857,14 @@ extension KCabinet {
 
         // Shelves: one L in the corner, put in while the box is assembled, and loose ones beyond the dividers.
         let shelves = min(max(it.build?.shelves ?? 1, 0), 6)
-        let clearance = y1 - y0 - 2 * t, set = KCabinetStyle.post + 2
+        let clearance = y1 - y0 - 2 * t, set = isOpen ? shelfSetback : KCabinetStyle.post + 2
         if clearance > 200, min(box[0], box[1]) - back - set > 100 {
             for k in 0..<shelves {
                 let y = y0 + t + clearance * Double(k + 1) / Double(shelves + 1)
                 let a = stops[0] - back, e = stops[1] - back, longer = a.mm >= e.mm
                 b.shape(.shelf, "Repisa en L", ell(set, stops[0].mm, stops[1].mm), up: (y - t / 2, y + t / 2), longer ? a : e, longer ? e : a, t, edges: banded,
                         note: ellNote(set) + "; fija, se coloca al armar, sobre listones en las dos paredes")
-                for bay in bays where bay.b - bay.a > 50 && !(it.build?.front == .drawers) {
+                for (n, bay) in bays.enumerated() where bay.b - bay.a > 50 && !drawerBays.contains(n) {
                     b.put(.shelf, "Repisa", arm: bay.arm, along: (bay.a + 1, bay.b - 1), up: (y - t / 2, y + t / 2), out: (back, box[bay.arm] - shelfSetback), bay.clear - 2, deep[bay.arm] - D - back - shelfSetback, t,
                           edges: banded, note: "móvil, sobre 4 soportes")
                     pins += 4
@@ -863,12 +890,13 @@ extension KCabinet {
             let along = free.map { 2 * Int(max(1, ($0.mm / 700).rounded(.up))) }
             c.hardware.append(KHardware(name: "Pata niveladora de \(tallerCm(kick)) cm", count: 4 + along[0] + along[1]))
         }
+        if it.build?.front == .drawerDoor || (it.build?.front == .drawers && drawerBays.isEmpty) { c.notes.append(noDrawersNote) }
         c.notes.append("Una sola caja en L: no lleva costados donde se juntan las dos partes, así el rincón se alcanza por la puerta")
         if anyDoor { c.notes.append("La puerta junto a la esquina abre hacia el lado contrario, para poder meter la mano hasta el rincón") }
-        if curved, !curveOpens {
+        if curved, !curveOpens, !isOpen {
             c.notes.append("El panel curvo va fijo" + (r < 150 ? ". Es una curva cerrada: el taller decide cómo hacerla (triplay o MDF flexible en capas sobre molde, o pieza maciza)" : ""))
         }
-        if !anyDoor, !curveOpens, it.build?.front != .open { c.notes.append("No queda frente recto para una puerta: falta decidir cómo se abre") }
+        if !anyDoor, !curveOpens, !isOpen { c.notes.append("No queda frente recto para una puerta: falta decidir cómo se abre") }
         if c.sharesDivision { c.notes.append(sharedNote) }
         c.notes.append("Armado en una pieza: comprobar que pasa por la puerta de la casa o armarlo en obra")
         return c
@@ -997,8 +1025,25 @@ extension KCabinet {
     /// What a door takes up from above when opened so far: itself and its handle. In the item's own frame.
     func swept(_ p: KPanel, open: Double) -> [[P2]] {
         guard case .swing(let hinge, let along, let out)? = p.move, let at = KCabinet.handleSpot(p) else { return [] }
-        var pieces = p.outline.isEmpty ? [p.plan(open: open)] : []
-        if style.handle == .bar, p.outline.isEmpty {
+        guard p.outline.isEmpty else {
+            // A curved door, in short straight steps: its face from the free end to the hinge, and its back the other way.
+            let ring = p.plan(open: open), n = ring.count / 2
+            guard n >= 2, ring.count == 2 * n else { return [ring] }
+            let step = max(1, (n - 1) / 12)
+            var cuts = Array(stride(from: 0, to: n - 1, by: step)) + [n - 1]
+            if cuts.count > 2, cuts[cuts.count - 1] - cuts[cuts.count - 2] < step { cuts.remove(at: cuts.count - 2) }
+            var pieces = zip(cuts, cuts.dropFirst()).map { a, b in [ring[a], ring[b], ring[2 * n - 1 - b], ring[2 * n - 1 - a]] }
+            if style.handle == .bar {
+                var k = 0, run = 0.0
+                while k < n - 2, run < 45 { run += simd_distance(ring[k], ring[k + 1]); k += 1 }
+                let a = ring[k], b = ring[k + 1], back = ring[2 * n - 1 - k]
+                let out = (a - back) / max(simd_distance(a, back), 1e-9) * KCabinetStyle.handleOut
+                pieces.append([a, b, b + out, a + out])
+            }
+            return pieces
+        }
+        var pieces = [p.plan(open: open)]
+        if style.handle == .bar {
             let a = open * Double.pi / 2
             func placed(_ x: Double, _ z: Double) -> P2 { hinge + along * (x * cos(a) - z * sin(a)) + out * (x * sin(a) + z * cos(a)) }
             let z = KCabinetStyle.handleOut
@@ -1366,8 +1411,8 @@ extension KitchenPlan {
         guard let cabinet = cabinet(it) else { return nil }
         var parts = cabinet.parts(open: open)
         let s = cabinetStyle.safe
-        guard it.height - cabinet.top > 1 else { return parts }
         if it.kind.isSetIntoCabinet, let set = it.setIntoParts(s) { return parts + set }
+        guard it.height - cabinet.top > 1 else { return parts }
         let y = (it.height + cabinet.top) / 2
         var ring = [P2(0, 0), P2(it.width, 0), P2(it.width, it.depth + s.overhang), P2(0, it.depth + s.overhang)]
         if it.corner != nil {
@@ -1381,14 +1426,18 @@ extension KitchenPlan {
 
     // MARK: gaps
 
-    /// A gap between two cabinets on one wall too narrow for anything but a filler strip. The worktop runs over it.
+    /// A gap between two cabinets on one wall too narrow for anything but a filler strip. The worktop runs over it, unless
+    /// both reach past worktop height.
     struct Gap: Equatable {
         var wall: Int
         var span: KSpan
         var left: UUID
         var right: UUID
+        /// From the wall to the back of the cabinets, and from there to their fronts.
+        var out: Double
         var depth: Double
         var height: Double
+        var worktop: Bool
     }
 
     static let widestFiller = 60.0
@@ -1404,8 +1453,11 @@ extension KitchenPlan {
                 // Something else may stand there, as a bottle rack.
                 let span = KSpan(a: a.1.b, b: b.1.a)
                 if items.contains(where: { it in stretch(of: it, on: w).map { $0.a < span.b - 1 && $0.b > span.a + 1 && it.standsOnFloor } ?? false }) { continue }
-                func deep(_ it: KItem) -> Double { it.wall == w ? it.depth : it.corner?.depth ?? it.depth }
-                out.append(Gap(wall: w, span: span, left: a.0.id, right: b.0.id, depth: min(deep(a.0), deep(b.0)), height: min(a.0.height, b.0.height)))
+                func front(_ it: KItem) -> Double { it.wall == w ? it.gap + it.depth : it.corner?.depth ?? it.depth }
+                let back = min(a.0.wall == w ? a.0.gap : 0, b.0.wall == w ? b.0.gap : 0)
+                let counters = [a.0, b.0].filter { $0.kind.hasCounter }, high = counters.isEmpty ? [a.0, b.0] : counters
+                out.append(Gap(wall: w, span: span, left: a.0.id, right: b.0.id, out: back, depth: min(front(a.0), front(b.0)) - back,
+                               height: high.map(\.height).min() ?? 0, worktop: !counters.isEmpty))
             }
         }
         return out
@@ -1473,10 +1525,12 @@ extension KitchenPlan {
         if !depths.isEmpty { out.append(BeforeCutting(es: "Fondo, valor usual sin confirmar: \(depths.joined(separator: ", "))", en: "Depth, a usual size nobody has confirmed: \(depths.joined(separator: ", ")).")) }
         if !heights.isEmpty { out.append(BeforeCutting(es: "Alto con cubierta, valor usual sin confirmar: \(heights.joined(separator: ", "))", en: "Height with the worktop, a usual size nobody has confirmed: \(heights.joined(separator: ", ")).")) }
         for gap in gaps {
-            out.append(BeforeCutting(es: "Hueco de \(tallerCm(gap.span.length)) cm en la pared \(gap.wall + 1): cambia con la medida real de la pared. Se cierra con una tira de ajuste cortada en obra, de \(tallerCm(gap.height - cabinetStyle.safe.worktop - cabinetStyle.safe.kickHeight - 3)) cm de alto",
+            let high = gap.height - (gap.worktop ? cabinetStyle.safe.worktop : 0) - cabinetStyle.safe.kickHeight - 3
+            out.append(BeforeCutting(es: "Hueco de \(tallerCm(gap.span.length)) cm en la pared \(gap.wall + 1): cambia con la medida real de la pared. Se cierra con una tira de ajuste cortada en obra, de \(tallerCm(high)) cm de alto",
                                      en: "The \(cmText(gap.span.length)) gap on wall \(gap.wall + 1) changes with the wall's real length. A filler strip cut on site closes it."))
         }
         for it in made where it.kind == .sink {
+            if let clash = it.sinkClash(cabinetStyle.safe) { out.append(BeforeCutting(es: "\(it.title): \(clash.es)", en: "\(it.title): \(clash.en)")) }
             for (kind, es, en) in [(KServiceKind.water, "la toma de agua", "the water supply"), (.drain, "el desagüe", "the drain")] where !services.contains(where: { $0.kind == kind }) {
                 out.append(BeforeCutting(es: "\(it.title): dónde sale \(es) en la pared, a lo ancho y a lo alto", en: "\(it.title): where \(en) comes out of the wall, across and up."))
             }
@@ -1555,39 +1609,62 @@ extension KitchenPlan {
         let it = items[i]
         let same = KWidening.Change(id: id, title: it.title, from: it.width, to: it.width)
         func no(_ why: String) -> KWidening { KWidening(need: need, cabinet: same, others: [], plan: nil, problem: why) }
+        func blocks(_ other: KItem) -> Bool { other.id != id && other.mount < it.top - 1 && it.mount < other.top - 1 }
+        /// What the wider cabinet would stand in and did not before.
+        func meets(_ plan: KitchenPlan) -> KItem? {
+            zip(items, plan.items).first { old, new in blocks(old) && !overlap(it, old) && plan.overlap(plan.items[i], new) }?.0
+        }
         guard let w = it.wall, w >= 0, w < wallCount, it.corner == nil else {
-            // It stands free: nothing beside it to ask.
+            // It stands free: no wall and no neighbour to take space from.
             var plan = self
             let wide = (need / 10).rounded(.up) * 10
             plan.items[i].width = wide
+            if let hit = meets(plan) { return no("\(it.title) needs a cabinet at least \(cmText(need)) wide, and \(hit.title) is in the way. Move one of them.") }
             return KWidening(need: need, cabinet: .init(id: id, title: it.title, from: it.width, to: wide), others: [], plan: plan, problem: nil)
         }
-        func blocks(_ other: KItem) -> Bool { other.id != id && other.mount < it.top - 1 && it.mount < other.top - 1 }
+        /// Where something takes up floor the cabinet could grow into, along this wall: also what stands on another wall, or free.
+        func taken(_ other: KItem) -> KSpan? {
+            if let span = stretch(of: other, on: w) { return span }
+            let f = frame(w), rings = parts(of: other).filter { ring in
+                let out = ring.map(f.out)
+                return (out.min() ?? 0) < it.gap + it.depth - 1 && (out.max() ?? 0) > it.gap + 1
+            }
+            let along = rings.flatMap { $0.map(f.along) }
+            guard let a = along.min(), let b = along.max() else { return nil }
+            return KSpan(a: a, b: b)
+        }
         let right = it.offset + it.width, length = wallLength(w)
         // What is next to it at each side, and how much free wall there is before that.
         var free = (left: it.offset, right: length - right), next: (left: Int?, right: Int?) = (nil, nil)
         for (j, other) in items.enumerated() where blocks(other) {
-            guard let span = stretch(of: other, on: w) else { continue }
+            guard let span = taken(other) else { continue }
             if span.b <= it.offset + 1, it.offset - span.b < free.left { free.left = max(0, it.offset - span.b); next.left = j }
             if span.a >= right - 1, span.a - right < free.right { free.right = max(0, span.a - right); next.right = j }
         }
+        // No cabinet grows over a doorway, whoever gives the space: how far it can go at each side.
+        var reach = (left: Double.infinity, right: Double.infinity), opening: (left: String?, right: String?) = (nil, nil)
         for o in openings where o.wall == w && it.mount < o.sill + o.height - 5 && o.sill < it.top - 5 {
-            if o.offset + o.width <= it.offset + 1 { free.left = min(free.left, max(0, it.offset - o.offset - o.width)) }
-            if o.offset >= right - 1 { free.right = min(free.right, max(0, o.offset - right)) }
+            let name = "the \(o.kind.label.lowercased()) is beside it"
+            if o.offset + o.width <= it.offset + 1, it.offset - o.offset - o.width < reach.left { reach.left = max(0, it.offset - o.offset - o.width); opening.left = name }
+            if o.offset >= right - 1, o.offset - right < reach.right { reach.right = max(0, o.offset - right); opening.right = name }
         }
+        free = (min(free.left, reach.left), min(free.right, reach.right))
         // A scanned wall's free centimetres may not be there: they are left alone unless the wall was measured.
         let measured = source != "scan" || (w < typed.count && typed[w] != nil)
         /// How much a neighbour can give, and why not when it cannot.
-        func gives(_ j: Int?) -> (Double, String?) {
+        func gives(_ j: Int?, _ most: Double, _ door: String?) -> (Double, String?) {
+            guard most > 0.5 else { return (0, door) }
             guard let j else { return (0, nil) }
             let other = items[j]
+            guard other.wall == w || other.corner != nil else { return (0, "\(other.title) stands there") }
             guard isBuilt(other), other.own == nil else { return (0, "\(other.title) is not made to measure") }
             guard other.corner == nil else { return (0, "\(other.title) turns the corner") }
             if other.given?.contains(.along) == true { return (0, "you gave \(other.title) its width") }
             let spare = other.width - Self.narrowestNeighbour
-            return spare > 0.5 ? (spare, nil) : (0, "\(other.title) is only \(cmText(other.width)) wide")
+            return spare > 0.5 ? (min(spare, most), nil) : (0, "\(other.title) is only \(cmText(other.width)) wide")
         }
-        let left = gives(next.left), rightGives = gives(next.right)
+        // A neighbour gives only what is left of the way once the free wall is used.
+        let left = gives(next.left, reach.left - free.left, opening.left), rightGives = gives(next.right, reach.right - free.right, opening.right)
         let open = measured ? free.left + free.right : 0
         let room = open + left.0 + rightGives.0
 
@@ -1624,14 +1701,19 @@ extension KitchenPlan {
         // The one with more to spare gives first.
         let order = left.0 >= rightGives.0 ? [true, false] : [false, true]
         for atLeft in order { take(min(more, atLeft ? left.0 : rightGives.0), left: atLeft, from: atLeft ? next.left : next.right) }
+        if let hit = meets(plan) { return no("\(it.title) needs a cabinet at least \(cmText(need)) wide, and \(hit.title) is in the way.") }
         return KWidening(need: need, cabinet: .init(id: id, title: it.title, from: it.width, to: plan.items[i].width), others: others, plan: plan, problem: nil)
     }
 
-    /// One height and one depth for every made-to-measure floor cabinet, so their fronts and worktop line up.
+    /// Whether there is a made-to-measure floor cabinet to give a height to.
+    var hasFloorCabinets: Bool { items.contains { isBuilt($0) && $0.standsOnFloor && $0.kind.hasCounter } }
+
+    /// One height for every made-to-measure floor cabinet, and one depth for those on a wall, so their fronts and worktop
+    /// line up. An island has no front to line up with: it keeps its own depth.
     mutating func setFloorCabinets(height: Double? = nil, depth: Double? = nil) {
-        for i in items.indices where isBuilt(items[i]) && items[i].standsOnFloor && items[i].kind.hasCounter && items[i].wall != nil {
+        for i in items.indices where isBuilt(items[i]) && items[i].standsOnFloor && items[i].kind.hasCounter {
             if let height { items[i].height = height; items[i].settle(.height) }
-            if let depth {
+            if let depth, items[i].wall != nil {
                 items[i].depth = depth
                 items[i].corner?.depth = depth
                 items[i].settle(.depth)
@@ -1661,9 +1743,9 @@ extension KitchenPlan {
             let put = placing(it), deep = it.depth + s.overhang
             d.shapes.append(.init(points: [P2(0, 0), P2(it.width, 0), P2(it.width, deep), P2(0, deep)].map { flat(put($0)) }, look: .worktop))
         }
-        for gap in gaps {
-            let g = frame(gap.wall), deep = gap.depth + s.overhang
-            d.shapes.append(.init(points: [g.point(gap.span.a, 0), g.point(gap.span.b, 0), g.point(gap.span.b, deep), g.point(gap.span.a, deep)].map(flat), look: .worktop))
+        for gap in gaps where gap.worktop {
+            let g = frame(gap.wall), deep = gap.out + gap.depth + s.overhang
+            d.shapes.append(.init(points: [g.point(gap.span.a, gap.out), g.point(gap.span.b, gap.out), g.point(gap.span.b, deep), g.point(gap.span.a, deep)].map(flat), look: .worktop))
         }
         // Each wall's whole run. A length that hangs on a wall nobody measured, or on a missing size, is not one to cut to.
         for wall in 0..<wallCount {
