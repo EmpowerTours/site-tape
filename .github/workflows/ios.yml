@@ -14,7 +14,7 @@ jobs:
       - run: |
           set +e
           sudo xcode-select -s "$(ls -d /Applications/Xcode*.app | sort -V | tail -1)/Contents/Developer"
-          swiftc Sources/Geometry.swift Sources/PointCloud.swift Sources/Terrain.swift Sources/Kitchen.swift Sources/OwnProducts.swift Sources/Cabinets.swift Sources/Finishes.swift Sources/Furniture.swift Sources/LookRules.swift Sources/HardwareGuide.swift Tests/main.swift -o "$RUNNER_TEMP/geocheck" > c.txt 2>&1
+          swiftc Sources/Geometry.swift Sources/PointCloud.swift Sources/Terrain.swift Sources/Kitchen.swift Sources/OwnProducts.swift Sources/Cabinets.swift Sources/Finishes.swift Sources/Furniture.swift Sources/LookRules.swift Sources/ShopParts.swift Sources/HardwareGuide.swift Tests/main.swift -o "$RUNNER_TEMP/geocheck" > c.txt 2>&1
           grep -E "error|warning" -A3 c.txt | head -80
           time "$RUNNER_TEMP/geocheck" > t.txt; echo "exit $?"
           echo "@@TESTS"; grep -E "FAIL|^     |failed|passed" t.txt | cut -c1-1500 | tail -90; grep -c "^ok" t.txt; tail -3 t.txt

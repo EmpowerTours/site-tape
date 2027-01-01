@@ -110,6 +110,8 @@ struct KHingePart: Codable, Equatable {
     /// The least and the most between the cup and the door's edge, how far it covers the side beyond that, and the cup's
     /// depth. nil when its maker publishes none of it.
     var drill: Drill?
+    /// The shop's own, with whatever was measured on it.
+    var shop: KShopPart?
     struct Drill: Codable, Equatable {
         var least: Double
         var most: Double
@@ -130,7 +132,13 @@ struct KHingePart: Codable, Equatable {
 
     /// Home Depot México's, read on its page on December 31, 2026: 110°, listed as soft close, plate and four screws in the
     /// box. Neither its page nor its maker's gives drilling. Its arm is the straight one, for a door that covers the side.
-    static let handyHome = KHingePart(model: "Handy Home 3643", half: false, opens: 110, soft: true, plate: nil, drill: nil)
+    static let handyHome = KHingePart(shop: KShopPart.known.first { $0.kind == .hinge }!, half: false)
+}
+
+extension KHingePart {
+    init(shop p: KShopPart, half: Bool) {
+        self.init(model: [p.brand, p.model.isEmpty ? p.sku : p.model].filter { !$0.isEmpty }.joined(separator: " "), half: half, opens: p.opens ?? 110, soft: p.soft ?? false, plate: nil, drill: nil, shop: p)
+    }
 }
 
 // MARK: drawings of a hinge
@@ -332,12 +340,19 @@ extension KGuide {
                         KSpec(what: KSay("All four screws", "Los cuatro tornillos"), value: KSay("3.5 × 15 mm, for chipboard", "3.5 × 15 mm, para aglomerado"))]
             if let takes = d.takes { g.specs.append(KSpec(what: KSay("Open, the door takes", "Abierta, la puerta ocupa"), value: KSay("\(KArt.mm(takes)) mm of the opening", "\(KArt.mm(takes)) mm del hueco"))) }
         } else {
-            g.specs += [KSpec(what: KSay("Plate and screws", "Placa y tornillos"), value: local ? KSay("in the box, 4 screws", "incluidos, 4 tornillos") : KSay("\(part.plate ?? ""), sold separately", "\(part.plate ?? ""), se compra aparte")),
-                        KSpec(what: KSay("Cup: across and deep", "Cazoleta: diámetro y fondo"), value: nil),
-                        KSpec(what: KSay("Cup to the door's edge", "De la cazoleta al canto"), value: nil),
-                        KSpec(what: KSay("Cup screws, apart", "Tornillos de la cazoleta, entre sí"), value: nil),
-                        KSpec(what: KSay("Plate screws from the front edge", "Tornillos de la placa, desde el frente"), value: nil),
-                        KSpec(what: KSay("How much of the side it covers", "Cuánto cubre del costado"), value: nil)]
+            /// What the page says or somebody measured, and which of the two.
+            func read(_ size: KShopPart.Size) -> KSay? {
+                guard let p = part.shop, let mm = p[keyPath: size.key] else { return nil }
+                let own = p.measured.contains(size.rawValue)
+                return KSay("\(KArt.mm(mm)) mm" + (own ? ", measured on the part" : ""), "\(KArt.mm(mm)) mm" + (own ? ", medido en la pieza" : ""))
+            }
+            g.specs += [KSpec(what: KSay("Plate and screws", "Placa y tornillos"), value: local ? (part.shop?.platesInBox == true ? KSay("in the box", "incluidos") : nil) : KSay("\(part.plate ?? ""), sold separately", "\(part.plate ?? ""), se compra aparte")),
+                        KSpec(what: KSay("Cup, across", "Cazoleta, diámetro"), value: read(.cup)),
+                        KSpec(what: KSay("Cup, deep", "Cazoleta, fondo"), value: read(.cupDeep)),
+                        KSpec(what: KSay("Its middle, from the door's edge", "Su centro, desde el canto de la puerta"), value: read(.centre)),
+                        KSpec(what: KSay("Cup screws, apart", "Tornillos de la cazoleta, entre sí"), value: read(.cupScrews)),
+                        KSpec(what: KSay("Plate screws from the front edge", "Tornillos de la placa, desde el frente"), value: read(.plateFront)),
+                        KSpec(what: KSay("Plate screws, apart", "Tornillos de la placa, entre sí"), value: read(.plateScrews))]
         }
         let cup = part.drill.map { KSay("Drill the Ø35 mm cup \(KArt.mm($0.deep)) mm deep with a depth stop: \(KArt.mm(door - $0.deep)) mm of door is left behind it.", "Hacer la cazoleta de Ø35 mm a \(KArt.mm($0.deep)) mm de fondo, con tope: quedan \(KArt.mm(door - $0.deep)) mm de puerta detrás.") }
             ?? KSay("Measure the cup on the hinge, drill a scrap board first, and hang a test door before you drill the real one.", "Medir la cazoleta en la bisagra, perforar primero un retazo y colgar una puerta de prueba antes de perforar la buena.")
@@ -352,7 +367,9 @@ extension KGuide {
         if part.half { g.notes.append(KSay("Both doors hang on the same board: set one door's hinges 3.2 cm higher so the plates' screws don't meet inside it.", "Las dos puertas cuelgan del mismo tablero: poner las bisagras de una 3.2 cm más arriba para que los tornillos de las placas no se encuentren adentro.")) }
         if local {
             g.notes.append(KSay("Where it says to measure, neither the shop nor the maker gives the size. Measure it on the hinge you bought. Don't use another brand's.", "Donde dice medir, ni la tienda ni el fabricante dan la medida. Medirla en la bisagra comprada. No usar la de otra marca."))
-            g.sources = [KSay("Home Depot México, SKU 248645, page read December 31, 2026. The drawing follows its photo and is not to measure.", "Home Depot México, SKU 248645, página leída el 31 de diciembre de 2026. El dibujo sigue su foto y no es para medir.")]
+            let p = part.shop, day = p?.readOn ?? ""
+            g.sources = [KSay("\(p?.shop ?? "The shop")\(p?.sku.isEmpty == false ? ", SKU \(p?.sku ?? "")" : "")\(day.isEmpty ? "" : ", page read \(KShopPart.day(day, spanish: false))"). The drawing shows a hinge of its kind and is not to measure.",
+                              "\(p?.shop ?? "La tienda")\(p?.sku.isEmpty == false ? ", SKU \(p?.sku ?? "")" : "")\(day.isEmpty ? "" : ", página leída el \(KShopPart.day(day, spanish: true))"). El dibujo es de una bisagra de su tipo y no es para medir.")]
         } else if unread {
             g.sources = [KSay("The app has not read this hinge's own sheet, so it gives no sizes: drill it as Blum's sheet for \(part.model) says.", "La app no ha leído la hoja de esta bisagra, por eso no da medidas: taladrar como diga la hoja de Blum de la \(part.model).")]
         } else if part.opens > 110 {
@@ -375,6 +392,17 @@ struct KBarPart: Codable, Equatable {
     /// How far it stands off the door.
     var out: Double?
     var source: KSay?
+
+    init(name: KSay, holes: Double, long: Double, out: Double? = nil, source: KSay? = nil) {
+        self.name = name; self.holes = holes; self.long = long; self.out = out; self.source = source
+    }
+
+    init(shop p: KShopPart) {
+        let holes = p.holes ?? 128
+        let price = p.price.map { "$\(KShopPart.pesos($0))" } ?? ""
+        self.init(name: KSay(p.name + (p.sku.isEmpty ? "" : ", SKU \(p.sku)")), holes: holes, long: p.long ?? holes + KHandleStyle.barPast, out: p.out,
+                  source: KSay("\(p.shop), page read \(KShopPart.day(p.readOn, spanish: false))\(price.isEmpty ? "" : ": \(price)").", "\(p.shop), página leída el \(KShopPart.day(p.readOn, spanish: true))\(price.isEmpty ? "" : ": \(price)")."))
+    }
 
     /// Bars of 12.8 cm between holes at Home Depot México, each read on its own page on December 31, 2026.
     static func sold(holes: Double, metal: KMetal?) -> KBarPart? {

@@ -21,6 +21,7 @@ struct LookScreen: View {
     @State private var effect: [String]?
     @State private var guides: [KGuide] = []
     @State private var showGuides = false
+    @State private var searching: KPartKind?
 
     private var piece: KItem? { target.flatMap { id in plan.items.first { $0.id == id } } }
     private var finishing: KFinishing { piece.map(plan.finishing) ?? plan.roomFinishing }
@@ -38,6 +39,12 @@ struct LookScreen: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .onAppear { if ideas.isEmpty { ideas = plan.proposals() } }
             .sheet(isPresented: $showGuides) { GuideScreen(guides: guides) }
+            .sheet(item: $searching) { kind in
+                PartSearchScreen(kind: kind, current: kind == .handle ? finishing.handlePart : kind == .top ? finishing.topPart : finishing.hingeParts.full ?? finishing.hingeParts.half) { part in
+                    write { $0.use(part) }
+                    opened = kind == .hinge
+                }
+            }
         }
     }
 
@@ -183,6 +190,21 @@ struct LookScreen: View {
         showGuides = !found.isEmpty
     }
 
+    /// The shop's products in use, and the way to find another.
+    @ViewBuilder private func partRow(_ one: KShopPart?, _ other: KShopPart?, _ kind: KPartKind) -> some View {
+        ForEach([one, other].compactMap { $0 }) { part in
+            VStack(alignment: .leading, spacing: 2) {
+                Text(part.name).font(.subheadline)
+                Text(part.short + (part.price.map { ", $\(KShopPart.pesos($0)) on \(KShopPart.day(part.readOn, spanish: false))" } ?? "")).font(.caption).foregroundStyle(.secondary)
+                if !part.missing.isEmpty { Text("\(part.missing.count) size\(part.missing.count == 1 ? "" : "s") to measure on the part").font(.caption).foregroundStyle(.orange) }
+            }
+        }
+        Button { searching = kind } label: { Label(one == nil && other == nil ? "Find one at Home Depot" : "Change it or add its sizes", systemImage: "magnifyingglass") }
+        if one != nil || other != nil {
+            Button("Use no particular product") { write { $0.drop(kind) } }
+        }
+    }
+
     private func write(_ change: (inout KChoices) -> Void) {
         let old = plan
         defer { effect = plan.changes(since: old) }
@@ -273,45 +295,36 @@ struct LookScreen: View {
                     ForEach(KMetal.allCases) { Text($0.label).tag(Optional($0)) }
                 }
             }
+            partRow(f.handlePart, nil, .handle)
             if f.handle.value == .none {
                 LabeledContent("Hinges", value: KHinge.push.label)
             } else {
                 // Closed doors hide their hinges, so they open to show the change.
                 DecisionPicker("Hinges", f.hinge.by, "Can change the cups' holes", selection: Binding(get: { f.hinge.value }, set: { new in
                     guard new != f.hinge.value else { return }
-                    write { c in
-                        c.hinge = new
-                        if !f.hingeMaker.value.has(new, half: false) { c.hingeMaker = nil }
-                    }
+                    write { $0.hinge = new }
                     opened = true
                 })) {
                     ForEach([KHinge.soft, .plain, .wide]) { Text($0.label).tag($0) }
                 }
-                DecisionPicker("Made by", f.hingeMaker.by, "Changes the holes", selection: Binding(get: { f.hingeMaker.value }, set: { new in
-                    guard new != f.hingeMaker.value else { return }
-                    write { c in
-                        c.hingeMaker = new
-                        if !new.has(f.hinge.value, half: false) { c.hinge = .soft }
-                    }
-                    opened = true
-                })) {
-                    ForEach(KHingeMaker.allCases) { Text($0.label).tag($0) }
-                }
+                partRow(f.hingeParts.full, f.hingeParts.half, .hinge)
                 Button { show(plan.hingeGuides(piece.map { [$0] } ?? plan.madePieces)) } label: { Label("See these hinges and how they go on", systemImage: "book.pages") }
                 DecisionPicker("Drawer slides", f.slide.by, selection: pick(\.slide, f.slide.value)) {
                     ForEach([KSlide.full, .soft]) { Text($0.label).tag($0) }
                 }
             }
             if f.handle.value == .bar {
-                if f.barPart.source != nil { Text("\(f.barPart.name.en), at Home Depot México on December 31, 2026.").font(.footnote).foregroundStyle(.secondary) }
+                if f.handlePart == nil, let same = KShopPart.known.first(where: { $0.kind == .handle && $0.holes == f.barHoles.value && $0.metal == f.metal.value }) {
+                    Text("Sold at Home Depot México like this: \(same.short), $\(KShopPart.pesos(same.price ?? 0)) on \(KShopPart.day(same.readOn, spanish: false)).").font(.footnote).foregroundStyle(.secondary)
+                }
                 Button { show(plan.barGuides(piece.map { [$0] } ?? plan.madePieces)) } label: { Label("See this handle and how it goes on", systemImage: "book.pages") }
             }
         } header: {
             Text("Handles and hinges")
         } footer: {
-            Text(f.hingeMaker.value == .blum
+            Text(f.hingeParts.full == nil && f.hingeParts.half == nil
                  ? "\(f.hinge.value.about) The sheet names Blum \(f.hinge.value.model(half: false)) as the example; your workshop can use an equal one. How many each door gets follows its weight."
-                 : "Listed as soft close, $25 on December 31, 2026. Its maker gives no drilling sizes, so the sheet says to measure the part. Where two doors share one board it stays Blum: no half overlay hinge was found at Home Depot México.")
+                 : "Sizes that its page does not give stay marked on the sheet, to be measured on the part before drilling. Where two doors share one board they need a half overlay hinge: until you pick one, that stays Blum.")
         }
     }
 
@@ -348,6 +361,7 @@ struct LookScreen: View {
                         Text("\(t.label), \(cmText(t.thickness))").tag(Optional(t))
                     }
                 }
+                if target == nil { partRow(f.topPart, nil, .top) }
             } footer: {
                 if let t = f.top.value {
                     Text(t.care + " " + (t.kind == .concrete ? "About \(Int(t.thickness * t.density / 1000)) kg for each square metre: have somebody qualified check that the cabinets carry it."
