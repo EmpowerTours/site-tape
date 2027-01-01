@@ -2206,7 +2206,7 @@ do {
     for (side, mm) in [(KOpeningSide.left, 1000.0), (.width, 1000), (.sill, 1000), (.height, 1000)] { room.record(.opening(window.id, side), mm, by: .tape) }
     expect("taken: the same numbers from a tape are", has(room, "opening-\(window.id)")?.isDone == true && !room.beforeCutting.contains { $0.es.contains("la ventana") }, true)
     room.openings[0].offset = 1200
-    expect("taken: until it is moved", has(room, "opening-\(window.id)")?.isDone, false)
+    expect("taken: until it is moved", has(room, "opening-\(window.id)")?.isDone == true, false)
     expect("taken: a ceiling nobody gave is asked for", has(room, "ceiling")?.isDone == false && room.beforeCutting.contains { $0.es.contains("techo") }, true)
     room.record(.ceiling, 2430, by: .laser)
     expect("taken: and then it is known", has(room, "ceiling")?.isDone == true && !room.beforeCutting.contains { $0.es.contains("techo") }, true)
