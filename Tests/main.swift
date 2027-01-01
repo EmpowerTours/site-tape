@@ -1752,6 +1752,9 @@ expect("cabinet: one shelf that slides in", bCut(bPlain, "Repisa") == "1 of 56.6
 expect("cabinet: one door", bCut(bPlain, "Puerta") == "1 of 75.7 x 59.7", true)
 expect("cabinet: a toe kick", bCut(bPlain, "Zoclo") == "1 of 60 x 10", true)
 expect("cabinet: three hinges on a door of over 6 kg", bPlain?.hardware.first?.count == 3 && bPlain?.hardware.first?.name.contains("cubierta total") == true, true)
+expect("cabinet: the cup goes where the hinge maker's sheet puts it for 16 mm board", KCabinet.cupCentre(half: false, style: KCabinetStyle()) == 21 && KCabinet.cupCentre(half: true, style: KCabinetStyle()) == 22.5, true)
+var bThick = KCabinetStyle(); bThick.board = 30
+expect("cabinet: and with a board those hinges don't fit it gives no number", KCabinet.cupCentre(half: false, style: bThick) == nil, true)
 expect("cabinet: two on a lighter one, more on a tall one", KCabinet.hinges(width: 450, height: 757, thick: 18) == 2 && KCabinet.hinges(width: 600, height: 1950, thick: 18) == 4, true)
 
 // Every kind, front and size: boards that add up, never two in one place.
@@ -1879,12 +1882,13 @@ if let saved = bKitchen(), let bSink = saved.items.first(where: { $0.kind == .si
         if let it = plan.items.first(where: { $0.corner != nil }), let c = plan.cabinet(it) {
             expect("room: the corner cabinet has two doors, both hung on the board between them, away from the fridge and the corner",
                    c.doors.count == 2 && Set(c.doors.compactMap { d -> Int? in if case .swing(let h, _, _)? = d.move { return Int((h.x / 10).rounded()) } else { return nil } }).count == 1, true)
+            expect("room: and the sheet says to set them at two heights", c.notes.contains { $0.contains("3.2 cm más arriba") }, true)
             expect("room: its hinges are the ones that share a board", c.hardware.first?.name.contains("semicurva") == true && c.hardware.first?.count == 4, true)
             // Fronts along the long wall: the other part's depth, the curve, the doors with their gaps.
             expectD("room: its front adds up to its length", 609.6 + 80 + c.doors.map { $0.width.mm + 3 }.reduce(0, +), it.width)
         }
         if let it = plan.items.first(where: { $0.kind == .sink }), let c = plan.cabinet(it) {
-            expect("room: the sink's cabinet has two doors and is open at the back", c.doors.count == 2 && boards(c, .back).isEmpty && boards(c, .shelf).isEmpty, true)
+            expect("room: the sink's cabinet has two doors and is open at the back", c.doors.count == 2 && !c.sharesDivision && boards(c, .back).isEmpty && boards(c, .shelf).isEmpty, true)
             expect("room: its bowls clear every board", it.sinkClash(KCabinetStyle()) == nil, true)
             let bowls = (it.setIntoParts(KCabinetStyle()) ?? []).filter { $0.skin == .inside }.map(\.reach)
             expect("room: looked at one by one", bowls.count == 4 && !bowls.contains { r in c.panels.contains { p in simd_reduce_min(simd_min(r.hi, p.hi) - simd_max(r.lo, p.lo)) > 0.5 } }, true)
