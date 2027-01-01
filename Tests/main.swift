@@ -2283,12 +2283,13 @@ do {
 if let plan = bKitchen().flatMap({ p in p.items.first { $0.kind == .sink }.flatMap { p.widening($0.id)?.plan } }) {
     let all = plan.items.compactMap { plan.cabinet($0) }.flatMap(\.hardware)
     func count(_ part: String) -> Int { all.filter { $0.name.contains(part) }.map(\.count).reduce(0, +) }
-    expect("hardware: 6 and 4 hinges, 10 plates, 40 screws, 5 handles \(all.map { "\($0.count) \($0.name)" })",
-           count("71B3550") == 6 && count("71B3650") == 4 && count("173H7100") == 10 && count("3.5 × 15") == 40 && count("Jaladera") == 5, true)
+    let counted: [Int] = [count("71B3550"), count("71B3650"), count("173H7100"), count("3.5 × 15"), count("Jaladera")]
+    expect("hardware: 6 and 4 hinges, 10 plates, 40 screws, 5 handles \(counted)", counted == [6, 4, 10, 40, 5], true)
     expect("hardware: the handle's holes and its length", all.contains { $0.name.contains("12.8 cm entre barrenos, 19 cm de largo") } && plan.cabinetDefaults.contains { $0.contains("barrenos a 9.1 y 21.9 cm") }, true)
     var wide = plan; var style = KCabinetStyle(); style.board = 18; wide.cabinets = style
-    let other = wide.items.compactMap { wide.cabinet($0) }.flatMap(\.hardware)
-    expect("hardware: every hinge has a plate, or says one is to be chosen", other.filter { $0.name.hasPrefix("Placa") }.map(\.count).reduce(0, +) == other.filter { $0.name.hasPrefix("Bisagra") }.map(\.count).reduce(0, +), true)
+    let other: [KHardware] = wide.items.compactMap { wide.cabinet($0) }.flatMap(\.hardware)
+    let plates: Int = other.filter { $0.name.hasPrefix("Placa") }.map(\.count).reduce(0, +), hinges: Int = other.filter { $0.name.hasPrefix("Bisagra") }.map(\.count).reduce(0, +)
+    expect("hardware: every hinge has a plate, or says one is to be chosen", plates == hinges && hinges == 10, true)
 }
 
 if failures > 0 {
