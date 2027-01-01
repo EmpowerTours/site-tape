@@ -7,7 +7,7 @@ sed -i '' 's/@State private var tab = Tab.plan/@State private var tab = Tab(rawV
 sed -i '' '/UIRequiredDeviceCapabilities/d' project.yml
 sed -i '' 's/^\( *\)\.navigationTitle(it.wrappedValue.title)/\1.defaultScrollAnchor(Shots.anchor).navigationTitle(it.wrappedValue.title)/' Sources/KitchenViews.swift
 sed -i '' 's/^\( *\)\.navigationTitle("Workshop")/\1.defaultScrollAnchor(Shots.anchor).navigationTitle("Workshop")/' Sources/Workshop.swift
-sed -i '' 's/^                choices$/                choices.defaultScrollAnchor(Shots.anchor)/; s/@State private var wish = ""/@State private var wish = Shots.env["WISH"] ?? ""/' Sources/LookScreen.swift
+sed -i '' 's/^            if target == nil {$/            if target == nil, Shots.env["LOW"] == nil {/; s/^            fronts$/            if Shots.env["LOW"] == nil { fronts }/; s/^            handles$/            if Shots.env["LOW"] != "low" { handles }/; s/@State private var wish = ""/@State private var wish = Shots.env["WISH"] ?? ""/' Sources/LookScreen.swift
 sed -i '' 's/@State private var picked: KShopPart?$/@State private var picked: KShopPart? = Shots.part/' Sources/PartSearchScreen.swift
 xcodegen generate
 xcodebuild -project SiteTape.xcodeproj -scheme SiteTape -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' ARCHS=arm64 -derivedDataPath sim CODE_SIGNING_ALLOWED=NO build > "$O/build.txt" 2>&1 || { grep -E "error:" "$O/build.txt" | sort -u | head -60; exit 1; }
@@ -22,7 +22,7 @@ cp "$D"/*.png "$D/log.txt" "$D"/sheet*.pdf "$O/"
 shot() { n=$1; shift; xcrun simctl terminate "$ID" $B; env "$@" xcrun simctl launch "$ID" $B; sleep 7; xcrun simctl io "$ID" screenshot --type=jpeg "$O/screen-$n.jpg"; }
 shot 3d SIMCTL_CHILD_SHOT=e SIMCTL_CHILD_TAB=3D SIMCTL_CHILD_PLAN=look
 shot look-top SIMCTL_CHILD_SHOT=look SIMCTL_CHILD_PLAN=look
-shot look-mid SIMCTL_CHILD_SHOT=look SIMCTL_CHILD_PLAN=look SIMCTL_CHILD_LOW=mid
+shot look-mid SIMCTL_CHILD_SHOT=look SIMCTL_CHILD_PLAN=look SIMCTL_CHILD_LOW=mid SIMCTL_CHILD_OPEN=1
 shot look-low SIMCTL_CHILD_SHOT=look SIMCTL_CHILD_PLAN=look SIMCTL_CHILD_LOW=low
 shot look-closet SIMCTL_CHILD_SHOT=look SIMCTL_CHILD_PLAN=room SIMCTL_CHILD_KIND=closet
 shot look-desk-mid SIMCTL_CHILD_SHOT=look SIMCTL_CHILD_PLAN=room SIMCTL_CHILD_KIND=desk SIMCTL_CHILD_LOW=mid
